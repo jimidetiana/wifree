@@ -1,0 +1,294 @@
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { InputError } from './validation.js';
+
+const schema = `
+  PRAGMA foreign_keys = ON;
+  PRAGMA busy_timeout = 3000;
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    config TEXT NOT NULL,
+    secret TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    providerId TEXT REFERENCES providers(id) ON DELETE SET NULL,
+    systemPrompt TEXT NOT NULL,
+    temperature REAL
+  );
+  CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    agentId TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    prompt TEXT NOT NULL,
+    timing TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    notify INTEGER NOT NULL,
+    nextAt INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    agentId TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    agentName TEXT NOT NULL,
+    scheduleId TEXT REFERENCES schedules(id) ON DELETE SET NULL,
+    scheduleName TEXT,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    output TEXT,
+    error TEXT,
+    notify INTEGER NOT NULL,
+    createdAt INTEGER NOT NULL,
+    finishedAt INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS active_manual_run
+    ON runs(agentId) WHERE source = 'manual' AND status = 'running';
+  CREATE UNIQUE INDEX IF NOT EXISTS active_schedule_run
+    ON runs(scheduleId) WHERE scheduleId IS NOT NULL AND status = 'running';
+  CREATE INDEX IF NOT EXISTS run_history ON runs(agentId, createdAt);
+  CREATE INDEX IF NOT EXISTS due_schedule ON schedules(nextAt) WHERE enabled = 1;
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    runId TEXT NOT NULL REFERENCES runs(id),
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    status TEXT NOT NULL,
+    readAt INTEGER,
+    createdAt INTEGER NOT NULL,
+    delivery TEXT NOT NULL,
+    deliveryError TEXT
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    channel TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    chatId TEXT NOT NULL
+  );
+`;
+
+function privateStorage(key) {
+  return {
+    encrypt(value) {
+      if (!value) return '';
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64');
+    },
+    decrypt(value) {
+      if (!value) return '';
+      const bytes = Buffer.from(value, 'base64');
+      const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+      decipher.setAuthTag(bytes.subarray(12, 28));
+      return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8');
+    },
+  };
+}
+
+function asSchedule(row) {
+  return row && { ...row, timing: JSON.parse(row.timing), enabled: Boolean(row.enabled), notify: Boolean(row.notify) };
+}
+
+export function createStore(filename, key) {
+  const db = new DatabaseSync(filename);
+  const secrets = privateStorage(key);
+  db.exec(schema);
+
+  function transaction(callback) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = callback();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  function pauseAgentSchedules(agentId) {
+    db.prepare('UPDATE schedules SET enabled = 0, nextAt = NULL WHERE agentId = ?').run(agentId);
+  }
+
+  return {
+    close() {
+      db.close();
+    },
+    providers() {
+      return db.prepare('SELECT id, name, config, secret <> \'\' AS hasKey FROM providers ORDER BY rowid').all()
+        .map(({ id, name, config, hasKey }) => ({ id, name, ...JSON.parse(config), hasKey: Boolean(hasKey) }));
+    },
+    provider(id) {
+      const row = db.prepare('SELECT * FROM providers WHERE id = ?').get(id);
+      return row && { id: row.id, name: row.name, ...JSON.parse(row.config), apiKey: secrets.decrypt(row.secret) };
+    },
+    saveProvider({ id, name, apiKey, ...config }) {
+      db.prepare(`
+        INSERT INTO providers (id, name, config, secret) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, config = excluded.config, secret = excluded.secret
+      `).run(id, name, JSON.stringify(config), secrets.encrypt(apiKey));
+    },
+    deleteProvider(id) {
+      return transaction(() => {
+        db.prepare(`
+          UPDATE schedules SET enabled = 0, nextAt = NULL
+          WHERE agentId IN (SELECT id FROM agents WHERE providerId = ?)
+        `).run(id);
+        return db.prepare('DELETE FROM providers WHERE id = ?').run(id).changes;
+      });
+    },
+    agents() {
+      return db.prepare('SELECT * FROM agents ORDER BY rowid').all();
+    },
+    agent(id) {
+      return db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    },
+    saveAgent({ id, name, description, providerId, systemPrompt, temperature }) {
+      transaction(() => {
+        db.prepare(`
+          INSERT INTO agents (id, name, description, providerId, systemPrompt, temperature) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description,
+            providerId = excluded.providerId, systemPrompt = excluded.systemPrompt, temperature = excluded.temperature
+        `).run(id, name, description, providerId, systemPrompt, temperature);
+        if (!providerId) pauseAgentSchedules(id);
+      });
+    },
+    deleteAgent(id) {
+      return transaction(() => {
+        pauseAgentSchedules(id);
+        return db.prepare('DELETE FROM agents WHERE id = ?').run(id).changes;
+      });
+    },
+    schedules() {
+      return db.prepare('SELECT * FROM schedules ORDER BY rowid').all().map(asSchedule);
+    },
+    schedule(id) {
+      return asSchedule(db.prepare('SELECT * FROM schedules WHERE id = ?').get(id));
+    },
+    saveSchedule({ id, name, agentId, prompt, timing, enabled, notify, nextAt }) {
+      db.prepare(`
+        INSERT INTO schedules (id, name, agentId, prompt, timing, enabled, notify, nextAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, agentId = excluded.agentId,
+          prompt = excluded.prompt, timing = excluded.timing, enabled = excluded.enabled,
+          notify = excluded.notify, nextAt = excluded.nextAt
+      `).run(id, name, agentId, prompt, JSON.stringify(timing), Number(enabled), Number(notify), nextAt);
+    },
+    deleteSchedule(id) {
+      return db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes;
+    },
+    dueSchedules(now, limit) {
+      return db.prepare(`
+        SELECT * FROM schedules AS s WHERE s.enabled = 1 AND s.nextAt <= ?
+          AND NOT EXISTS (SELECT 1 FROM runs WHERE scheduleId = s.id AND status = 'running')
+        ORDER BY s.nextAt LIMIT ?
+      `).all(now, limit).map(asSchedule);
+    },
+    enqueue(run, recurrence) {
+      return transaction(() => {
+        const duplicate = run.scheduleId
+          ? db.prepare("SELECT 1 FROM runs WHERE scheduleId = ? AND status = 'running'").get(run.scheduleId)
+          : db.prepare("SELECT 1 FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'running'").get(run.agentId);
+        if (duplicate) throw new InputError('已有一条运行正在进行。', 409);
+        if (recurrence) {
+          const claimed = db.prepare(`
+            UPDATE schedules SET nextAt = ?, enabled = ?
+            WHERE id = ? AND enabled = 1 AND nextAt = ?
+          `).run(recurrence.nextAt, Number(recurrence.nextAt != null), run.scheduleId, recurrence.dueAt);
+          if (!claimed.changes) return false;
+        }
+        db.prepare(`
+          INSERT INTO runs (id, agentId, agentName, scheduleId, scheduleName, source, status, prompt, notify, createdAt)
+          VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)
+        `).run(run.id, run.agentId, run.agentName, run.scheduleId, run.scheduleName, run.source, run.prompt,
+          Number(run.notify), run.createdAt);
+        return true;
+      });
+    },
+    runs() {
+      return db.prepare(`
+        SELECT id, agentId, agentName, scheduleId, scheduleName, source, status, substr(prompt, 1, 180) AS prompt,
+          substr(output, 1, 180) AS output, error, createdAt, finishedAt
+        FROM runs ORDER BY createdAt DESC, rowid DESC LIMIT 30
+      `).all();
+    },
+    run(id) {
+      return db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
+    },
+    agentRuns(agentId) {
+      return db.prepare(`
+        SELECT id, source, scheduleName, status, prompt, output, error, createdAt, finishedAt
+        FROM runs WHERE agentId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 100
+      `).all(agentId).reverse();
+    },
+    context(agentId, before) {
+      return db.prepare(`
+        SELECT prompt, output FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'succeeded'
+          AND rowid < (SELECT rowid FROM runs WHERE id = ?)
+        ORDER BY rowid DESC LIMIT 12
+      `).all(agentId, before).reverse();
+    },
+    staleRuns(before) {
+      return db.prepare("SELECT * FROM runs WHERE status = 'running' AND createdAt < ?").all(before);
+    },
+    finish(run, { output, error }, createdAt, delivery) {
+      return transaction(() => {
+        const status = error ? 'failed' : 'succeeded';
+        const updated = db.prepare(`
+          UPDATE runs SET status = ?, output = ?, error = ?, finishedAt = ? WHERE id = ? AND status = 'running'
+        `).run(status, output ?? null, error ?? null, createdAt, run.id);
+        if (!updated.changes || !run.notify) return null;
+
+        const id = randomUUID();
+        const title = (run.scheduleName || run.agentName) + (error ? ' · 执行失败' : ' · 已完成');
+        const message = error || output;
+        db.prepare(`
+          INSERT INTO notifications (id, runId, title, message, status, createdAt, delivery)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(id, run.id, title, message, status, createdAt, delivery);
+        return { id, runId: run.id, title, message, status };
+      });
+    },
+    notifications() {
+      return db.prepare(`
+        SELECT id, runId, title, substr(message, 1, 440) AS message, status, readAt, createdAt, delivery, deliveryError
+        FROM notifications ORDER BY createdAt DESC, rowid DESC LIMIT 100
+      `).all();
+    },
+    unread() {
+      return db.prepare('SELECT count(*) AS total FROM notifications WHERE readAt IS NULL').get().total;
+    },
+    readNotifications(id, now) {
+      if (id) db.prepare('UPDATE notifications SET readAt = ? WHERE id = ? AND readAt IS NULL').run(now, id);
+      else db.prepare('UPDATE notifications SET readAt = ? WHERE readAt IS NULL').run(now);
+    },
+    recordDelivery(id, error) {
+      db.prepare("UPDATE notifications SET delivery = ?, deliveryError = ? WHERE id = ? AND delivery = 'pending'")
+        .run(error ? 'failed' : 'sent', error, id);
+    },
+    expireDeliveries(before) {
+      db.prepare(`
+        UPDATE notifications SET delivery = 'failed', deliveryError = '推送中断，发送状态未确认。'
+        WHERE delivery = 'pending' AND createdAt < ?
+      `).run(before);
+    },
+    settings() {
+      const row = db.prepare('SELECT channel, enabled, url, chatId FROM settings WHERE id = 1').get();
+      return row
+        ? { ...row, enabled: Boolean(row.enabled), url: secrets.decrypt(row.url) }
+        : { channel: 'generic', enabled: false, url: '', chatId: '' };
+    },
+    saveSettings({ channel, enabled, url, chatId }) {
+      db.prepare(`
+        INSERT INTO settings (id, channel, enabled, url, chatId) VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET channel = excluded.channel, enabled = excluded.enabled,
+          url = excluded.url, chatId = excluded.chatId
+      `).run(channel, Number(enabled), secrets.encrypt(url), chatId);
+    },
+  };
+}

@@ -1,0 +1,274 @@
+import { randomUUID } from 'node:crypto';
+import { callProvider, normalizeProvider } from './providers.js';
+import { nextOccurrence, normalizeTiming } from './timing.js';
+import { normalizeWebhook, sendWebhook } from './webhook.js';
+import { field, InputError } from './validation.js';
+
+function requiredItem(item, label) {
+  if (!item) throw new InputError(label + '不存在。', 404);
+  return item;
+}
+
+function visibleProvider({ apiKey, ...provider }) {
+  return { ...provider, hasKey: Boolean(apiKey) };
+}
+
+function visibleSettings({ url, ...settings }) {
+  return { ...settings, hasUrl: Boolean(url) };
+}
+
+export class Desk {
+  #work = new Set();
+  #timer;
+
+  constructor(store, { clock = Date.now, request = fetch } = {}) {
+    this.store = store;
+    this.clock = clock;
+    this.request = request;
+  }
+
+  state() {
+    return {
+      providers: this.store.providers(),
+      agents: this.store.agents(),
+      schedules: this.store.schedules(),
+      runs: this.store.runs(),
+      notifications: this.store.notifications(),
+      unread: this.store.unread(),
+      settings: visibleSettings(this.store.settings()),
+    };
+  }
+
+  saveProvider(input, id) {
+    const previous = id ? requiredItem(this.store.provider(id), '连接') : undefined;
+    const provider = { id: id ?? randomUUID(), ...normalizeProvider(input, previous) };
+    this.store.saveProvider(provider);
+    return visibleProvider(provider);
+  }
+
+  async testProvider(input) {
+    const previous = input.id ? requiredItem(this.store.provider(input.id), '连接') : undefined;
+    const provider = normalizeProvider(input, previous);
+    const output = await callProvider(provider, {
+      system: '',
+      messages: [{ role: 'user', content: '请只回复 OK。' }],
+      temperature: null,
+    }, this.request);
+    return { output: output.slice(0, 500) };
+  }
+
+  deleteProvider(id) {
+    requiredItem(this.store.deleteProvider(id), '连接');
+  }
+
+  saveAgent(input, id) {
+    if (id) requiredItem(this.store.agent(id), 'Agent');
+    const providerId = field(input.providerId, 'API 连接', 64) || null;
+    if (providerId) requiredItem(this.store.provider(providerId), '连接');
+    const temperature = input.temperature ?? null;
+    if (temperature != null && (!Number.isFinite(temperature) || temperature < 0 || temperature > 1)) {
+      throw new InputError('温度应在 0 到 1 之间。');
+    }
+    const agent = {
+      id: id ?? randomUUID(),
+      name: field(input.name, 'Agent 名称', 80, { required: true }),
+      description: field(input.description, '简介', 280),
+      providerId,
+      systemPrompt: field(input.systemPrompt, '系统提示词', 30_000),
+      temperature,
+    };
+    this.store.saveAgent(agent);
+    return agent;
+  }
+
+  deleteAgent(id) {
+    requiredItem(this.store.deleteAgent(id), 'Agent');
+  }
+
+  agentRuns(id) {
+    requiredItem(this.store.agent(id), 'Agent');
+    return this.store.agentRuns(id);
+  }
+
+  run(id) {
+    return requiredItem(this.store.run(id), '运行记录');
+  }
+
+  runAgent(id, input) {
+    const agent = requiredItem(this.store.agent(id), 'Agent');
+    if (!agent.providerId) throw new InputError('请先为这个 Agent 选择 API 连接。');
+    const prompt = field(input.prompt, '运行指令', 40_000, { required: true });
+    return this.#queue(agent, prompt);
+  }
+
+  saveSchedule(input, id) {
+    const previous = id ? requiredItem(this.store.schedule(id), '任务') : undefined;
+    const agentId = field(input.agentId, 'Agent', 64, { required: true });
+    const agent = requiredItem(this.store.agent(agentId), 'Agent');
+    const timing = normalizeTiming(input.timing);
+    const enabled = input.enabled !== false;
+    if (enabled && !agent.providerId) throw new InputError('请先为这个 Agent 选择 API 连接，或暂时停用任务。');
+    const sameTiming = previous?.enabled && JSON.stringify(timing) === JSON.stringify(previous.timing);
+    const nextAt = !enabled ? null : sameTiming ? previous.nextAt : nextOccurrence(timing, this.clock());
+    if (enabled && nextAt == null) throw new InputError('请选择未来的运行时间。');
+    const schedule = {
+      id: id ?? randomUUID(),
+      name: field(input.name, '任务名称', 80, { required: true }),
+      agentId,
+      prompt: field(input.prompt, '任务指令', 40_000, { required: true }),
+      timing,
+      enabled,
+      notify: input.notify !== false,
+      nextAt,
+    };
+    this.store.saveSchedule(schedule);
+    return schedule;
+  }
+
+  toggleSchedule(id, enabled) {
+    const schedule = requiredItem(this.store.schedule(id), '任务');
+    if (typeof enabled !== 'boolean') throw new InputError('请选择启用或停用任务。');
+    if (schedule.enabled === enabled) return schedule;
+    if (!enabled) {
+      const paused = { ...schedule, enabled: false, nextAt: null };
+      this.store.saveSchedule(paused);
+      return paused;
+    }
+    return this.saveSchedule({ ...schedule, enabled }, id);
+  }
+
+  deleteSchedule(id) {
+    requiredItem(this.store.deleteSchedule(id), '任务');
+  }
+
+  runSchedule(id) {
+    const schedule = requiredItem(this.store.schedule(id), '任务');
+    const agent = schedule.agentId && this.store.agent(schedule.agentId);
+    if (!agent?.providerId) throw new InputError('请为任务选择已连接 API 的 Agent。');
+    return this.#queue(agent, schedule.prompt, schedule);
+  }
+
+  readNotifications(input) {
+    const id = field(input.id, '消息 ID', 64);
+    this.store.readNotifications(id, this.clock());
+  }
+
+  saveSettings(input) {
+    const settings = normalizeWebhook(input, this.store.settings());
+    this.store.saveSettings(settings);
+    return visibleSettings(settings);
+  }
+
+  async testNotification() {
+    await sendWebhook(this.store.settings(), {
+      title: 'Agent Desk · 测试消息',
+      message: 'Webhook 已接通，定时任务的执行结果会发送到这里。',
+      runId: null,
+      status: 'test',
+    }, this.request);
+  }
+
+  #queue(agent, prompt, schedule, recurrence) {
+    const run = {
+      id: randomUUID(),
+      agentId: agent.id,
+      agentName: agent.name,
+      scheduleId: schedule?.id ?? null,
+      scheduleName: schedule?.name ?? null,
+      source: schedule ? 'schedule' : 'manual',
+      prompt,
+      notify: schedule?.notify ?? false,
+      createdAt: this.clock(),
+    };
+    if (!this.store.enqueue(run, recurrence)) return null;
+    this.#track(this.#execute(run, agent));
+    return { ...run, status: 'running' };
+  }
+
+  #track(promise) {
+    const pending = promise.catch((error) => {
+      console.error('后台任务未能写入结果。', error.code ?? error.name);
+    }).finally(() => this.#work.delete(pending));
+    this.#work.add(pending);
+  }
+
+  async #execute(run, agent) {
+    let result;
+    try {
+      if (!agent.providerId) throw new InputError('这个 Agent 尚未配置 API 连接。');
+      const provider = requiredItem(this.store.provider(agent.providerId), '连接');
+      const turns = run.source === 'manual' ? this.store.context(agent.id, run.id) : [];
+      const messages = turns.flatMap(({ prompt, output }) => [
+        { role: 'user', content: prompt.slice(0, 5000) },
+        { role: 'assistant', content: output.slice(0, 5000) },
+      ]);
+      messages.push({ role: 'user', content: run.prompt });
+      const output = await callProvider(provider, {
+        system: agent.systemPrompt,
+        messages,
+        temperature: agent.temperature,
+      }, this.request);
+      result = { output };
+    } catch (error) {
+      result = { error: error instanceof InputError ? error.message : '执行失败，请检查本地连接配置。' };
+    }
+    await this.#finish(run, result);
+  }
+
+  async #finish(run, result) {
+    const settings = run.notify ? this.store.settings() : null;
+    const delivery = settings?.enabled ? 'pending' : 'inbox';
+    const notification = this.store.finish(run, result, this.clock(), delivery);
+    if (!notification || delivery !== 'pending') return;
+    let failure = null;
+    try {
+      await sendWebhook(settings, notification, this.request);
+    } catch (error) {
+      failure = error.message;
+    }
+    this.store.recordDelivery(notification.id, failure);
+  }
+
+  tick() {
+    const now = this.clock();
+    this.store.expireDeliveries(now - 90_000);
+    for (const run of this.store.staleRuns(now - 90_000)) {
+      this.#track(this.#finish(run, { error: '运行中断，请重新执行。' }));
+    }
+    const slots = 4 - this.#work.size;
+    if (slots <= 0) return;
+    for (const schedule of this.store.dueSchedules(now, slots)) {
+      const agent = schedule.agentId && this.store.agent(schedule.agentId);
+      if (!agent) {
+        this.toggleSchedule(schedule.id, false);
+        continue;
+      }
+      const nextAt = nextOccurrence(schedule.timing, now, schedule.nextAt);
+      try {
+        this.#queue(agent, schedule.prompt, schedule, { dueAt: schedule.nextAt, nextAt });
+      } catch (error) {
+        if (!(error instanceof InputError) || error.status !== 409) throw error;
+      }
+    }
+  }
+
+  start() {
+    if (this.#timer) return;
+    const poll = () => {
+      try {
+        this.tick();
+      } catch (error) {
+        console.error('后台任务检查失败。', error.code ?? error.name);
+      }
+    };
+    poll();
+    this.#timer = setInterval(poll, 1500);
+    this.#timer.unref();
+  }
+
+  async stop() {
+    clearInterval(this.#timer);
+    this.#timer = undefined;
+    await Promise.all(this.#work);
+  }
+}
