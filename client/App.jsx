@@ -1,24 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, LayoutGrid, Orbit, RefreshCw,
+  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, LayoutGrid, Orbit, RefreshCw, UserRound,
 } from 'lucide-react';
 import { api } from './api.js';
 import { Dashboard } from './dashboard.jsx';
 import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './editors.jsx';
 import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './pages.jsx';
-import { Button, IconButton } from './ui.jsx';
+import { PersonalPage, PersonalShortcuts, personalLinks } from './personal.jsx';
+import { Button, IconButton, PageHeader } from './ui.jsx';
 import { AgentWorkspace, RunDialog } from './workspace.jsx';
 
-const sections = [
+const workspaceSections = [
   { id: 'overview', label: '概览', icon: LayoutGrid },
   { id: 'connections', label: 'API 接入', icon: Cable },
   { id: 'agents', label: 'Agent', icon: Bot },
   { id: 'schedules', label: '定时任务', icon: CalendarClock },
   { id: 'inbox', label: '消息中心', icon: Bell },
 ];
+const personalHome = { id: 'personal', label: '个人管理', shortLabel: '个人', icon: UserRound };
+const sections = [...workspaceSections, personalHome, ...personalLinks];
 const initialState = {
   providers: [], agents: [], schedules: [], runs: [], notifications: [], unread: 0,
   settings: { enabled: false, hasUrl: false, channel: 'generic', chatId: '' },
+  personalCounts: {},
 };
 const desktopKey = 'agent-desk-browser-notifications';
 const savedMessages = {
@@ -32,7 +36,17 @@ function readHash() {
   return { section, id: section === 'agents' ? id || null : null };
 }
 
-function Sidebar({ section }) {
+function NavigationLink({ item: { id, label, shortLabel, icon: Icon }, section, parentActive = false, className = '' }) {
+  const current = section === id;
+  return (
+    <a className={'nav-item ' + className + (current || parentActive ? ' active' : '')} href={'#' + id}
+      aria-label={shortLabel ? label : undefined} aria-current={current ? 'page' : parentActive ? 'location' : undefined}>
+      <Icon size={19} strokeWidth={1.8} /><span>{shortLabel ?? label}</span>
+    </a>
+  );
+}
+
+function Sidebar({ section, isPersonal }) {
   return (
     <aside className="sidebar">
       <a className="brand" href="#overview" aria-label="Agent Desk 概览">
@@ -40,12 +54,15 @@ function Sidebar({ section }) {
         <span>Agent Desk</span>
       </a>
       <nav className="side-navigation" aria-label="工作区">
-        <span className="nav-heading">工作区</span>
-        {sections.map(({ id, label, icon: Icon }) => (
-          <a className={'nav-item' + (section === id ? ' active' : '')} href={'#' + id} key={id} aria-current={section === id ? 'page' : undefined}>
-            <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
-          </a>
-        ))}
+        <div className="nav-group">
+          <span className="nav-heading">工作区</span>
+          {workspaceSections.map((item) => <NavigationLink key={item.id} item={item} section={section} />)}
+          <NavigationLink item={personalHome} section={section} parentActive={isPersonal} className="nav-personal-entry" />
+        </div>
+        <div className="nav-group personal-nav">
+          <a href="#personal" className="nav-heading nav-heading-link" aria-current={section === 'personal' ? 'page' : undefined}>个人管理</a>
+          {personalLinks.map((item) => <NavigationLink key={item.id} item={item} section={section} />)}
+        </div>
       </nav>
       <div className="sidebar-bottom">
         <div className="local-card"><Database size={19} /><div><strong>本地存储</strong><small>数据保存在此设备</small></div></div>
@@ -194,6 +211,7 @@ export function App() {
   }
 
   const { section, id } = route;
+  const isPersonal = personalLinks.some((item) => item.id === section);
   const agent = state.agents.find((item) => item.id === id);
   const common = { edit, remove, navigate, refresh, flash };
   const editorProps = { item: modal?.item, onClose, onSaved };
@@ -201,7 +219,7 @@ export function App() {
 
   return (
     <div className="shell">
-      <Sidebar section={section} />
+      <Sidebar section={section} isPersonal={isPersonal} />
       <div className="main-shell">
         <Topbar {...{ section, agent, connection, navigate }} unread={state.unread} />
         <main className="content">
@@ -218,6 +236,11 @@ export function App() {
           ) : <AgentsPage agents={state.agents} providers={state.providers} {...common} />)}
           {section === 'schedules' && <SchedulesPage state={state} {...common} />}
           {section === 'inbox' && <InboxPage state={state} openRun={openRun} {...common} />}
+          {section === 'personal' && <>
+            <PageHeader title="个人管理" />
+            <PersonalShortcuts counts={state.personalCounts} />
+          </>}
+          {isPersonal && <PersonalPage key={section} kind={section} refresh={refresh} flash={flash} />}
         </main>
       </div>
       {modal?.kind === 'provider' && <ProviderEditor {...editorProps} />}

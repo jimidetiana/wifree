@@ -102,9 +102,13 @@ const statusLabels = {
   deliveryFailed: ['推送失败', 'red'],
 };
 
+export function Badge({ label, tone }) {
+  return <span className={'status status-' + tone}><span className="status-dot" />{label}</span>;
+}
+
 export function Status({ value }) {
   const [label, tone] = statusLabels[value] ?? statusLabels.paused;
-  return <span className={'status status-' + tone}><span className="status-dot" />{label}</span>;
+  return <Badge label={label} tone={tone} />;
 }
 
 export function Field({ label, hint, children, className = '' }) {

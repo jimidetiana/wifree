@@ -1,4 +1,5 @@
 import { ArrowRight, Bot, Cable, CalendarClock, Clock3, Plus, Radio, Workflow } from 'lucide-react';
+import { PersonalShortcuts } from './personal.jsx';
 import { Button, EmptyState, IconButton, Mark, RowButton, Status, dateLabel } from './ui.jsx';
 
 function WorkflowArt() {
@@ -48,6 +49,11 @@ export function Dashboard({ state, navigate, edit, openRun }) {
           </button>
         ))}
       </div>
+
+      <section className="personal-overview" aria-labelledby="personal-heading">
+        <h2 id="personal-heading">个人管理</h2>
+        <PersonalShortcuts counts={state.personalCounts} />
+      </section>
 
       <div className="dashboard-panels">
         <section className="panel">

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { normalizePersonalItem, requirePersonalModule } from './personal.js';
 import { callProvider, normalizeProvider } from './providers.js';
 import { nextOccurrence, normalizeTiming } from './timing.js';
 import { normalizeWebhook, sendWebhook } from './webhook.js';
@@ -36,7 +37,25 @@ export class Desk {
       notifications: this.store.notifications(),
       unread: this.store.unread(),
       settings: visibleSettings(this.store.settings()),
+      personalCounts: this.store.personalCounts(),
     };
+  }
+
+  listPersonal(kind) {
+    requirePersonalModule(kind);
+    return this.store.personalItems(kind);
+  }
+
+  savePersonal(kind, input, id) {
+    const details = normalizePersonalItem(kind, input);
+    const item = { ...details, kind, id: id ?? randomUUID(), updatedAt: this.clock() };
+    if (id) return requiredItem(this.store.updatePersonal(item), '记录');
+    return this.store.insertPersonal({ ...item, createdAt: item.updatedAt });
+  }
+
+  deletePersonal(kind, id) {
+    requirePersonalModule(kind);
+    requiredItem(this.store.deletePersonal(kind, id), '记录');
   }
 
   saveProvider(input, id) {

@@ -20,7 +20,7 @@ const providerDefaults = {
 
 const defaultBody = JSON.stringify({ model: '{{model}}', prompt: '{{prompt}}' }, null, 2);
 
-function useAction() {
+export function useAction() {
   const [busy, setBusy] = useState(null);
   const [feedback, setFeedback] = useState(null);
   async function perform(kind, action) {
@@ -37,7 +37,7 @@ function useAction() {
   return { busy, feedback, setFeedback, perform };
 }
 
-function EditorFooter({ onClose, busy, children, label }) {
+export function EditorFooter({ onClose, busy, children, label }) {
   return (
     <div className="dialog-footer">
       <div className="footer-secondary">{children}</div>
@@ -379,13 +379,13 @@ const deletion = {
   schedule: { resource: 'schedules', label: '定时任务', impact: '删除后将取消后续执行。' },
 };
 
-export function DeleteEditor({ kind, item, onClose, onSaved }) {
+export function DeleteEditor({ kind, item, onClose, onSaved, definition = deletion[kind] }) {
   const { busy, feedback, perform } = useAction();
-  const { resource, label, impact } = deletion[kind];
+  const { resource, label, impact = '' } = definition;
   return (
     <Modal title={'删除' + label} onClose={onClose}>
       <div className="dialog-body fields">
-        <p className="confirm-text">确定删除「{item.name}」？{impact}</p>
+        <p className="confirm-text">确定删除「{item.name ?? item.title}」？{impact}</p>
         <Notice {...feedback} />
       </div>
       <div className="dialog-footer">

@@ -69,6 +69,18 @@ const schema = `
     url TEXT NOT NULL,
     chatId TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS personal_items (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status TEXT NOT NULL,
+    details TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS personal_items_by_kind ON personal_items(kind, updatedAt DESC);
 `;
 
 function privateStorage(key) {
@@ -92,6 +104,10 @@ function privateStorage(key) {
 
 function asSchedule(row) {
   return row && { ...row, timing: JSON.parse(row.timing), enabled: Boolean(row.enabled), notify: Boolean(row.notify) };
+}
+
+function asPersonalItem(row) {
+  return row && { ...row, details: JSON.parse(row.details) };
 }
 
 export function createStore(filename, key) {
@@ -118,6 +134,31 @@ export function createStore(filename, key) {
   return {
     close() {
       db.close();
+    },
+    personalCounts() {
+      return Object.fromEntries(db.prepare('SELECT kind, count(*) AS total FROM personal_items GROUP BY kind').all()
+        .map(({ kind, total }) => [kind, total]));
+    },
+    personalItems(kind) {
+      return db.prepare('SELECT * FROM personal_items WHERE kind = ? ORDER BY updatedAt DESC, rowid DESC')
+        .all(kind).map(asPersonalItem);
+    },
+    insertPersonal(item) {
+      const { id, kind, title, category, description, status, details, createdAt, updatedAt } = item;
+      db.prepare(`
+        INSERT INTO personal_items (id, kind, title, category, description, status, details, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(id, kind, title, category, description, status, JSON.stringify(details), createdAt, updatedAt);
+      return item;
+    },
+    updatePersonal({ id, kind, title, category, description, status, details, updatedAt }) {
+      return asPersonalItem(db.prepare(`
+        UPDATE personal_items SET title = ?, category = ?, description = ?, status = ?, details = ?, updatedAt = ?
+        WHERE kind = ? AND id = ? RETURNING *
+      `).get(title, category, description, status, JSON.stringify(details), updatedAt, kind, id));
+    },
+    deletePersonal(kind, id) {
+      return db.prepare('DELETE FROM personal_items WHERE kind = ? AND id = ?').run(kind, id).changes;
     },
     providers() {
       return db.prepare('SELECT id, name, config, secret <> \'\' AS hasKey FROM providers ORDER BY rowid').all()

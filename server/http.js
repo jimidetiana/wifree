@@ -50,9 +50,15 @@ async function readBody(request) {
 }
 
 function apiRoutes(desk) {
+  const personalCollection = /^\/api\/personal\/([\w-]+)$/;
+  const personalItem = /^\/api\/personal\/([\w-]+)\/([\w-]+)$/;
   return [
     ['GET', /^\/api\/health$/, () => ({ ok: true })],
     ['GET', /^\/api\/state$/, () => desk.state()],
+    ['GET', personalCollection, (kind) => desk.listPersonal(kind)],
+    ['POST', personalCollection, (kind, body) => desk.savePersonal(kind, body), 201],
+    ['PUT', personalItem, (kind, body, { params }) => desk.savePersonal(kind, body, params[1])],
+    ['DELETE', personalItem, (kind, _, { params }) => desk.deletePersonal(kind, params[1])],
     ['POST', /^\/api\/providers\/test$/, (_, body) => desk.testProvider(body)],
     ['POST', /^\/api\/providers$/, (_, body) => desk.saveProvider(body), 201],
     ['PUT', /^\/api\/providers\/([\w-]+)$/, (id, body) => desk.saveProvider(body, id)],
@@ -141,7 +147,9 @@ export function createHttpServer(desk, { dist, middleware, tasks } = {}) {
         if (!match) continue;
         authorize?.(request.headers);
         const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(request) : undefined;
-        const result = await action(match[1], body, { query: url.searchParams, headers: request.headers });
+        const result = await action(match[1], body, {
+          query: url.searchParams, headers: request.headers, params: match.slice(1),
+        });
         const code = typeof status === 'function' ? status(result) : status;
         return reply(response, code, result ?? { ok: true });
       }
