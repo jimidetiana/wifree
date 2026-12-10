@@ -72,6 +72,39 @@ test('sends OpenAI-compatible requests with context, auth and text-part replies'
   assert.equal(output, '第一句\n第二句');
 });
 
+test('validates provider timeouts and OpenAI reasoning settings', () => {
+  const input = { ...base, format: 'openai' };
+  const provider = normalizeProvider({ ...input, timeoutSeconds: 180, reasoningEffort: 'none' });
+  assert.equal(normalizeProvider(input).timeoutSeconds, 45);
+  assert.equal(normalizeProvider(input, provider).timeoutSeconds, 180);
+  assert.equal(normalizeProvider(input, provider).reasoningEffort, 'none');
+  assert.equal(normalizeProvider({ ...input, reasoningEffort: '' }, provider).reasoningEffort, '');
+  assert.equal(normalizeProvider({ ...input, format: 'anthropic' }, provider).reasoningEffort, '');
+  for (const timeoutSeconds of [5, 600]) {
+    assert.equal(normalizeProvider({ ...input, timeoutSeconds }).timeoutSeconds, timeoutSeconds);
+  }
+  for (const timeoutSeconds of [4, 601, 5.5, '180', false]) {
+    assert.throws(() => normalizeProvider({ ...input, timeoutSeconds }), /请求超时/);
+  }
+  assert.throws(() => normalizeProvider({ ...input, reasoningEffort: 'fast' }), /推理强度/);
+});
+
+test('uses the connection timeout and reports it when the model request aborts', async (t) => {
+  const provider = normalizeProvider({ ...base, format: 'openai', timeoutSeconds: 180, reasoningEffort: 'none' });
+  const controller = new AbortController();
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => controller.signal);
+  await assert.rejects(callProvider(provider, context, async (_, { body, signal }) => {
+    assert.equal(JSON.parse(body).reasoning_effort, 'none');
+    assert.equal(signal, controller.signal);
+    controller.abort(new DOMException('fixture', 'TimeoutError'));
+    signal.throwIfAborted();
+  }), { status: 504, message: /180 秒/ });
+  assert.deepEqual(timeout.mock.calls[0].arguments, [180_000]);
+  delete provider.timeoutSeconds;
+  await callProvider(provider, context, async () => Response.json({ choices: [{ text: 'OK' }] }));
+  assert.deepEqual(timeout.mock.calls[1].arguments, [45_000]);
+});
+
 test('maps Anthropic and Gemini formats to native messages and credentials', async () => {
   const anth = normalizeProvider({ ...base, format: 'anthropic' });
   assert.equal(await callProvider(anth, context, async (_, { headers, body }) => {

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { providerTimeout } from '../shared/providers.js';
 import { runChat } from './chat.js';
 import { normalizePersonalItem, requirePersonalModule } from './personal.js';
 import { callProvider, normalizeProvider } from './providers.js';
@@ -6,6 +7,9 @@ import { requirePublication, summarizePublication } from './publications.js';
 import { nextOccurrence, normalizeTiming } from './timing.js';
 import { normalizeWebhook, sendWebhook } from './webhook.js';
 import { field, InputError } from './validation.js';
+
+const runRecoveryMs = 90_000;
+const runRecoveryGraceMs = 30_000;
 
 function requiredItem(item, label) {
   if (!item) throw new InputError(label + '不存在。', 404);
@@ -256,6 +260,8 @@ export class Desk {
     try {
       if (!agent.providerId) throw new InputError('这个 Agent 尚未配置 API 连接。');
       const provider = requiredItem(this.store.provider(agent.providerId), '连接');
+      const recoveryMs = (provider.timeoutSeconds ?? providerTimeout.defaultSeconds) * 1000 + runRecoveryGraceMs;
+      if (recoveryMs > runRecoveryMs) this.store.setRunRecoveryAt(run.id, run.createdAt + recoveryMs);
       const turns = run.source === 'manual' ? this.store.context(agent.id, run.id) : [];
       const messages = turns.flatMap(({ prompt, output }) => [
         { role: 'user', content: prompt.slice(0, 5000) },
@@ -292,7 +298,7 @@ export class Desk {
   tick() {
     const now = this.clock();
     this.store.expireDeliveries(now - 90_000);
-    for (const run of this.store.staleRuns(now - 90_000)) {
+    for (const run of this.store.staleRuns(now, runRecoveryMs)) {
       this.#track(this.#finish(run, { error: '运行中断，请重新执行。' }));
     }
     const slots = 4 - this.#work.size;

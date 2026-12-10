@@ -42,15 +42,12 @@ function fixture(t, responses, provider = model) {
 
 test('asks for missing service details and turns the next chat message into a reviewable draft', async (t) => {
   const { desk, agent, requests, send } = fixture(t, [
-    '服务已经发布成功。',
     { action: 'publication', kind: 'services', reply: '已帮你发布', draft: service },
   ]);
   const first = await send('请帮我发布一个服务');
   assert.deepEqual(first.chatAction, { kind: 'services', draft: null });
   assert.match(first.output, /服务名称和具体的服务内容/);
-  assert.doesNotMatch(first.output, /发布成功/);
-  assert.equal(requests[0].temperature, 0);
-  assert.match(requests[0].messages[0].content, /称呼我为用户[\s\S]*Agent Desk[\s\S]*发布服务/);
+  assert.equal(requests.length, 0);
 
   const second = await send('家庭网络调试，上门检查 Wi-Fi 掉线，每次 200 元。');
   assert.equal(second.status, 'succeeded');
@@ -59,9 +56,26 @@ test('asks for missing service details and turns the next chat message into a re
   assert.equal(second.chatAction.draft.details.priceCents, 20000);
   assert.match(second.output, /核对内容后确认/);
   assert.equal(desk.agentRuns(agent.id).at(-1).chatAction.draft.id, second.chatAction.draft.id);
-  assert.match(requests[1].messages[0].content, /上轮在收集服务资料/);
-  assert.equal(requests[1].messages[1].content, '请帮我发布一个服务');
+  assert.equal(requests[0].temperature, 0);
+  assert.match(requests[0].messages[0].content, /称呼我为用户[\s\S]*Agent Desk[\s\S]*发布服务[\s\S]*上轮在收集服务资料/);
+  assert.equal(requests[0].messages[1].content, '请帮我发布一个服务');
   assert.deepEqual(desk.listPersonal('services'), []);
+});
+
+test('responds locally to bare publication requests and uses substantive history for drafts', async (t) => {
+  const { requests, send } = fixture(t, [
+    { action: 'chat', reply: '可以发布这项服务。' }, { action: 'publication', kind: 'services', draft: service },
+  ]);
+  assert.equal((await send('我要上架一件商品。')).chatAction.kind, 'products');
+  assert.equal((await send('梳理一下需求')).chatAction.kind, 'needs');
+  assert.equal((await send('帮我发布服务')).chatAction.kind, 'services');
+  assert.equal(requests.length, 0);
+
+  assert.equal((await send('我可以上门检查 Wi-Fi 掉线，每次 200 元。')).output, '可以发布这项服务。');
+  const result = await send('帮我发布服务');
+  assert.equal(result.chatAction.draft.title, service.title);
+  assert.match(requests[1].messages[0].content, /当前用户请求的操作是 发布服务/);
+  assert.ok(requests[1].messages.some(({ role, content }) => role === 'user' && content.includes('200 元')));
 });
 
 test('keeps ordinary chat and noninteractive runs intact and allows ending a publication conversation', async (t) => {
@@ -89,7 +103,7 @@ test('accepts a plain draft from a prompt-only custom model and rejects incomple
     { title: '空白说明', details: { priceCents: 12300 } },
     { title: '路由器', description: '配原装电源。', details: { stock: 2, priceCents: 12300 } },
   ], { ...model, format: 'custom', method: 'POST', body: '{"prompt":"{{prompt}}"}', responsePath: 'content' });
-  const first = await send('我要上架商品');
+  const first = await send('我要上架商品：一台路由器。');
   assert.deepEqual(first.chatAction, { kind: 'products', draft: null });
   const second = await send('两台路由器，配原装电源，123 元。');
   assert.equal(second.chatAction.draft.details.stock, 2);

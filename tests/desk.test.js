@@ -85,6 +85,26 @@ test('prevents duplicate in-flight runs and saves provider errors', async (t) =>
   assert.doesNotMatch(desk.run(run.id).error, /private/);
 });
 
+test('keeps slow runs active until the configured timeout and recovery grace have elapsed', async (t) => {
+  let finish;
+  const gate = new Promise((resolve) => { finish = resolve; });
+  const { desk, store, agent, provider, setTime } = fixture(t, async () => gate);
+  desk.saveProvider({ ...provider, timeoutSeconds: 180 }, provider.id);
+  assert.equal(desk.state().providers[0].timeoutSeconds, 180);
+  const run = desk.runAgent(agent.id, { prompt: '生成一条较慢的回复' });
+  try {
+    setTime(startTime + 100_000);
+    desk.tick();
+    assert.equal(desk.run(run.id).status, 'running');
+    assert.equal(store.staleRuns(startTime + 210_000, 90_000).length, 0);
+    assert.equal(store.staleRuns(startTime + 210_001, 90_000)[0].id, run.id);
+  } finally {
+    finish(mockOutput('回复完成'));
+  }
+  await desk.stop();
+  assert.equal(desk.run(run.id).output, '回复完成');
+});
+
 test('detaches removed providers and agents without discarding schedule configuration', async (t) => {
   const { desk, agent, provider } = fixture(t);
   const task = desk.saveSchedule({ name: '晚报', agentId: agent.id, prompt: '写晚报', timing: { type: 'daily', time: '18:00' } });

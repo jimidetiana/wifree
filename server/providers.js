@@ -1,3 +1,4 @@
+import { openAiReasoningEfforts, providerTimeout } from '../shared/providers.js';
 import { field, httpUrl, InputError, jsonObject } from './validation.js';
 
 const formats = ['openai', 'anthropic', 'gemini', 'custom'];
@@ -39,6 +40,15 @@ export function normalizeProvider(input, previous) {
   if (!formats.includes(format)) throw new InputError('请选择接口格式。');
   const endpoint = field(input.endpoint, 'API 地址', 3500, { required: true });
   const model = field(input.model, '模型 ID', 180, { required: format !== 'custom' });
+  const { defaultSeconds, minSeconds, maxSeconds } = providerTimeout;
+  const timeoutSeconds = input.timeoutSeconds ?? previous?.timeoutSeconds ?? defaultSeconds;
+  if (!Number.isInteger(timeoutSeconds) || timeoutSeconds < minSeconds || timeoutSeconds > maxSeconds) {
+    throw new InputError(`请求超时应为 ${minSeconds} 到 ${maxSeconds} 秒之间的整数。`);
+  }
+  const reasoningEffort = format === 'openai' ? input.reasoningEffort ?? previous?.reasoningEffort ?? '' : '';
+  if (reasoningEffort !== '' && !openAiReasoningEfforts.includes(reasoningEffort)) {
+    throw new InputError('请选择有效的推理强度。');
+  }
   const entered = field(input.apiKey, 'API 密钥', 8000);
   const preview = { model, apiKey: '', prompt: '', system: '', messages: [], temperature: 0.7 };
   const destination = new URL(endpointFor(endpoint, preview));
@@ -62,7 +72,7 @@ export function normalizeProvider(input, previous) {
   if (responsePath && !/^\$?\.?(?:[\w-]+|\[\d+\])(?:\.[\w-]+|\[\d+\])*$/.test(responsePath)) {
     throw new InputError('响应路径应类似 data.text 或 choices[0].message.content。');
   }
-  return { name, format, endpoint, model, apiKey, headers, method, body, responsePath };
+  return { name, format, endpoint, model, timeoutSeconds, reasoningEffort, apiKey, headers, method, body, responsePath };
 }
 
 function templateText(value) {
@@ -80,7 +90,7 @@ function substitute(value, variables) {
   return value.replace(template, (_, key) => templateText(variables[key]));
 }
 
-function buildRequest(provider, context) {
+function buildRequest(provider, context, timeoutSeconds) {
   const { apiKey, model, format } = provider;
   const { system, messages, temperature } = context;
   const variables = { apiKey, model, system, messages, temperature, prompt: messages.at(-1).content };
@@ -91,6 +101,7 @@ function buildRequest(provider, context) {
     if (apiKey) headers.set('Authorization', 'Bearer ' + apiKey);
     const chat = system ? [{ role: 'system', content: system }, ...messages] : messages;
     body = { model, messages: chat, stream: false };
+    if (provider.reasoningEffort) body.reasoning_effort = provider.reasoningEffort;
   } else if (format === 'anthropic') {
     if (apiKey) headers.set('x-api-key', apiKey);
     headers.set('anthropic-version', '2023-06-01');
@@ -121,7 +132,7 @@ function buildRequest(provider, context) {
       headers,
       body: provider.method === 'GET' || body === undefined ? undefined : JSON.stringify(body),
       redirect: 'error',
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(timeoutSeconds * 1000),
     },
   };
 }
@@ -178,8 +189,9 @@ function extractResult(raw, provider) {
 }
 
 export async function callProvider(provider, context, request = fetch) {
+  const timeoutSeconds = provider.timeoutSeconds ?? providerTimeout.defaultSeconds;
   try {
-    const { url, options } = buildRequest(provider, context);
+    const { url, options } = buildRequest(provider, context, timeoutSeconds);
     const response = await request(url, options);
     if (!response.ok) {
       await response.body?.cancel();
@@ -195,7 +207,7 @@ export async function callProvider(provider, context, request = fetch) {
   } catch (error) {
     if (error instanceof InputError) throw error;
     if (error.name === 'TimeoutError' || error.name === 'AbortError') {
-      throw new InputError('模型响应超时，请稍后重试。', 504);
+      throw new InputError(`模型响应超时（${timeoutSeconds} 秒）。请重试，或在 API 连接中调整超时。`, 504);
     }
     throw new InputError('无法连接到模型服务，请检查地址、请求头和网络。', 502);
   }

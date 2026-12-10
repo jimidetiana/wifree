@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { Bell, ChevronDown, FlaskConical, Save, Send, Trash2 } from 'lucide-react';
+import { openAiReasoningEfforts, providerTimeout } from '../shared/providers.js';
 import { api, save } from './api.js';
 import { Button, Field, Modal, Notice, Switch, days, formats } from './ui.jsx';
 
@@ -19,6 +20,7 @@ const providerDefaults = {
 };
 
 const defaultBody = JSON.stringify({ model: '{{model}}', prompt: '{{prompt}}' }, null, 2);
+const reasoningLabels = { none: '关闭思考', low: '低', medium: '中', high: '高' };
 
 export function useAction() {
   const [busy, setBusy] = useState(null);
@@ -52,6 +54,8 @@ export function ProviderEditor({ item, onClose, onSaved }) {
     format: 'openai',
     name: '',
     method: 'POST',
+    timeoutSeconds: providerTimeout.defaultSeconds,
+    reasoningEffort: '',
     ...providerDefaults.openai,
     ...item,
     body: item?.format === 'custom' ? item.body : defaultBody,
@@ -70,7 +74,7 @@ export function ProviderEditor({ item, onClose, onSaved }) {
   }
 
   function choosePreset(name) {
-    if (compatiblePresets[name]) update({ ...compatiblePresets[name], name: draft.name || name, apiKey: '', clearKey: false });
+    if (compatiblePresets[name]) update({ ...compatiblePresets[name], name: draft.name || name, apiKey: '', clearKey: false, reasoningEffort: '' });
   }
 
   function submit(event) {
@@ -106,7 +110,7 @@ export function ProviderEditor({ item, onClose, onSaved }) {
                   type="button" key={format} className={'format-option' + (draft.format === format ? ' selected' : '')}
                   aria-pressed={draft.format === format} onClick={() => {
                     if (draft.format !== format) update({
-                      format, ...providerDefaults[format], apiKey: '', clearKey: false, headers: '', method: 'POST',
+                      format, ...providerDefaults[format], apiKey: '', clearKey: false, headers: '', method: 'POST', reasoningEffort: '',
                     });
                   }}
                 ><Icon size={18} />{name}</button>
@@ -149,6 +153,20 @@ export function ProviderEditor({ item, onClose, onSaved }) {
           {retainsKey && (
             <label className="checkbox-label"><input type="checkbox" checked={draft.clearKey} onChange={(event) => update({ clearKey: event.target.checked, apiKey: '' })} />清除已保存的密钥</label>
           )}
+          <div className="field-grid">
+            <Field label="请求超时（秒）">
+              <input required type="number" min={providerTimeout.minSeconds} max={providerTimeout.maxSeconds}
+                value={draft.timeoutSeconds} onChange={({ target }) => update({ timeoutSeconds: target.value ? target.valueAsNumber : '' })} />
+            </Field>
+            {draft.format === 'openai' && (
+              <Field label="推理强度" hint="接口支持 reasoning_effort 时可调整。">
+                <select value={draft.reasoningEffort} onChange={(event) => update({ reasoningEffort: event.target.value })}>
+                  <option value="">服务默认</option>
+                  {openAiReasoningEfforts.map((effort) => <option key={effort} value={effort}>{reasoningLabels[effort]}</option>)}
+                </select>
+              </Field>
+            )}
+          </div>
           {custom && (
             <>
               <div className="field-grid">

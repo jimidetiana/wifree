@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, Send, Terminal } from 'lucide-react';
+import { Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, RotateCcw, Send, Terminal } from 'lucide-react';
 import { personalModules, personalPublications } from '../shared/personal.js';
 import { api } from './api.js';
 import { useAction } from './editors.jsx';
@@ -77,17 +77,16 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
     if (completed.chatAction?.draft) setReview((current) => current ?? completed.chatAction);
   }, [runs]);
 
-  async function submit(event) {
-    event.preventDefault();
-    if (!prompt.trim() || !provider || running || sending) return;
+  async function send(message, clearComposer = false) {
+    if (!message.trim() || !provider || running || sending) return;
     setError('');
     setSending(true);
     try {
-      const run = await api('agents/' + agent.id + '/run', { method: 'POST', body: { prompt, chat: true } });
+      const run = await api('agents/' + agent.id + '/run', { method: 'POST', body: { prompt: message, chat: true } });
       reviewRun.current = run.id;
       historyVersion.current += 1;
       setRuns((current) => current.some(({ id }) => id === run.id) ? current : [...current, run]);
-      setPrompt('');
+      if (clearComposer) setPrompt((current) => current === message ? '' : current);
       void refresh();
     } catch (failure) {
       setError(failure.message);
@@ -130,8 +129,12 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                     <div className="message-byline"><strong>{agent.name}</strong><time>{dateLabel(run.createdAt)}</time></div>
                     {run.status === 'running' ? <p className="muted">正在等待模型响应…</p>
                       : run.error ? <Notice message={run.error} /> : <div className="text-output">{run.output}</div>}
+                    {run.id === latest?.id && run.status === 'failed' && provider && (
+                      <Button className="chat-turn-action" icon={RotateCcw} variant="secondary" disabled={sending}
+                        onClick={() => void send(run.prompt)}>重试</Button>
+                    )}
                     {run.chatAction?.draft && (
-                      <Button className="chat-review-button" icon={draftIcons[run.chatAction.kind]} variant="secondary"
+                      <Button className="chat-turn-action" icon={draftIcons[run.chatAction.kind]} variant="secondary"
                         onClick={() => setReview(run.chatAction)}>
                         查看{personalModules[run.chatAction.kind].singular}草稿
                       </Button>
@@ -145,7 +148,10 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
               </EmptyState>
             )}
           </div>
-          <form className="composer" onSubmit={submit}>
+          <form className="composer" onSubmit={(event) => {
+            event.preventDefault();
+            void send(prompt, true);
+          }}>
             <Notice {...draftFeedback} />
             <Notice message={error} />
             <div className="chat-tools" role="group" aria-label="从对话生成草稿">

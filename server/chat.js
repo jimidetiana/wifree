@@ -9,6 +9,8 @@ const directRequests = [
   ['needs', /^(?:梳理|整理|发布)[^。！？\n]{0,18}需求/u],
 ];
 
+const commandPrefix = /^(?:(?:请|帮我|麻烦你|我想|我要|我需要)\s*)+/u;
+const bareRequest = /^(?:(?:在(?:任务)?后台)?(?:发布|上架|上线)(?:一下|一个|个|一项|一件|一条)?(?:服务|商品|需求)|商品上架|(?:梳理|整理)(?:一下|一个|一条)?需求)[\s。！!.]*$/u;
 const cancellation = /^(?:取消(?:本次)?(?:服务|商品|需求)?(?:发布|上架|梳理)?|不用了|(?:先不|先别|不用|不要)(?:发布|上架|梳理)(?:这个|这项)?(?:服务|商品|需求)?了?)[\s。！？.!?]*$/u;
 const questions = {
   services: '请告诉我服务名称和具体的服务内容。也可以一起告诉我价格和计价单位。',
@@ -16,9 +18,8 @@ const questions = {
   needs: '请告诉我你想解决的问题和具体要求。也可以一起告诉我预算和截止日期。',
 };
 
-function requestedKind(prompt) {
-  const text = prompt.trim().replace(/^(?:(?:请|帮我|麻烦你|我想|我要|我需要)\s*)+/u, '');
-  return directRequests.find(([, pattern]) => pattern.test(text))?.[0];
+function commandText(prompt) {
+  return prompt.trim().replace(commandPrefix, '');
 }
 
 function chatInstructions(kind, direct) {
@@ -97,7 +98,10 @@ export async function runChat(provider, agent, messages, previousAction, request
   const pending = previousAction && !previousAction.draft ? previousAction.kind : undefined;
   if (pending && cancellation.test(prompt.trim())) return { output: '已取消这次草稿。' };
 
-  const direct = requestedKind(prompt);
+  const direct = directRequests.find(([, pattern]) => pattern.test(commandText(prompt)))?.[0];
+  if (direct && messages.every(({ role, content }) => role !== 'user' || bareRequest.test(commandText(content)))) {
+    return collect(direct);
+  }
   const kind = direct ?? pending;
   const instructions = chatInstructions(kind, direct);
   const system = [agent.systemPrompt, instructions].filter(Boolean).join('\n\n');

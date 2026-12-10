@@ -44,6 +44,7 @@ const schema = `
     error TEXT,
     notify INTEGER NOT NULL,
     createdAt INTEGER NOT NULL,
+    recoveryAt INTEGER,
     finishedAt INTEGER
   );
   CREATE UNIQUE INDEX IF NOT EXISTS active_manual_run
@@ -135,6 +136,7 @@ export function createStore(filename, key) {
   transaction(() => {
     const columns = db.prepare('PRAGMA table_info(runs)').all();
     if (!columns.some(({ name }) => name === 'chatAction')) db.exec('ALTER TABLE runs ADD COLUMN chatAction TEXT');
+    if (!columns.some(({ name }) => name === 'recoveryAt')) db.exec('ALTER TABLE runs ADD COLUMN recoveryAt INTEGER');
   });
 
   function pauseAgentSchedules(agentId) {
@@ -313,8 +315,13 @@ export function createStore(filename, key) {
         ORDER BY rowid DESC LIMIT 12
       `).all(agentId, through, agentId).reverse();
     },
-    staleRuns(before) {
-      return db.prepare("SELECT * FROM runs WHERE status = 'running' AND createdAt < ?").all(before);
+    setRunRecoveryAt(id, recoveryAt) {
+      db.prepare("UPDATE runs SET recoveryAt = ? WHERE id = ? AND status = 'running'").run(recoveryAt, id);
+    },
+    staleRuns(now, defaultAge) {
+      return db.prepare(`
+        SELECT * FROM runs WHERE status = 'running' AND COALESCE(recoveryAt, createdAt + ?) < ?
+      `).all(defaultAge, now);
     },
     finish(run, { output, error, chatAction }, createdAt, delivery) {
       return transaction(() => {
