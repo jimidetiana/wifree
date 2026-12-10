@@ -232,7 +232,7 @@ export function App() {
           {section === 'connections' && <ConnectionsPage providers={state.providers} {...common} />}
           {section === 'agents' && (agent ? (
             <AgentWorkspace key={agent.id} agent={agent} provider={state.providers.find((item) => item.id === agent.providerId)}
-              schedules={state.schedules.filter((item) => item.agentId === agent.id)} edit={edit} refresh={refresh} />
+              schedules={state.schedules.filter((item) => item.agentId === agent.id)} edit={edit} refresh={refresh} flash={flash} />
           ) : <AgentsPage agents={state.agents} providers={state.providers} {...common} />)}
           {section === 'schedules' && <SchedulesPage state={state} {...common} />}
           {section === 'inbox' && <InboxPage state={state} openRun={openRun} {...common} />}
@@ -240,7 +240,7 @@ export function App() {
             <PageHeader title="个人管理" />
             <PersonalShortcuts counts={state.personalCounts} />
           </>}
-          {isPersonal && <PersonalPage key={section} kind={section} refresh={refresh} flash={flash} />}
+          {isPersonal && <PersonalPage key={section} kind={section} refresh={refresh} flash={flash} navigate={navigate} />}
         </main>
       </div>
       {modal?.kind === 'provider' && <ProviderEditor {...editorProps} />}

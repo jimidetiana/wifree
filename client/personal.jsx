@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Award, ChevronRight, ClipboardList, HandHelping, Package, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
-import { personalLimits, personalModules } from '../shared/personal.js';
+import { Award, ChevronRight, ClipboardList, HandHelping, MessageCircle, Package, Pencil, Plus, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
+import { defaultNeedTtlHours, formatCents, personalLimits, personalModules } from '../shared/personal.js';
 import { api, save } from './api.js';
 import { DeleteEditor, EditorFooter, useAction } from './editors.jsx';
 import { Badge, Button, EmptyState, Field, IconButton, Mark, Modal, Notice, PageHeader, dateLabel } from './ui.jsx';
@@ -23,12 +23,6 @@ const tones = {
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 const quantity = new Intl.NumberFormat('zh-CN');
 
-function amountInput(cents) {
-  if (cents == null) return '';
-  const digits = String(cents).padStart(3, '0');
-  return digits.slice(0, -2) + '.' + digits.slice(-2);
-}
-
 function parseAmount(value) {
   if (!value) return null;
   const [whole, decimal = ''] = value.split('.');
@@ -37,9 +31,9 @@ function parseAmount(value) {
 
 const moneyField = {
   input: { type: 'text', inputMode: 'decimal', pattern: '[0-9]+([.][0-9]{0,2})?|[.][0-9]{1,2}', maxLength: 17, placeholder: '例如 199.00' },
-  fromValue: amountInput,
+  fromValue: formatCents,
   parse: parseAmount,
-  format: (cents) => currency.format(amountInput(cents)),
+  format: (cents) => currency.format(formatCents(cents)),
 };
 
 const detailFields = {
@@ -69,21 +63,38 @@ export function PersonalShortcuts({ counts = {} }) {
   );
 }
 
-function PersonalEditor({ kind, item, resource, onClose, onSaved }) {
+function publishNeed(id, hours, draft) {
+  return api('personal/needs/' + id + '/publish', {
+    method: 'POST', body: { ttlSeconds: Number(hours) * 3600, draft },
+  });
+}
+
+function RetentionField({ hours, setHours }) {
+  return (
+    <Field label="后台保留时间（小时）">
+      <input required type="number" min="1" step="1" value={hours} onChange={(event) => setHours(event.target.value)} />
+    </Field>
+  );
+}
+
+export function PersonalEditor({ kind, item, requirementDraft, resource, onClose, onSaved }) {
   const module = personalModules[kind];
+  const source = item ?? requirementDraft;
   const { busy, feedback, perform } = useAction();
+  const [hours, setHours] = useState(String(defaultNeedTtlHours));
   const [draft, setDraft] = useState(() => ({
-    title: item?.title ?? '',
-    category: item?.category ?? '',
-    description: item?.description ?? '',
-    status: item?.status ?? Object.keys(module.statuses)[0],
+    title: source?.title ?? '',
+    category: source?.category ?? '',
+    description: source?.description ?? '',
+    status: source?.status ?? Object.keys(module.statuses)[0],
     details: Object.fromEntries(module.fields.map((key) => {
-      const value = item?.details[key];
+      const value = source?.details[key];
       const fromValue = detailFields[key].fromValue;
       return [key, fromValue ? fromValue(value) : String(value ?? '')];
     })),
   }));
   const update = (key, value) => setDraft((previous) => ({ ...previous, [key]: value }));
+  const close = () => { if (!busy) onClose(); };
 
   function submit(event) {
     event.preventDefault();
@@ -93,12 +104,17 @@ function PersonalEditor({ kind, item, resource, onClose, onSaved }) {
         const parse = detailFields[key].parse;
         return [key, parse ? parse(draft.details[key]) : draft.details[key]];
       }));
-      onSaved(await save(resource, { ...draft, details }, item?.id));
+      const values = { ...draft, details };
+      const saved = requirementDraft
+        ? await publishNeed(requirementDraft.id, hours, values)
+        : await save(resource, values, item?.id);
+      onSaved(saved);
     });
   }
 
   return (
-    <Modal title={(item ? '编辑' : '添加') + module.singular} onClose={onClose}>
+    <Modal title={requirementDraft ? '需求草稿' : (item ? '编辑' : '添加') + module.singular}
+      description={requirementDraft ? '确认内容后发布到任务后台，同时保存到个人需求。' : undefined} onClose={close}>
       <form onSubmit={submit}>
         <div className="dialog-body fields">
           <Field label={module.singular + '名称'}>
@@ -129,15 +145,40 @@ function PersonalEditor({ kind, item, resource, onClose, onSaved }) {
           <Field label="说明（可选）">
             <textarea rows={4} maxLength={personalLimits.description} value={draft.description} onChange={(event) => update('description', event.target.value)} />
           </Field>
+          {requirementDraft && <RetentionField hours={hours} setHours={setHours} />}
           <Notice {...feedback} />
         </div>
-        <EditorFooter onClose={onClose} busy={busy} label={'保存' + module.singular} />
+        <EditorFooter onClose={close} busy={busy} icon={requirementDraft ? Send : undefined}
+          label={requirementDraft ? '发布到后台' : '保存' + module.singular} />
       </form>
     </Modal>
   );
 }
 
-function PersonalCard({ kind, item, onEdit, onDelete }) {
+function PublishNeedDialog({ item, onClose, onPublished }) {
+  const { busy, feedback, perform } = useAction();
+  const [hours, setHours] = useState(String(defaultNeedTtlHours));
+  const close = () => { if (!busy) onClose(); };
+
+  function submit(event) {
+    event.preventDefault();
+    if (!busy) void perform('save', async () => onPublished(await publishNeed(item.id, hours)));
+  }
+
+  return (
+    <Modal title="发布需求" description={item.title} onClose={close}>
+      <form onSubmit={submit}>
+        <div className="dialog-body fields">
+          <RetentionField hours={hours} setHours={setHours} />
+          <Notice {...feedback} />
+        </div>
+        <EditorFooter onClose={close} busy={busy} icon={Send} label="发布到后台" />
+      </form>
+    </Modal>
+  );
+}
+
+function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
   const module = personalModules[kind];
   const { icon, tone } = views[kind];
   const filled = module.fields.filter((key) => item.details[key] != null && item.details[key] !== '');
@@ -157,9 +198,10 @@ function PersonalCard({ kind, item, onEdit, onDelete }) {
           })}
         </dl>
       )}
-      <div className="item-card-footer">
+      <div className="item-card-footer personal-card-footer">
         <span>更新于 {dateLabel(item.updatedAt)}</span>
         <div className="personal-actions">
+          {onPublish && <Button icon={Send} variant="quiet" aria-label={'发布 ' + item.title} onClick={onPublish}>发布</Button>}
           <Button icon={Pencil} variant="secondary" aria-label={'编辑 ' + item.title} onClick={onEdit}>编辑</Button>
           <IconButton icon={Trash2} label={'删除 ' + item.title} className="danger-icon" onClick={onDelete} />
         </div>
@@ -168,7 +210,7 @@ function PersonalCard({ kind, item, onEdit, onDelete }) {
   );
 }
 
-export function PersonalPage({ kind, refresh, flash }) {
+export function PersonalPage({ kind, refresh, flash, navigate }) {
   const module = personalModules[kind];
   const { icon, description } = views[kind];
   const resource = 'personal/' + kind;
@@ -208,6 +250,7 @@ export function PersonalPage({ kind, refresh, flash }) {
   return (
     <>
       <PageHeader title={module.label} description={description}>
+        {kind === 'needs' && <Button icon={MessageCircle} variant="secondary" onClick={() => navigate('agents')}>与 Agent 对话</Button>}
         <Button icon={Plus} disabled={loading || Boolean(error)} onClick={() => setDialog({ mode: 'edit' })}>添加{module.singular}</Button>
       </PageHeader>
       {!loading && !error && items.length > 0 && (
@@ -233,7 +276,8 @@ export function PersonalPage({ kind, refresh, flash }) {
       {!loading && !error && (visible.length ? (
         <div className="item-grid">
           {visible.map((item) => <PersonalCard key={item.id} kind={kind} item={item}
-            onEdit={() => setDialog({ mode: 'edit', item })} onDelete={() => setDialog({ mode: 'delete', item })} />)}
+            onEdit={() => setDialog({ mode: 'edit', item })} onDelete={() => setDialog({ mode: 'delete', item })}
+            onPublish={kind === 'needs' ? () => setDialog({ mode: 'publish', item }) : undefined} />)}
         </div>
       ) : (
         <section className="panel">
@@ -251,6 +295,9 @@ export function PersonalPage({ kind, refresh, flash }) {
       {dialog?.mode === 'delete' && <DeleteEditor item={dialog.item} definition={{ resource, label: module.singular }} onClose={close} onSaved={() => {
         setItems((current) => current.filter(({ id }) => id !== dialog.item.id));
         complete(module.singular + '已删除。');
+      }} />}
+      {dialog?.mode === 'publish' && <PublishNeedDialog item={dialog.item} onClose={close} onPublished={(result) => {
+        complete(result.created ? '需求已发布到后台。' : '后台已有同一版本的需求。');
       }} />}
     </>
   );

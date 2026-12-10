@@ -143,13 +143,22 @@ export function createStore(filename, key) {
       return db.prepare('SELECT * FROM personal_items WHERE kind = ? ORDER BY updatedAt DESC, rowid DESC')
         .all(kind).map(asPersonalItem);
     },
-    insertPersonal(item) {
+    personalItem(kind, id) {
+      return asPersonalItem(db.prepare('SELECT * FROM personal_items WHERE kind = ? AND id = ?').get(kind, id));
+    },
+    insertPersonal(item, { upsert = false } = {}) {
       const { id, kind, title, category, description, status, details, createdAt, updatedAt } = item;
-      db.prepare(`
+      const insert = `
         INSERT INTO personal_items (id, kind, title, category, description, status, details, createdAt, updatedAt)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(id, kind, title, category, description, status, JSON.stringify(details), createdAt, updatedAt);
-      return item;
+      `;
+      const conflict = upsert ? `
+        ON CONFLICT(id) DO UPDATE SET title = excluded.title, category = excluded.category,
+          description = excluded.description, status = excluded.status, details = excluded.details, updatedAt = excluded.updatedAt
+        WHERE personal_items.kind = excluded.kind
+      ` : '';
+      return asPersonalItem(db.prepare(insert + conflict + ' RETURNING *')
+        .get(id, kind, title, category, description, status, JSON.stringify(details), createdAt, updatedAt));
     },
     updatePersonal({ id, kind, title, category, description, status, details, updatedAt }) {
       return asPersonalItem(db.prepare(`
@@ -273,6 +282,16 @@ export function createStore(filename, key) {
           AND rowid < (SELECT rowid FROM runs WHERE id = ?)
         ORDER BY rowid DESC LIMIT 12
       `).all(agentId, before).reverse();
+    },
+    requirementTurns(agentId, through) {
+      return db.prepare(`
+        SELECT substr(prompt, 1, 3000) AS prompt, substr(output, 1, 1500) AS output
+        FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'succeeded'
+          AND rowid <= (
+            SELECT rowid FROM runs WHERE id = ? AND agentId = ? AND source = 'manual' AND status = 'succeeded'
+          )
+        ORDER BY rowid DESC LIMIT 12
+      `).all(agentId, through, agentId).reverse();
     },
     staleRuns(before) {
       return db.prepare("SELECT * FROM runs WHERE status = 'running' AND createdAt < ?").all(before);

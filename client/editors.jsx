@@ -37,12 +37,12 @@ export function useAction() {
   return { busy, feedback, setFeedback, perform };
 }
 
-export function EditorFooter({ onClose, busy, children, label }) {
+export function EditorFooter({ onClose, busy, children, label, icon = Save }) {
   return (
     <div className="dialog-footer">
       <div className="footer-secondary">{children}</div>
       <Button variant="quiet" onClick={onClose}>取消</Button>
-      <Button type="submit" icon={Save} busy={busy === 'save'} disabled={Boolean(busy)}>{label}</Button>
+      <Button type="submit" icon={icon} busy={busy === 'save'} disabled={Boolean(busy)}>{label}</Button>
     </div>
   );
 }

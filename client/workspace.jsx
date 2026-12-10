@@ -1,18 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Cable, CalendarClock, ChevronRight, Copy, Pencil, Send, Terminal } from 'lucide-react';
+import { Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, Pencil, Send, Terminal } from 'lucide-react';
 import { api } from './api.js';
+import { useAction } from './editors.jsx';
+import { PersonalEditor } from './personal.jsx';
 import { AgentMark, Button, EmptyState, IconButton, Modal, Notice, PageHeader, Status, dateLabel, timingLabel } from './ui.jsx';
 
-export function AgentWorkspace({ agent, provider, schedules, edit, refresh }) {
+export function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash }) {
   const [runs, setRuns] = useState([]);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
+  const [requirementDraft, setRequirementDraft] = useState(null);
+  const { busy: drafting, feedback: draftFeedback, perform: performDraft } = useAction();
   const scrollArea = useRef(null);
   const historyVersion = useRef(0);
   const manual = runs.filter((run) => run.source === 'manual');
   const latest = manual.at(-1);
   const running = latest?.status === 'running';
+  const lastCompleted = manual.findLast((run) => run.status === 'succeeded');
+  const canDraft = Boolean(provider && lastCompleted && !sending && !running);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,6 +63,16 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh }) {
     }
   }
 
+  function draftRequirement() {
+    if (!canDraft || drafting) return;
+    void performDraft('draft', async () => {
+      const draft = await api('agents/' + agent.id + '/requirements/draft', {
+        method: 'POST', body: { throughRunId: lastCompleted.id },
+      });
+      setRequirementDraft(draft);
+    });
+  }
+
   return (
     <>
       <PageHeader title={agent.name} description={agent.description}>
@@ -66,7 +82,12 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh }) {
         <section className="panel chat-panel">
           <div className="panel-heading chat-heading">
             <div className="chat-identity"><AgentMark small /><div><h2>对话</h2><p>{provider ? provider.model || provider.name : '待配置模型'}</p></div></div>
-            {running && <Status value="running" />}
+            <div className="chat-actions">
+              {running && <Status value="running" />}
+              <Button icon={ClipboardList} variant="secondary" busy={Boolean(drafting)} disabled={!canDraft} onClick={draftRequirement}>
+                {drafting ? '正在梳理…' : '梳理需求'}
+              </Button>
+            </div>
           </div>
           <div className="chat-scroll" ref={scrollArea} aria-live="polite">
             {manual.length ? manual.map((run) => (
@@ -82,12 +103,13 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh }) {
                 </div>
               </div>
             )) : (
-              <EmptyState compact icon={Bot} title="开始对话" description={provider ? '发送一条指令，看看 Agent 如何回应。' : '为这个 Agent 选择一个 API 连接。'}>
+              <EmptyState compact icon={Bot} title="开始对话" description={provider ? '与 Agent 对话后，可以将关键信息梳理成需求。' : '为这个 Agent 选择一个 API 连接。'}>
                 {!provider && <Button variant="secondary" icon={Cable} onClick={() => edit('agent', agent)}>选择 API 连接</Button>}
               </EmptyState>
             )}
           </div>
           <form className="composer" onSubmit={submit}>
+            <Notice {...draftFeedback} />
             <Notice message={error} />
             <div className="composer-box">
               <textarea
@@ -127,6 +149,12 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh }) {
           </section>
         </aside>
       </div>
+      {requirementDraft && <PersonalEditor kind="needs" requirementDraft={requirementDraft}
+        onClose={() => setRequirementDraft(null)} onSaved={(result) => {
+          setRequirementDraft(null);
+          void refresh();
+          flash(result.created ? '需求已保存并发布到后台。' : '需求已保存，后台已有同一版本。');
+        }} />}
     </>
   );
 }

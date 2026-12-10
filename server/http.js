@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { publishRequirement } from './requirements.js';
 import { taskRoutes } from './tasks.js';
 import { InputError } from './validation.js';
 
@@ -49,7 +50,7 @@ async function readBody(request) {
   }
 }
 
-function apiRoutes(desk) {
+function apiRoutes(desk, tasks) {
   const personalCollection = /^\/api\/personal\/([\w-]+)$/;
   const personalItem = /^\/api\/personal\/([\w-]+)\/([\w-]+)$/;
   return [
@@ -59,6 +60,8 @@ function apiRoutes(desk) {
     ['POST', personalCollection, (kind, body) => desk.savePersonal(kind, body), 201],
     ['PUT', personalItem, (kind, body, { params }) => desk.savePersonal(kind, body, params[1])],
     ['DELETE', personalItem, (kind, _, { params }) => desk.deletePersonal(kind, params[1])],
+    ['POST', /^\/api\/personal\/needs\/([\w-]+)\/publish$/, (id, body) => publishRequirement(desk, tasks, id, body),
+      (result) => result.created ? 201 : 200],
     ['POST', /^\/api\/providers\/test$/, (_, body) => desk.testProvider(body)],
     ['POST', /^\/api\/providers$/, (_, body) => desk.saveProvider(body), 201],
     ['PUT', /^\/api\/providers\/([\w-]+)$/, (id, body) => desk.saveProvider(body, id)],
@@ -68,6 +71,7 @@ function apiRoutes(desk) {
     ['DELETE', /^\/api\/agents\/([\w-]+)$/, (id) => desk.deleteAgent(id)],
     ['GET', /^\/api\/agents\/([\w-]+)\/runs$/, (id) => desk.agentRuns(id)],
     ['POST', /^\/api\/agents\/([\w-]+)\/run$/, (id, body) => desk.runAgent(id, body), 202],
+    ['POST', /^\/api\/agents\/([\w-]+)\/requirements\/draft$/, (id, body) => desk.draftRequirement(id, body)],
     ['GET', /^\/api\/runs\/([\w-]+)$/, (id) => desk.run(id)],
     ['POST', /^\/api\/schedules$/, (_, body) => desk.saveSchedule(body), 201],
     ['PUT', /^\/api\/schedules\/([\w-]+)$/, (id, body) => desk.saveSchedule(body, id)],
@@ -122,7 +126,7 @@ async function serveStatic(root, pathname, request, response) {
 }
 
 export function createHttpServer(desk, { dist, middleware, tasks } = {}) {
-  const routes = apiRoutes(desk);
+  const routes = apiRoutes(desk, tasks?.service);
   if (tasks) routes.push(...taskRoutes(tasks));
   return createServer(async (request, response) => {
     try {

@@ -30,3 +30,11 @@ export const personalModules = {
 };
 
 export const personalLimits = { title: 120, category: 60, description: 5000, unit: 20 };
+
+export const defaultNeedTtlHours = 24;
+
+export function formatCents(cents) {
+  if (cents == null) return '';
+  const digits = String(cents).padStart(3, '0');
+  return digits.slice(0, -2) + '.' + digits.slice(-2);
+}

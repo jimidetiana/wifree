@@ -343,7 +343,10 @@ svg { flex: none; }
 .personal-card-heading .status { align-self: flex-start; margin-top: 3px; }
 .personal-description { white-space: pre-wrap; }
 .personal-card-data dd { white-space: normal; overflow-wrap: anywhere; }
-.personal-actions { display: flex; align-items: center; gap: 6px; }
+.personal-card-footer { flex-wrap: wrap; }
+.personal-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.chat-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.chat-actions .button { min-height: 35px; padding-inline: 10px; }
 .table-panel { overflow-x: auto; }
 .schedule-table { width: 100%; min-width: 690px; border-collapse: collapse; }
 .schedule-table th, .schedule-table td { font-size: 13px; text-align: left; padding: 12px 13px; }
