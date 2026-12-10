@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Award, ChevronRight, ClipboardList, HandHelping, MessageCircle, Package, Pencil, Plus, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
-import { defaultNeedTtlHours, formatCents, personalLimits, personalModules } from '../shared/personal.js';
+import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '../shared/personal.js';
 import { api, save } from './api.js';
 import { DeleteEditor, EditorFooter, useAction } from './editors.jsx';
 import { Badge, Button, EmptyState, Field, IconButton, Mark, Modal, Notice, PageHeader, dateLabel } from './ui.jsx';
@@ -63,10 +63,16 @@ export function PersonalShortcuts({ counts = {} }) {
   );
 }
 
-function publishNeed(id, hours, draft) {
-  return api('personal/needs/' + id + '/publish', {
+function publishItem(kind, id, hours, draft) {
+  return api('personal/' + kind + '/' + id + '/publish', {
     method: 'POST', body: { ttlSeconds: Number(hours) * 3600, draft },
   });
+}
+
+export function publicationMessage(kind, result) {
+  if (!result.created) return '后台已有同一版本的' + personalModules[kind].singular + '。';
+  if (kind === 'products') return '商品已上架并发布到后台。';
+  return personalModules[kind].singular + '已发布到后台。';
 }
 
 function RetentionField({ hours, setHours }) {
@@ -77,18 +83,20 @@ function RetentionField({ hours, setHours }) {
   );
 }
 
-export function PersonalEditor({ kind, item, requirementDraft, resource, onClose, onSaved }) {
+export function PersonalEditor({ kind, item, publicationDraft, resource, onClose, onSaved }) {
   const module = personalModules[kind];
-  const source = item ?? requirementDraft;
+  const source = item ?? publicationDraft;
+  const publication = publicationDraft && personalPublications[kind];
+  const showStatus = !publication?.publishedStatus;
   const { busy, feedback, perform } = useAction();
-  const [hours, setHours] = useState(String(defaultNeedTtlHours));
+  const [hours, setHours] = useState(String(defaultPublicationTtlHours));
   const [draft, setDraft] = useState(() => ({
     title: source?.title ?? '',
     category: source?.category ?? '',
     description: source?.description ?? '',
     status: source?.status ?? Object.keys(module.statuses)[0],
     details: Object.fromEntries(module.fields.map((key) => {
-      const value = source?.details[key];
+      const value = source?.details?.[key];
       const fromValue = detailFields[key].fromValue;
       return [key, fromValue ? fromValue(value) : String(value ?? '')];
     })),
@@ -105,30 +113,30 @@ export function PersonalEditor({ kind, item, requirementDraft, resource, onClose
         return [key, parse ? parse(draft.details[key]) : draft.details[key]];
       }));
       const values = { ...draft, details };
-      const saved = requirementDraft
-        ? await publishNeed(requirementDraft.id, hours, values)
+      const saved = publication
+        ? await publishItem(kind, publicationDraft.id, hours, values)
         : await save(resource, values, item?.id);
       onSaved(saved);
     });
   }
 
   return (
-    <Modal title={requirementDraft ? '需求草稿' : (item ? '编辑' : '添加') + module.singular}
-      description={requirementDraft ? '确认内容后发布到任务后台，同时保存到个人需求。' : undefined} onClose={close}>
+    <Modal title={publication ? module.singular + '草稿' : (item ? '编辑' : '添加') + module.singular}
+      description={publication ? '确认后保存到本机并发布到任务后台。' : undefined} onClose={close}>
       <form onSubmit={submit}>
         <div className="dialog-body fields">
           <Field label={module.singular + '名称'}>
             <input required autoFocus maxLength={personalLimits.title} placeholder={views[kind].example} value={draft.title} onChange={(event) => update('title', event.target.value)} />
           </Field>
-          <div className="field-grid">
+          <div className={showStatus ? 'field-grid' : undefined}>
             <Field label="分类（可选）">
               <input maxLength={personalLimits.category} value={draft.category} onChange={(event) => update('category', event.target.value)} />
             </Field>
-            <Field label={module.statusLabel}>
+            {showStatus && <Field label={module.statusLabel}>
               <select value={draft.status} onChange={(event) => update('status', event.target.value)}>
                 {Object.entries(module.statuses).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
-            </Field>
+            </Field>}
           </div>
           {module.fields.length > 0 && (
             <div className="field-grid">
@@ -145,34 +153,35 @@ export function PersonalEditor({ kind, item, requirementDraft, resource, onClose
           <Field label="说明（可选）">
             <textarea rows={4} maxLength={personalLimits.description} value={draft.description} onChange={(event) => update('description', event.target.value)} />
           </Field>
-          {requirementDraft && <RetentionField hours={hours} setHours={setHours} />}
+          {publication && <RetentionField hours={hours} setHours={setHours} />}
           <Notice {...feedback} />
         </div>
-        <EditorFooter onClose={close} busy={busy} icon={requirementDraft ? Send : undefined}
-          label={requirementDraft ? '发布到后台' : '保存' + module.singular} />
+        <EditorFooter onClose={close} busy={busy} icon={publication ? Send : undefined}
+          label={publication ? publication.confirm : '保存' + module.singular} />
       </form>
     </Modal>
   );
 }
 
-function PublishNeedDialog({ item, onClose, onPublished }) {
+function PublishPersonalDialog({ kind, item, onClose, onPublished }) {
   const { busy, feedback, perform } = useAction();
-  const [hours, setHours] = useState(String(defaultNeedTtlHours));
+  const [hours, setHours] = useState(String(defaultPublicationTtlHours));
+  const publication = personalPublications[kind];
   const close = () => { if (!busy) onClose(); };
 
   function submit(event) {
     event.preventDefault();
-    if (!busy) void perform('save', async () => onPublished(await publishNeed(item.id, hours)));
+    if (!busy) void perform('save', async () => onPublished(await publishItem(kind, item.id, hours)));
   }
 
   return (
-    <Modal title="发布需求" description={item.title} onClose={close}>
+    <Modal title={kind === 'needs' ? '发布需求' : publication.action} description={item.title} onClose={close}>
       <form onSubmit={submit}>
         <div className="dialog-body fields">
           <RetentionField hours={hours} setHours={setHours} />
           <Notice {...feedback} />
         </div>
-        <EditorFooter onClose={close} busy={busy} icon={Send} label="发布到后台" />
+        <EditorFooter onClose={close} busy={busy} icon={Send} label={publication.confirm} />
       </form>
     </Modal>
   );
@@ -182,6 +191,7 @@ function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
   const module = personalModules[kind];
   const { icon, tone } = views[kind];
   const filled = module.fields.filter((key) => item.details[key] != null && item.details[key] !== '');
+  const publishLabel = kind === 'products' ? '上架' : '发布';
   return (
     <article className="panel item-card">
       <div className="item-card-heading personal-card-heading">
@@ -201,7 +211,7 @@ function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
       <div className="item-card-footer personal-card-footer">
         <span>更新于 {dateLabel(item.updatedAt)}</span>
         <div className="personal-actions">
-          {onPublish && <Button icon={Send} variant="quiet" aria-label={'发布 ' + item.title} onClick={onPublish}>发布</Button>}
+          {onPublish && <Button icon={Send} variant="quiet" aria-label={publishLabel + ' ' + item.title} onClick={onPublish}>{publishLabel}</Button>}
           <Button icon={Pencil} variant="secondary" aria-label={'编辑 ' + item.title} onClick={onEdit}>编辑</Button>
           <IconButton icon={Trash2} label={'删除 ' + item.title} className="danger-icon" onClick={onDelete} />
         </div>
@@ -212,6 +222,7 @@ function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
 
 export function PersonalPage({ kind, refresh, flash, navigate }) {
   const module = personalModules[kind];
+  const publication = personalPublications[kind];
   const { icon, description } = views[kind];
   const resource = 'personal/' + kind;
   const [items, setItems] = useState([]);
@@ -250,7 +261,7 @@ export function PersonalPage({ kind, refresh, flash, navigate }) {
   return (
     <>
       <PageHeader title={module.label} description={description}>
-        {kind === 'needs' && <Button icon={MessageCircle} variant="secondary" onClick={() => navigate('agents')}>与 Agent 对话</Button>}
+        {publication && <Button icon={MessageCircle} variant="secondary" onClick={() => navigate('chat')}>与 Agent 对话</Button>}
         <Button icon={Plus} disabled={loading || Boolean(error)} onClick={() => setDialog({ mode: 'edit' })}>添加{module.singular}</Button>
       </PageHeader>
       {!loading && !error && items.length > 0 && (
@@ -277,7 +288,7 @@ export function PersonalPage({ kind, refresh, flash, navigate }) {
         <div className="item-grid">
           {visible.map((item) => <PersonalCard key={item.id} kind={kind} item={item}
             onEdit={() => setDialog({ mode: 'edit', item })} onDelete={() => setDialog({ mode: 'delete', item })}
-            onPublish={kind === 'needs' ? () => setDialog({ mode: 'publish', item }) : undefined} />)}
+            onPublish={publication ? () => setDialog({ mode: 'publish', item }) : undefined} />)}
         </div>
       ) : (
         <section className="panel">
@@ -296,8 +307,9 @@ export function PersonalPage({ kind, refresh, flash, navigate }) {
         setItems((current) => current.filter(({ id }) => id !== dialog.item.id));
         complete(module.singular + '已删除。');
       }} />}
-      {dialog?.mode === 'publish' && <PublishNeedDialog item={dialog.item} onClose={close} onPublished={(result) => {
-        complete(result.created ? '需求已发布到后台。' : '后台已有同一版本的需求。');
+      {dialog?.mode === 'publish' && <PublishPersonalDialog kind={kind} item={dialog.item} onClose={close} onPublished={(result) => {
+        setItems((current) => [result.item, ...current.filter(({ id }) => id !== result.item.id)]);
+        complete(publicationMessage(kind, result));
       }} />}
     </>
   );

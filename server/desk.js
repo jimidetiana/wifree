@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { normalizePersonalItem, requirePersonalModule } from './personal.js';
 import { callProvider, normalizeProvider } from './providers.js';
-import { summarizeRequirement } from './requirements.js';
+import { requirePublication, summarizePublication } from './publications.js';
 import { nextOccurrence, normalizeTiming } from './timing.js';
 import { normalizeWebhook, sendWebhook } from './webhook.js';
 import { field, InputError } from './validation.js';
@@ -64,12 +64,22 @@ export class Desk {
     requiredItem(this.store.deletePersonal(kind, id), '记录');
   }
 
-  saveRequirementDraft(id, input) {
-    const fields = normalizePersonalItem('needs', input);
+  savePersonalDraft(kind, id, input, publication) {
+    const preserveStatus = Boolean(publication.publishedStatus);
+    const fields = normalizePersonalItem(kind, preserveStatus ? { ...input, status: publication.draftStatus } : input);
     const now = this.clock();
-    const item = this.store.insertPersonal({ ...fields, kind: 'needs', id, createdAt: now, updatedAt: now }, { upsert: true });
-    if (!item) throw new InputError('需求编号已用于其他记录。', 409);
+    const item = this.store.insertPersonal({ ...fields, kind, id, createdAt: now, updatedAt: now }, { upsert: true, preserveStatus });
+    if (!item) throw new InputError('草稿编号已用于其他记录。', 409);
     return item;
+  }
+
+  finishPersonalPublication(item, status) {
+    const published = this.store.finishPersonalPublication(item, status, this.clock());
+    if (published) return published;
+    const current = this.store.personalItem(item.kind, item.id);
+    if (current?.status === status && current.title === item.title && current.category === item.category
+      && current.description === item.description && JSON.stringify(current.details) === JSON.stringify(item.details)) return current;
+    throw new InputError('后台已收到此版本，当前条目已变更。请重新发布最新内容。', 409);
   }
 
   saveProvider(input, id) {
@@ -135,13 +145,18 @@ export class Desk {
   }
 
   async draftRequirement(id, input) {
+    return this.draftPersonal(id, 'needs', input);
+  }
+
+  async draftPersonal(id, kind, input) {
+    requirePublication(kind);
     const agent = requiredItem(this.store.agent(id), 'Agent');
     if (!agent.providerId) throw new InputError('请先为这个 Agent 选择 API 连接。');
     const through = field(input.throughRunId, '对话记录', 64, { required: true });
-    const turns = this.store.requirementTurns(agent.id, through);
-    if (!turns.length) throw new InputError('请先完成一轮对话，再梳理需求。');
+    const turns = this.store.draftTurns(agent.id, through);
+    if (!turns.length) throw new InputError('请先完成一轮对话，再生成草稿。');
     const provider = requiredItem(this.store.provider(agent.providerId), '连接');
-    return summarizeRequirement(provider, turns, this.request);
+    return summarizePublication(kind, provider, turns, this.request);
   }
 
   saveSchedule(input, id) {

@@ -162,3 +162,94 @@ test('keeps the local demand when the task service is not configured', async (t)
   assert.match((await call(path, { draft: { title: '留在本机的需求' } }, 503)).error, /需求已保存/);
   assert.equal((await call('personal/needs'))[0].id, id);
 });
+
+test('drafts, publishes and lists services and products from the same Agent conversation', async (t) => {
+  const fixtures = {
+    services: {
+      title: '上门调试', category: '网络', description: '提供家庭网络调试。',
+      details: { priceCents: 12500, unit: '次' },
+    },
+    products: {
+      title: '便携路由器', category: '电子设备', description: '轻便路由器，附充电线。',
+      details: { priceCents: 15050, stock: 0 },
+    },
+  };
+  const published = new Map();
+  const summaryPrompts = [];
+  let offline = false;
+  const { call, desk } = await app(t, {
+    request: async (_, { body }) => {
+      const prompt = JSON.parse(body).messages.at(-1).content;
+      const drafting = prompt.includes('对话记录按时间从早到晚排列');
+      if (drafting) summaryPrompts.push(prompt);
+      const kind = prompt.includes('服务名称') ? 'services' : 'products';
+      const content = drafting ? JSON.stringify({ ...fixtures[kind], status: 'available' }) : '收到';
+      return Response.json({ choices: [{ message: { content } }] });
+    },
+    tasks: {
+      async submit(payload) {
+        if (offline) throw new InputError('Redis 暂不可用。', 503);
+        const existing = published.get(payload.requestId);
+        if (existing) return { task: existing, created: false };
+        const task = { ...payload, id: 'task-' + (published.size + 1) };
+        published.set(payload.requestId, task);
+        return { task, created: true };
+      },
+    },
+  });
+  const agent = setupAgent(desk);
+  const run = desk.runAgent(agent.id, { prompt: '我可以调试网络，也有一个便携路由器。' });
+  await desk.stop();
+  const draftsPath = 'agents/' + agent.id + '/drafts/';
+  const input = { throughRunId: run.id };
+  await call(draftsPath + 'skills', input, 404);
+
+  for (const [kind, fixture] of Object.entries(fixtures)) {
+    const draft = await call(draftsPath + kind, input);
+    assert.equal(draft.title, fixture.title);
+    assert.equal(draft.status, 'draft');
+    assert.deepEqual(draft.details, fixture.details);
+    const collection = 'personal/' + kind;
+    assert.deepEqual(await call(collection), []);
+    const path = collection + '/' + draft.id + '/publish';
+    offline = true;
+    assert.match((await call(path, { draft }, 503)).error, /已保存到.*列表/);
+    assert.equal((await call(collection))[0].status, 'draft');
+    offline = false;
+    const result = await call(path, { draft, ttlSeconds: 3600 }, 201);
+    assert.equal(result.item.status, 'available');
+    assert.equal(result.item.id, draft.id);
+    assert.equal(result.task.ttlSeconds, 3600);
+    assert.deepEqual((await call(collection)), [result.item]);
+    assert.match(result.task.content, kind === 'services' ? /类型 服务[\s\S]*价格 125\.00 元[\s\S]*计价单位 次/
+      : /类型 商品[\s\S]*价格 150\.50 元[\s\S]*库存 0/);
+    assert.equal((await call(path, {})).created, false);
+    offline = true;
+    await call(path, { draft }, 503);
+    assert.equal((await call(collection))[0].status, 'available');
+  }
+  assert.equal(published.size, 2);
+  assert.match(summaryPrompts[0], /服务名称[\s\S]*计价单位[\s\S]*便携路由器/);
+  assert.match(summaryPrompts[1], /商品名称[\s\S]*stock[\s\S]*便携路由器/);
+  await call('personal/skills/' + run.id + '/publish', {}, 404);
+});
+
+test('keeps concurrent edits intact and treats matching publication retries as successful', async (t) => {
+  let beforeSubmit;
+  const { call, desk } = await app(t, {
+    tasks: { async submit() {
+      beforeSubmit();
+      return { created: true, task: { id: 'redis-item' } };
+    } },
+  });
+  const original = { title: '旧商品', status: 'draft', details: { stock: 2 } };
+  const item = desk.savePersonal('products', original);
+  const path = 'personal/products/' + item.id + '/publish';
+  beforeSubmit = () => desk.savePersonal('products', { ...original, title: '已编辑的商品' }, item.id);
+  assert.match((await call(path, {}, 409)).error, /条目已变更/);
+  const [edited] = await call('personal/products');
+  assert.equal(edited.title, '已编辑的商品');
+  assert.equal(edited.status, 'draft');
+  beforeSubmit = () => desk.savePersonal('products', { ...edited, status: 'available' }, edited.id);
+  assert.equal((await call(path, {}, 201)).item.status, 'available');
+});

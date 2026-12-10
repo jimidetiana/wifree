@@ -146,15 +146,16 @@ export function createStore(filename, key) {
     personalItem(kind, id) {
       return asPersonalItem(db.prepare('SELECT * FROM personal_items WHERE kind = ? AND id = ?').get(kind, id));
     },
-    insertPersonal(item, { upsert = false } = {}) {
+    insertPersonal(item, { upsert = false, preserveStatus = false } = {}) {
       const { id, kind, title, category, description, status, details, createdAt, updatedAt } = item;
       const insert = `
         INSERT INTO personal_items (id, kind, title, category, description, status, details, createdAt, updatedAt)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `;
+      const statusColumn = preserveStatus ? 'personal_items.status' : 'excluded.status';
       const conflict = upsert ? `
         ON CONFLICT(id) DO UPDATE SET title = excluded.title, category = excluded.category,
-          description = excluded.description, status = excluded.status, details = excluded.details, updatedAt = excluded.updatedAt
+          description = excluded.description, status = ${statusColumn}, details = excluded.details, updatedAt = excluded.updatedAt
         WHERE personal_items.kind = excluded.kind
       ` : '';
       return asPersonalItem(db.prepare(insert + conflict + ' RETURNING *')
@@ -168,6 +169,15 @@ export function createStore(filename, key) {
     },
     deletePersonal(kind, id) {
       return db.prepare('DELETE FROM personal_items WHERE kind = ? AND id = ?').run(kind, id).changes;
+    },
+    finishPersonalPublication(item, status, now) {
+      return asPersonalItem(db.prepare(`
+        UPDATE personal_items SET status = ?, updatedAt = ?
+        WHERE kind = ? AND id = ? AND status = ?
+          AND title = ? AND category = ? AND description = ? AND details = ?
+        RETURNING *
+      `).get(status, now, item.kind, item.id, item.status,
+        item.title, item.category, item.description, JSON.stringify(item.details)));
     },
     providers() {
       return db.prepare('SELECT id, name, config, secret <> \'\' AS hasKey FROM providers ORDER BY rowid').all()
@@ -283,7 +293,7 @@ export function createStore(filename, key) {
         ORDER BY rowid DESC LIMIT 12
       `).all(agentId, before).reverse();
     },
-    requirementTurns(agentId, through) {
+    draftTurns(agentId, through) {
       return db.prepare(`
         SELECT substr(prompt, 1, 3000) AS prompt, substr(output, 1, 1500) AS output
         FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'succeeded'

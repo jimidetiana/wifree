@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, LayoutGrid, Orbit, RefreshCw, UserRound,
+  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, LayoutGrid, MessageCircle, Orbit, RefreshCw, UserRound,
 } from 'lucide-react';
 import { api } from './api.js';
 import { Dashboard } from './dashboard.jsx';
@@ -8,10 +8,11 @@ import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, Schedule
 import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './pages.jsx';
 import { PersonalPage, PersonalShortcuts, personalLinks } from './personal.jsx';
 import { Button, IconButton, PageHeader } from './ui.jsx';
-import { AgentWorkspace, RunDialog } from './workspace.jsx';
+import { ChatPage, RunDialog } from './workspace.jsx';
 
 const workspaceSections = [
   { id: 'overview', label: '概览', icon: LayoutGrid },
+  { id: 'chat', label: '对话', icon: MessageCircle },
   { id: 'connections', label: 'API 接入', icon: Cable },
   { id: 'agents', label: 'Agent', icon: Bot },
   { id: 'schedules', label: '定时任务', icon: CalendarClock },
@@ -33,7 +34,8 @@ const savedMessages = {
 function readHash() {
   const [section, id] = window.location.hash.slice(1).split('/');
   if (!sections.some((item) => item.id === section)) return { section: 'overview', id: null };
-  return { section, id: section === 'agents' ? id || null : null };
+  if (section === 'agents' && id) return { section: 'chat', id };
+  return { section, id: section === 'chat' ? id || null : null };
 }
 
 function NavigationLink({ item: { id, label, shortLabel, icon: Icon }, section, parentActive = false, className = '' }) {
@@ -78,7 +80,7 @@ function Topbar({ section, agent, connection, unread, navigate }) {
     <header className="topbar">
       <div className="breadcrumbs" aria-label="当前位置">
         <a href="#overview" className="crumb-home">工作台</a><ChevronRight size={14} />
-        {agent ? <><a href="#agents">Agent</a><ChevronRight size={14} /><strong>{agent.name}</strong></> : <strong>{current.label}</strong>}
+        {agent ? <><a href="#chat">对话</a><ChevronRight size={14} /><strong>{agent.name}</strong></> : <strong>{current.label}</strong>}
       </div>
       <div className="topbar-actions">
         <span className={'connection-state ' + connection}><span />{connectionLabel}</span>
@@ -195,7 +197,7 @@ export function App() {
     } else {
       setModal((current) => current === modal ? null : current);
       if (modal.kind === 'provider') navigate('connections');
-      if (modal.kind === 'agent' && !modal.item) navigate('agents/' + saved.id);
+      if (modal.kind === 'agent' && !modal.item) navigate('chat/' + saved.id);
       if (modal.kind === 'schedule') navigate('schedules');
       if (modal.kind === 'delete' && modal.resource === 'agent' && route.id === modal.item.id) navigate('agents');
     }
@@ -212,7 +214,9 @@ export function App() {
 
   const { section, id } = route;
   const isPersonal = personalLinks.some((item) => item.id === section);
-  const agent = state.agents.find((item) => item.id === id);
+  const agent = section === 'chat' ? state.agents.find((item) => item.id === id)
+    ?? state.agents.find((item) => state.providers.some((provider) => provider.id === item.providerId))
+    ?? state.agents[0] : undefined;
   const common = { edit, remove, navigate, refresh, flash };
   const editorProps = { item: modal?.item, onClose, onSaved };
   const ToastIcon = toast?.error ? CircleAlert : CircleCheck;
@@ -229,11 +233,9 @@ export function App() {
             </div>
           )}
           {section === 'overview' && <Dashboard state={state} navigate={navigate} edit={edit} openRun={openRun} />}
+          {section === 'chat' && <ChatPage agents={state.agents} providers={state.providers} schedules={state.schedules} agent={agent} {...common} />}
           {section === 'connections' && <ConnectionsPage providers={state.providers} {...common} />}
-          {section === 'agents' && (agent ? (
-            <AgentWorkspace key={agent.id} agent={agent} provider={state.providers.find((item) => item.id === agent.providerId)}
-              schedules={state.schedules.filter((item) => item.agentId === agent.id)} edit={edit} refresh={refresh} flash={flash} />
-          ) : <AgentsPage agents={state.agents} providers={state.providers} {...common} />)}
+          {section === 'agents' && <AgentsPage agents={state.agents} providers={state.providers} {...common} />}
           {section === 'schedules' && <SchedulesPage state={state} {...common} />}
           {section === 'inbox' && <InboxPage state={state} openRun={openRun} {...common} />}
           {section === 'personal' && <>

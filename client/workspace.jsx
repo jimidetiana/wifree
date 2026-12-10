@@ -1,16 +1,39 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, Pencil, Send, Terminal } from 'lucide-react';
+import { Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, Send, Terminal } from 'lucide-react';
+import { personalPublications } from '../shared/personal.js';
 import { api } from './api.js';
 import { useAction } from './editors.jsx';
-import { PersonalEditor } from './personal.jsx';
+import { PersonalEditor, publicationMessage } from './personal.jsx';
 import { AgentMark, Button, EmptyState, IconButton, Modal, Notice, PageHeader, Status, dateLabel, timingLabel } from './ui.jsx';
 
-export function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash }) {
+const draftIcons = { needs: ClipboardList, services: HandHelping, products: Package };
+
+export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate }) {
+  if (!agent) return (
+    <>
+      <PageHeader title="Agent 对话" />
+      <section className="panel">
+        <EmptyState icon={Bot} title="还没有 Agent" description="创建 Agent 并连接模型后即可开始对话。">
+          <Button icon={Plus} onClick={() => edit('agent')}>新建 Agent</Button>
+        </EmptyState>
+      </section>
+    </>
+  );
+  return (
+    <AgentWorkspace key={agent.id} agent={agent}
+      provider={providers.find((item) => item.id === agent.providerId)}
+      schedules={schedules.filter((item) => item.agentId === agent.id)}
+      edit={edit} refresh={refresh} flash={flash} agents={agents}
+      selectAgent={(id) => navigate('chat/' + id)} />
+  );
+}
+
+function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agents, selectAgent }) {
   const [runs, setRuns] = useState([]);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
-  const [requirementDraft, setRequirementDraft] = useState(null);
+  const [review, setReview] = useState(null);
   const { busy: drafting, feedback: draftFeedback, perform: performDraft } = useAction();
   const scrollArea = useRef(null);
   const historyVersion = useRef(0);
@@ -63,31 +86,29 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh, flas
     }
   }
 
-  function draftRequirement() {
+  function draftItem(kind) {
     if (!canDraft || drafting) return;
-    void performDraft('draft', async () => {
-      const draft = await api('agents/' + agent.id + '/requirements/draft', {
+    void performDraft(kind, async () => {
+      const draft = await api('agents/' + agent.id + '/drafts/' + kind, {
         method: 'POST', body: { throughRunId: lastCompleted.id },
       });
-      setRequirementDraft(draft);
+      setReview({ kind, draft });
     });
   }
 
   return (
     <>
-      <PageHeader title={agent.name} description={agent.description}>
+      <PageHeader title="Agent 对话" description={agent.description}>
+        <select className="chat-agent-select" aria-label="选择对话 Agent" value={agent.id} onChange={(event) => selectAgent(event.target.value)}>
+          {agents.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
+        </select>
         <Button variant="secondary" icon={Pencil} onClick={() => edit('agent', agent)}>编辑 Agent</Button>
       </PageHeader>
       <div className="workspace-grid">
         <section className="panel chat-panel">
           <div className="panel-heading chat-heading">
-            <div className="chat-identity"><AgentMark small /><div><h2>对话</h2><p>{provider ? provider.model || provider.name : '待配置模型'}</p></div></div>
-            <div className="chat-actions">
-              {running && <Status value="running" />}
-              <Button icon={ClipboardList} variant="secondary" busy={Boolean(drafting)} disabled={!canDraft} onClick={draftRequirement}>
-                {drafting ? '正在梳理…' : '梳理需求'}
-              </Button>
-            </div>
+            <div className="chat-identity"><AgentMark small /><div><h2>{agent.name}</h2><p>{provider ? provider.model || provider.name : '待配置模型'}</p></div></div>
+            {running && <Status value="running" />}
           </div>
           <div className="chat-scroll" ref={scrollArea} aria-live="polite">
             {manual.length ? manual.map((run) => (
@@ -103,7 +124,7 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh, flas
                 </div>
               </div>
             )) : (
-              <EmptyState compact icon={Bot} title="开始对话" description={provider ? '与 Agent 对话后，可以将关键信息梳理成需求。' : '为这个 Agent 选择一个 API 连接。'}>
+              <EmptyState compact icon={Bot} title="开始对话" description={provider ? '聊完后，可以生成需求、服务或商品草稿。' : '为这个 Agent 选择一个 API 连接。'}>
                 {!provider && <Button variant="secondary" icon={Cable} onClick={() => edit('agent', agent)}>选择 API 连接</Button>}
               </EmptyState>
             )}
@@ -111,9 +132,17 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh, flas
           <form className="composer" onSubmit={submit}>
             <Notice {...draftFeedback} />
             <Notice message={error} />
+            <div className="chat-tools" role="group" aria-label="从对话生成草稿">
+              {Object.entries(personalPublications).map(([kind, { action }]) => (
+                <Button icon={draftIcons[kind]} variant="secondary" key={kind} busy={drafting === kind}
+                  disabled={!canDraft || Boolean(drafting)} onClick={() => draftItem(kind)}>
+                  {drafting === kind ? '正在生成…' : action}
+                </Button>
+              ))}
+            </div>
             <div className="composer-box">
               <textarea
-                aria-label="运行指令" placeholder={provider ? '输入运行指令…' : '配置 API 连接后可发送指令'}
+                aria-label="发送给 Agent 的消息" placeholder={provider ? '给 Agent 发消息…' : '配置 API 连接后可发送消息'}
                 rows="2" value={prompt} disabled={!provider} maxLength={40000} onChange={(event) => setPrompt(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
@@ -149,11 +178,11 @@ export function AgentWorkspace({ agent, provider, schedules, edit, refresh, flas
           </section>
         </aside>
       </div>
-      {requirementDraft && <PersonalEditor kind="needs" requirementDraft={requirementDraft}
-        onClose={() => setRequirementDraft(null)} onSaved={(result) => {
-          setRequirementDraft(null);
+      {review && <PersonalEditor kind={review.kind} publicationDraft={review.draft} key={review.draft.id}
+        onClose={() => setReview(null)} onSaved={(result) => {
+          setReview(null);
           void refresh();
-          flash(result.created ? '需求已保存并发布到后台。' : '需求已保存，后台已有同一版本。');
+          flash(publicationMessage(review.kind, result));
         }} />}
     </>
   );

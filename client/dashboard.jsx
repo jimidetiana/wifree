@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, Cable, CalendarClock, Clock3, Plus, Radio, Workflow } from 'lucide-react';
+import { ArrowRight, Bot, Cable, CalendarClock, Clock3, MessageCircle, Plus, Radio, Workflow } from 'lucide-react';
 import { PersonalShortcuts } from './personal.jsx';
 import { Button, EmptyState, IconButton, Mark, RowButton, Status, dateLabel } from './ui.jsx';
 
@@ -34,7 +34,8 @@ export function Dashboard({ state, navigate, edit, openRun }) {
           <h1>本地 AI 工作台</h1>
           <p>接入你的模型，创建 Agent，让重复工作按计划运行。</p>
           <div className="hero-actions">
-            <Button icon={Plus} variant="accent" onClick={() => edit('provider')}>接入 API</Button>
+            <Button icon={MessageCircle} variant="accent" onClick={() => navigate('chat')}>开始对话</Button>
+            <Button icon={Plus} variant="hero" onClick={() => edit('provider')}>接入 API</Button>
             <Button icon={ArrowRight} variant="hero" onClick={() => edit('agent')}>创建 Agent</Button>
           </div>
         </div>

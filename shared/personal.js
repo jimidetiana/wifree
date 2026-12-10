@@ -24,14 +24,20 @@ export const personalModules = {
     label: '服务',
     singular: '服务',
     statusLabel: '服务状态',
-    statuses: { available: '可提供', paused: '已暂停' },
+    statuses: { available: '可提供', paused: '已暂停', draft: '待发布' },
     fields: ['priceCents', 'unit'],
   },
 };
 
 export const personalLimits = { title: 120, category: 60, description: 5000, unit: 20 };
 
-export const defaultNeedTtlHours = 24;
+export const defaultPublicationTtlHours = 24;
+
+export const personalPublications = {
+  needs: { action: '梳理需求', confirm: '发布到后台', prefix: 'need', draftStatus: 'pending' },
+  services: { action: '发布服务', confirm: '发布服务', prefix: 'service', draftStatus: 'draft', publishedStatus: 'available' },
+  products: { action: '商品上架', confirm: '确认上架', prefix: 'product', draftStatus: 'draft', publishedStatus: 'available' },
+};
 
 export function formatCents(cents) {
   if (cents == null) return '';

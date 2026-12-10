@@ -3,7 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { publishRequirement } from './requirements.js';
+import { publishPersonal } from './publications.js';
 import { taskRoutes } from './tasks.js';
 import { InputError } from './validation.js';
 
@@ -60,7 +60,7 @@ function apiRoutes(desk, tasks) {
     ['POST', personalCollection, (kind, body) => desk.savePersonal(kind, body), 201],
     ['PUT', personalItem, (kind, body, { params }) => desk.savePersonal(kind, body, params[1])],
     ['DELETE', personalItem, (kind, _, { params }) => desk.deletePersonal(kind, params[1])],
-    ['POST', /^\/api\/personal\/needs\/([\w-]+)\/publish$/, (id, body) => publishRequirement(desk, tasks, id, body),
+    ['POST', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/publish$/, (kind, body, { params }) => publishPersonal(desk, tasks, kind, params[1], body),
       (result) => result.created ? 201 : 200],
     ['POST', /^\/api\/providers\/test$/, (_, body) => desk.testProvider(body)],
     ['POST', /^\/api\/providers$/, (_, body) => desk.saveProvider(body), 201],
@@ -72,6 +72,7 @@ function apiRoutes(desk, tasks) {
     ['GET', /^\/api\/agents\/([\w-]+)\/runs$/, (id) => desk.agentRuns(id)],
     ['POST', /^\/api\/agents\/([\w-]+)\/run$/, (id, body) => desk.runAgent(id, body), 202],
     ['POST', /^\/api\/agents\/([\w-]+)\/requirements\/draft$/, (id, body) => desk.draftRequirement(id, body)],
+    ['POST', /^\/api\/agents\/([\w-]+)\/drafts\/([\w-]+)$/, (id, body, { params }) => desk.draftPersonal(id, params[1], body)],
     ['GET', /^\/api\/runs\/([\w-]+)$/, (id) => desk.run(id)],
     ['POST', /^\/api\/schedules$/, (_, body) => desk.saveSchedule(body), 201],
     ['PUT', /^\/api\/schedules\/([\w-]+)$/, (id, body) => desk.saveSchedule(body, id)],

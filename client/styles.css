@@ -345,8 +345,10 @@ svg { flex: none; }
 .personal-card-data dd { white-space: normal; overflow-wrap: anywhere; }
 .personal-card-footer { flex-wrap: wrap; }
 .personal-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.chat-actions { display: flex; align-items: center; gap: 8px; flex: none; }
-.chat-actions .button { min-height: 35px; padding-inline: 10px; }
+.chat-agent-select { min-height: 40px; max-width: min(250px, 48vw); padding: 8px 10px; border: 1px solid #dce5da; border-radius: 9px; background: #fff; color: var(--text); }
+.chat-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.chat-tools .button { min-height: 34px; padding: 6px 9px; gap: 6px; }
+.chat-tools .button svg { width: 15px; height: 15px; }
 .table-panel { overflow-x: auto; }
 .schedule-table { width: 100%; min-width: 690px; border-collapse: collapse; }
 .schedule-table th, .schedule-table td { font-size: 13px; text-align: left; padding: 12px 13px; }
@@ -523,7 +525,7 @@ svg { flex: none; }
   .sidebar { position: fixed; inset: auto 0 0; height: auto; padding: 4px 5px max(5px, env(safe-area-inset-bottom)); border: 0; border-top: 1px solid var(--line); box-shadow: 0 -4px 15px #233d2b09; }
   .brand, .nav-heading, .sidebar-bottom { display: none; }
   .side-navigation { display: block; margin: 0; padding: 0; overflow: visible; }
-  .nav-group { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
+  .nav-group { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
   .personal-nav { display: none; }
   .nav-item { padding: 5px 2px; flex-direction: column; justify-content: center; gap: 3px; font-size: 10px; white-space: nowrap; }
   .nav-personal-entry { display: flex; }
@@ -558,11 +560,16 @@ svg { flex: none; }
   .personal-shortcut-grid { gap: 8px; }
   .personal-shortcut { min-height: 63px; gap: 7px; padding: 8px; }
   .personal-shortcut .row-chevron { width: 13px; }
+  .chat-tools .button { font-size: 12px; gap: 4px; padding-inline: 7px; }
   .inbox-row { padding-inline: 10px; gap: 7px; }
   .inbox-row .mark { width: 34px; height: 34px; }
   .dialog-heading, .dialog-body, .dialog-footer { padding-inline: 13px; }
   .format-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field-grid { gap: 8px; }
+}
+
+@media (max-width: 375px) {
+  .nav-item { font-size: 9px; padding-inline: 1px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

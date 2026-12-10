@@ -65,7 +65,7 @@ export function AgentsPage({ agents, providers, edit, remove, navigate }) {
                 {agent.description && <p className="item-description">{agent.description}</p>}
                 <div className="item-card-footer">
                   <Button icon={Pencil} variant="quiet" onClick={() => edit('agent', agent)}>编辑</Button>
-                  <Button icon={ArrowRight} variant="secondary" onClick={() => navigate('agents/' + agent.id)}>打开 Agent</Button>
+                  <Button icon={ArrowRight} variant="secondary" onClick={() => navigate('chat/' + agent.id)}>打开对话</Button>
                 </div>
               </article>
             );
