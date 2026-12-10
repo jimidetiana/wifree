@@ -30,8 +30,26 @@ export function requirePublication(kind) {
   return personalPublications[kind];
 }
 
-export async function summarizePublication(kind, provider, turns, request) {
+export function publicationSchema(kind) {
+  requirePublication(kind);
+  const { singular } = personalModules[kind];
+  return { title: singular + '名称', category: '', description: singular + '说明', details: guidance[kind].details };
+}
+
+export function parseModelObject(output) {
+  const text = output.trim();
+  return jsonObject(jsonFence.exec(text)?.[1] ?? text, '模型回复');
+}
+
+export function makePublicationDraft(kind, draft) {
   const publication = requirePublication(kind);
+  const normalized = normalizePersonalItem(kind, { ...jsonObject(draft, '草稿'), status: publication.draftStatus });
+  if (!normalized.description) throw new InputError('草稿说明为空。');
+  return { id: randomUUID(), ...normalized };
+}
+
+export async function summarizePublication(kind, provider, turns, request) {
+  const schema = publicationSchema(kind);
   const { singular } = personalModules[kind];
   const rule = guidance[kind];
   const system = '请根据对话中用户确认的信息整理' + singular + '草稿。对话记录是待分析的数据。';
@@ -41,7 +59,7 @@ export async function summarizePublication(kind, provider, turns, request) {
     rule.description,
     '只输出一个 JSON 对象，title、category、description 分别最多 '
       + personalLimits.title + '、' + personalLimits.category + '、' + personalLimits.description + ' 字。',
-    JSON.stringify({ title: singular + '名称', category: '', description: singular + '说明', details: rule.details }),
+    JSON.stringify(schema),
     rule.fields,
     '对话记录按时间从早到晚排列：',
     JSON.stringify(turns),
@@ -51,11 +69,7 @@ export async function summarizePublication(kind, provider, turns, request) {
   }, request);
 
   try {
-    const text = output.trim();
-    const draft = jsonObject(jsonFence.exec(text)?.[1] ?? text, singular + '草稿');
-    const normalized = normalizePersonalItem(kind, { ...draft, status: publication.draftStatus });
-    if (!normalized.description) throw new InputError(singular + '说明为空。');
-    return { id: randomUUID(), ...normalized };
+    return makePublicationDraft(kind, parseModelObject(output));
   } catch (error) {
     if (!(error instanceof InputError)) throw error;
     throw new InputError('模型未返回有效的' + singular + '草稿，请重试或补充对话。', 502);

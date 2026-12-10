@@ -40,6 +40,7 @@ const schema = `
     status TEXT NOT NULL,
     prompt TEXT NOT NULL,
     output TEXT,
+    chatAction TEXT,
     error TEXT,
     notify INTEGER NOT NULL,
     createdAt INTEGER NOT NULL,
@@ -110,6 +111,10 @@ function asPersonalItem(row) {
   return row && { ...row, details: JSON.parse(row.details) };
 }
 
+function asChatRun(row) {
+  return row && { ...row, chatAction: row.chatAction ? JSON.parse(row.chatAction) : null };
+}
+
 export function createStore(filename, key) {
   const db = new DatabaseSync(filename);
   const secrets = privateStorage(key);
@@ -126,6 +131,11 @@ export function createStore(filename, key) {
       throw error;
     }
   }
+
+  transaction(() => {
+    const columns = db.prepare('PRAGMA table_info(runs)').all();
+    if (!columns.some(({ name }) => name === 'chatAction')) db.exec('ALTER TABLE runs ADD COLUMN chatAction TEXT');
+  });
 
   function pauseAgentSchedules(agentId) {
     db.prepare('UPDATE schedules SET enabled = 0, nextAt = NULL WHERE agentId = ?').run(agentId);
@@ -278,20 +288,20 @@ export function createStore(filename, key) {
       `).all();
     },
     run(id) {
-      return db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
+      return asChatRun(db.prepare('SELECT * FROM runs WHERE id = ?').get(id));
     },
     agentRuns(agentId) {
       return db.prepare(`
-        SELECT id, source, scheduleName, status, prompt, output, error, createdAt, finishedAt
+        SELECT id, source, scheduleName, status, prompt, output, error, createdAt, finishedAt, chatAction
         FROM runs WHERE agentId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 100
-      `).all(agentId).reverse();
+      `).all(agentId).reverse().map(asChatRun);
     },
     context(agentId, before) {
       return db.prepare(`
-        SELECT prompt, output FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'succeeded'
+        SELECT prompt, output, chatAction FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'succeeded'
           AND rowid < (SELECT rowid FROM runs WHERE id = ?)
         ORDER BY rowid DESC LIMIT 12
-      `).all(agentId, before).reverse();
+      `).all(agentId, before).reverse().map(asChatRun);
     },
     draftTurns(agentId, through) {
       return db.prepare(`
@@ -306,12 +316,13 @@ export function createStore(filename, key) {
     staleRuns(before) {
       return db.prepare("SELECT * FROM runs WHERE status = 'running' AND createdAt < ?").all(before);
     },
-    finish(run, { output, error }, createdAt, delivery) {
+    finish(run, { output, error, chatAction }, createdAt, delivery) {
       return transaction(() => {
         const status = error ? 'failed' : 'succeeded';
         const updated = db.prepare(`
-          UPDATE runs SET status = ?, output = ?, error = ?, finishedAt = ? WHERE id = ? AND status = 'running'
-        `).run(status, output ?? null, error ?? null, createdAt, run.id);
+          UPDATE runs SET status = ?, output = ?, error = ?, finishedAt = ?, chatAction = ?
+          WHERE id = ? AND status = 'running'
+        `).run(status, output ?? null, error ?? null, createdAt, chatAction ? JSON.stringify(chatAction) : null, run.id);
         if (!updated.changes || !run.notify) return null;
 
         const id = randomUUID();

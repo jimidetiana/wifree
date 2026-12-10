@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, Send, Terminal } from 'lucide-react';
-import { personalPublications } from '../shared/personal.js';
+import { personalModules, personalPublications } from '../shared/personal.js';
 import { api } from './api.js';
 import { useAction } from './editors.jsx';
 import { PersonalEditor, publicationMessage } from './personal.jsx';
@@ -37,6 +37,7 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
   const { busy: drafting, feedback: draftFeedback, perform: performDraft } = useAction();
   const scrollArea = useRef(null);
   const historyVersion = useRef(0);
+  const reviewRun = useRef(null);
   const manual = runs.filter((run) => run.source === 'manual');
   const latest = manual.at(-1);
   const running = latest?.status === 'running';
@@ -68,13 +69,22 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
     if (scrollArea.current) scrollArea.current.scrollTop = scrollArea.current.scrollHeight;
   }, [latest?.id, latest?.status]);
 
+  useEffect(() => {
+    if (!reviewRun.current) return;
+    const completed = runs.find((run) => run.id === reviewRun.current && run.status !== 'running');
+    if (!completed) return;
+    reviewRun.current = null;
+    if (completed.chatAction?.draft) setReview((current) => current ?? completed.chatAction);
+  }, [runs]);
+
   async function submit(event) {
     event.preventDefault();
     if (!prompt.trim() || !provider || running || sending) return;
     setError('');
     setSending(true);
     try {
-      const run = await api('agents/' + agent.id + '/run', { method: 'POST', body: { prompt } });
+      const run = await api('agents/' + agent.id + '/run', { method: 'POST', body: { prompt, chat: true } });
+      reviewRun.current = run.id;
       historyVersion.current += 1;
       setRuns((current) => current.some(({ id }) => id === run.id) ? current : [...current, run]);
       setPrompt('');
@@ -120,11 +130,17 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                     <div className="message-byline"><strong>{agent.name}</strong><time>{dateLabel(run.createdAt)}</time></div>
                     {run.status === 'running' ? <p className="muted">正在等待模型响应…</p>
                       : run.error ? <Notice message={run.error} /> : <div className="text-output">{run.output}</div>}
+                    {run.chatAction?.draft && (
+                      <Button className="chat-review-button" icon={draftIcons[run.chatAction.kind]} variant="secondary"
+                        onClick={() => setReview(run.chatAction)}>
+                        查看{personalModules[run.chatAction.kind].singular}草稿
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
             )) : (
-              <EmptyState compact icon={Bot} title="开始对话" description={provider ? '聊完后，可以生成需求、服务或商品草稿。' : '为这个 Agent 选择一个 API 连接。'}>
+              <EmptyState compact icon={Bot} title="开始对话" description={provider ? '可以直接说「帮我发布服务」或「帮我上架商品」。' : '为这个 Agent 选择一个 API 连接。'}>
                 {!provider && <Button variant="secondary" icon={Cable} onClick={() => edit('agent', agent)}>选择 API 连接</Button>}
               </EmptyState>
             )}

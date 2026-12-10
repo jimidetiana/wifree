@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { runChat } from './chat.js';
 import { normalizePersonalItem, requirePersonalModule } from './personal.js';
 import { callProvider, normalizeProvider } from './providers.js';
 import { requirePublication, summarizePublication } from './publications.js';
@@ -141,7 +142,7 @@ export class Desk {
     const agent = requiredItem(this.store.agent(id), 'Agent');
     if (!agent.providerId) throw new InputError('请先为这个 Agent 选择 API 连接。');
     const prompt = field(input.prompt, '运行指令', 40_000, { required: true });
-    return this.#queue(agent, prompt);
+    return this.#queue(agent, prompt, { interactive: input.chat === true });
   }
 
   async draftRequirement(id, input) {
@@ -203,7 +204,7 @@ export class Desk {
     const schedule = requiredItem(this.store.schedule(id), '任务');
     const agent = schedule.agentId && this.store.agent(schedule.agentId);
     if (!agent?.providerId) throw new InputError('请为任务选择已连接 API 的 Agent。');
-    return this.#queue(agent, schedule.prompt, schedule);
+    return this.#queue(agent, schedule.prompt, { schedule });
   }
 
   readNotifications(input) {
@@ -226,7 +227,7 @@ export class Desk {
     }, this.request);
   }
 
-  #queue(agent, prompt, schedule, recurrence) {
+  #queue(agent, prompt, { schedule, recurrence, interactive = false } = {}) {
     const run = {
       id: randomUUID(),
       agentId: agent.id,
@@ -239,7 +240,7 @@ export class Desk {
       createdAt: this.clock(),
     };
     if (!this.store.enqueue(run, recurrence)) return null;
-    this.#track(this.#execute(run, agent));
+    this.#track(this.#execute(run, agent, interactive));
     return { ...run, status: 'running' };
   }
 
@@ -250,7 +251,7 @@ export class Desk {
     this.#work.add(pending);
   }
 
-  async #execute(run, agent) {
+  async #execute(run, agent, interactive) {
     let result;
     try {
       if (!agent.providerId) throw new InputError('这个 Agent 尚未配置 API 连接。');
@@ -261,12 +262,13 @@ export class Desk {
         { role: 'assistant', content: output.slice(0, 5000) },
       ]);
       messages.push({ role: 'user', content: run.prompt });
-      const output = await callProvider(provider, {
-        system: agent.systemPrompt,
-        messages,
-        temperature: agent.temperature,
-      }, this.request);
-      result = { output };
+      result = interactive ? await runChat(provider, agent, messages, turns.at(-1)?.chatAction, this.request) : {
+        output: await callProvider(provider, {
+          system: agent.systemPrompt,
+          messages,
+          temperature: agent.temperature,
+        }, this.request),
+      };
     } catch (error) {
       result = { error: error instanceof InputError ? error.message : '执行失败，请检查本地连接配置。' };
     }
@@ -303,7 +305,7 @@ export class Desk {
       }
       const nextAt = nextOccurrence(schedule.timing, now, schedule.nextAt);
       try {
-        this.#queue(agent, schedule.prompt, schedule, { dueAt: schedule.nextAt, nextAt });
+        this.#queue(agent, schedule.prompt, { schedule, recurrence: { dueAt: schedule.nextAt, nextAt } });
       } catch (error) {
         if (!(error instanceof InputError) || error.status !== 409) throw error;
       }
