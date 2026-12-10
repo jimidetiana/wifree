@@ -60,6 +60,31 @@ async function waitPast(store, id, deadline) {
   await setTimeout(Math.max(0, deadline - now + 35));
 }
 
+test('returns structured publications in task search while preserving active expiry and locks', requireRedis, async (t) => {
+  const { call, store } = await redisApp(t);
+  const input = { ...submission, title: '咖啡拉花', content: '每周练习。\n熟练度 熟练' };
+  const publication = {
+    kind: 'skills', id: 'cb8b02bd-fd5e-49b0-95a9-0fa512088256',
+    item: { title: input.title, description: '每周练习。', details: {}, status: 'proficient' },
+  };
+  const old = await call('', { method: 'POST', body: { ...input, publication } });
+  assert.equal(old.status, 201);
+  assert.equal(old.data.task.publication, undefined);
+  const id = old.data.task.id;
+  const lock = await call('/' + id + '/lock', { method: 'POST', body: { leaseSeconds: 40 } });
+  const result = await new Tasks(store).submit(input, publication);
+  assert.equal(result.created, false);
+  assert.equal(result.task.id, id);
+  assert.equal(result.task.expiresAt, old.data.task.expiresAt);
+  assert.equal(result.task.lockedUntil, lock.data.lockedUntil);
+  assert.deepEqual(result.task.publication, publication);
+  const fetched = await call('/' + id);
+  assert.deepEqual(fetched.data.publication, publication);
+  assert.equal(fetched.data.publicationJson, undefined);
+  const search = await call('?q=' + encodeURIComponent('咖啡'));
+  assert.deepEqual(search.data.items[0].publication, publication);
+});
+
 test('task endpoints check credentials and validate requests during Redis downtime', async (t) => {
   const token = 'test-api-token';
   const call = await serve(t, createRedisTaskStore({ isReady: false }, token), token);

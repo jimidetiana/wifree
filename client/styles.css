@@ -340,7 +340,7 @@ svg { flex: none; }
 .personal-filters select { max-width: 100%; padding: 8px 10px; }
 .personal-results { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .personal-feedback { display: grid; justify-items: start; gap: 12px; padding: 18px; }
-.personal-card-heading .status { align-self: flex-start; margin-top: 3px; }
+.personal-card-heading > .personal-card-status { display: flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; gap: 5px; align-self: flex-start; margin-top: 3px; }
 .personal-description { white-space: pre-wrap; }
 .personal-card-data dd { white-space: normal; overflow-wrap: anywhere; }
 .personal-card-footer { flex-wrap: wrap; }

@@ -21,14 +21,20 @@ local function save(untilAt)
 end
 
 if operation == 'submit' then
+  local incoming = cjson.decode(ARGV[2])
   if task then
     if tonumber(task.expiresAt) <= now then return {'expired'} end
+    if incoming.publicationJson and not task.publicationJson
+      and incoming.title == task.title and incoming.content == task.content then
+      task.publicationJson = incoming.publicationJson
+      raw = save(math.max(tonumber(task.expiresAt), tonumber(task.lockedUntil) or 0))
+    end
     return {'exists', raw, millis(now)}
   end
   local expiresAt = tonumber(ARGV[3])
   if expiresAt == 0 then expiresAt = now + tonumber(ARGV[4]) end
   if expiresAt <= now or expiresAt > maxTimestamp then return {'invalidExpiry'} end
-  task = cjson.decode(ARGV[2])
+  task = incoming
   task.createdAt = millis(now)
   task.expiresAt = millis(expiresAt)
   return {'created', save(expiresAt), millis(now)}

@@ -69,6 +69,40 @@ $taskUri = "$taskApiBase/$taskId"
 
 请求超时后，可重新执行 `Invoke-RestMethod @taskPost`。任务仍有效时，后台返回原任务和 `created: false`，保留任务原到期时间。Redis 重启会清空任务和锁，个人 AI 可按需用同一 `requestId` 和新的有效期重推。
 
+## 发布个人条目
+
+工作台通过 `POST /api/publications` 发布个人需求、商品、服务、特长与爱好。发送 `Content-Type: application/json`，请求格式如下。
+
+~~~json
+{
+  "kind": "skills",
+  "id": "cb8b02bd-fd5e-49b0-95a9-0fa512088256",
+  "item": {
+    "title": "咖啡拉花",
+    "category": "兴趣",
+    "description": "每周练习心形和树叶拉花。",
+    "status": "proficient",
+    "details": {}
+  },
+  "ttlSeconds": 86400
+}
+~~~
+
+`id` 使用本地条目编号。新条目使用 UUID v4，同一次发布重试时复用编号和内容。发布已有条目时可省略 `item`。`ttlSeconds` 需为正整数秒，默认 86400。`title` 必填，`category` 和 `description` 可省略。
+
+| `kind` | 内容 | `item.details` | `item.status` |
+| --- | --- | --- | --- |
+| `needs` | 需求 | `budgetCents`、`deadline` | `pending`、`active`、`completed`，默认 `pending` |
+| `products` | 商品 | `priceCents`、`stock` | 由发布流程更新 |
+| `services` | 服务 | `priceCents`、`unit` | 由发布流程更新 |
+| `skills` | 特长或爱好 | 空对象 `{}` | `beginner`、`proficient`、`expert`，默认 `beginner` |
+
+金额字段使用人民币分，库存使用件数。这些字段接受非负整数或 `null`。截止日期使用 `YYYY-MM-DD`，计价单位使用文本，例如 `次`。缺省的可选字段会填入空值。
+
+Agent 的 `publish_personal_item` 工具使用同样的 `kind` 和 `item`，工作台分配编号、校验数据并执行发布。提供完整资料时可以在聊天里说「直接发布服务」「直接上架商品」或「直接发布爱好」。也可以先生成草稿，再回复「确认发布」。
+
+成功响应包含本地 `item` 和后台 `task`。后台查询也会返回 `task.publication` 中的 `kind`、`id` 和结构化 `item`。工作台运行时每 30 秒核对发布状态。
+
 ## 查询任务
 
 `q` 最多 200 字符，在标题和正文中做包含匹配，英文字母匹配忽略大小写。省略 `q` 时列出所有未到期任务。结果按创建时间由新到旧排列。`limit` 默认 20，可指定 1 到 100。请求下一页时，使用上页的 `nextCursor` 和同一关键词。`nextCursor` 为 `null` 时已到最后一页。

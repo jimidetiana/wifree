@@ -1,17 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { personalPublications } from '../shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { runChat } from './chat.js';
 import { normalizePersonalItem, requirePersonalModule } from './personal.js';
 import { callProvider, normalizeProvider } from './providers.js';
-import { checkServicePublications, requirePublication, summarizePublication } from './publications.js';
+import { checkPersonalPublications, publishPersonal, requirePublication, statusAfterPublicationExpires, summarizePublication } from './publications.js';
 import { nextOccurrence, normalizeTiming } from './timing.js';
 import { normalizeWebhook, sendWebhook } from './webhook.js';
 import { field, InputError } from './validation.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
-const serviceCheckIntervalMs = 30_000;
+const publicationCheckIntervalMs = 30_000;
 
 function requiredItem(item, label) {
   if (!item) throw new InputError(label + '不存在。', 404);
@@ -29,8 +28,8 @@ function visibleSettings({ url, ...settings }) {
 export class Desk {
   #work = new Set();
   #timer;
-  #serviceCheck;
-  #nextServiceCheckAt = 0;
+  #publicationCheck;
+  #nextPublicationCheckAt = 0;
 
   constructor(store, { clock = Date.now, request = fetch, tasks } = {}) {
     this.store = store;
@@ -74,9 +73,8 @@ export class Desk {
     requiredItem(this.store.deletePersonal(kind, id), '记录');
   }
 
-  savePersonalDraft(kind, id, input, publication) {
+  savePersonalDraft(kind, id, fields, publication) {
     const preserveStatus = Boolean(publication.publishedStatus);
-    const fields = normalizePersonalItem(kind, preserveStatus ? { ...input, status: publication.draftStatus } : input);
     const now = this.clock();
     const item = this.store.insertPersonal({ ...fields, kind, id, createdAt: now, updatedAt: now }, { upsert: true, preserveStatus });
     if (!item) throw new InputError('草稿编号已用于其他记录。', 409);
@@ -89,8 +87,10 @@ export class Desk {
     const current = this.store.personalItem(item.kind, item.id);
     if (current && current.title === item.title && current.category === item.category
       && current.description === item.description && JSON.stringify(current.details) === JSON.stringify(item.details)) {
-      if (current.status === status && (current.publicationTaskId ?? null) === taskId) return current;
-      if (taskId && item.publicationTaskId && !current.publicationTaskId && current.status === personalPublications.services.draftStatus) {
+      const matchingStatus = current.status === status;
+      if (matchingStatus && (current.publicationTaskId ?? null) === taskId) return current;
+      const expired = item.publicationTaskId && current.status === statusAfterPublicationExpires(item);
+      if (taskId && !current.publicationTaskId && (matchingStatus || expired)) {
         const republished = this.store.finishPersonalPublication(current, status, this.clock(), taskId);
         if (republished) return republished;
       }
@@ -279,7 +279,11 @@ export class Desk {
         { role: 'assistant', content: output.slice(0, 5000) },
       ]);
       messages.push({ role: 'user', content: run.prompt });
-      result = interactive ? await runChat(provider, agent, messages, turns.at(-1)?.chatAction, this.request) : {
+      const publish = (input) => {
+        const saved = this.store.personalItem(input.kind, input.id);
+        return publishPersonal(this, this.tasks, saved ? { ...input, item: undefined } : input);
+      };
+      result = interactive ? await runChat(provider, agent, messages, turns.at(-1)?.chatAction, this.request, publish) : {
         output: await callProvider(provider, {
           system: agent.systemPrompt,
           messages,
@@ -308,11 +312,11 @@ export class Desk {
 
   tick() {
     const now = this.clock();
-    if (this.tasks && !this.#serviceCheck && now >= this.#nextServiceCheckAt) {
-      this.#nextServiceCheckAt = now + serviceCheckIntervalMs;
-      this.#serviceCheck = checkServicePublications(this.store, this.tasks, this.clock)
-        .catch((error) => console.error('服务发布状态检查失败。', error.code ?? error.name))
-        .finally(() => { this.#serviceCheck = undefined; });
+    if (this.tasks && !this.#publicationCheck && now >= this.#nextPublicationCheckAt) {
+      this.#nextPublicationCheckAt = now + publicationCheckIntervalMs;
+      this.#publicationCheck = checkPersonalPublications(this.store, this.tasks, this.clock)
+        .catch((error) => console.error('发布状态检查失败。', error.code ?? error.name))
+        .finally(() => { this.#publicationCheck = undefined; });
     }
     this.store.expireDeliveries(now - 90_000);
     for (const run of this.store.staleRuns(now, runRecoveryMs)) {
@@ -352,6 +356,6 @@ export class Desk {
   async stop() {
     clearInterval(this.#timer);
     this.#timer = undefined;
-    await Promise.all([...this.#work, this.#serviceCheck]);
+    await Promise.all([...this.#work, this.#publicationCheck]);
   }
 }

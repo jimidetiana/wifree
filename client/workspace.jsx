@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, RotateCcw, Send, Terminal } from 'lucide-react';
-import { personalModules, personalPublications } from '../shared/personal.js';
+import { Award, Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, RotateCcw, Send, Terminal } from 'lucide-react';
+import { personalModules, personalPublications, publicationMessage } from '../shared/personal.js';
 import { api } from './api.js';
 import { useAction } from './editors.jsx';
-import { PersonalEditor, publicationMessage } from './personal.jsx';
+import { PersonalEditor } from './personal.jsx';
 import { AgentMark, Button, EmptyState, IconButton, Modal, Notice, PageHeader, Status, dateLabel, timingLabel } from './ui.jsx';
 
-const draftIcons = { needs: ClipboardList, services: HandHelping, products: Package };
+const draftIcons = { needs: ClipboardList, services: HandHelping, products: Package, skills: Award };
 
 export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate }) {
   if (!agent) return (
@@ -37,8 +37,8 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
   const { busy: drafting, feedback: draftFeedback, perform: performDraft } = useAction();
   const scrollArea = useRef(null);
   const historyVersion = useRef(0);
-  const reviewRun = useRef(null);
   const manual = runs.filter((run) => run.source === 'manual');
+  const publishedDrafts = new Set(manual.filter(({ chatAction }) => chatAction?.published).map(({ chatAction }) => chatAction.draft.id));
   const latest = manual.at(-1);
   const running = latest?.status === 'running';
   const lastCompleted = manual.findLast((run) => run.status === 'succeeded');
@@ -69,21 +69,12 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
     if (scrollArea.current) scrollArea.current.scrollTop = scrollArea.current.scrollHeight;
   }, [latest?.id, latest?.status]);
 
-  useEffect(() => {
-    if (!reviewRun.current) return;
-    const completed = runs.find((run) => run.id === reviewRun.current && run.status !== 'running');
-    if (!completed) return;
-    reviewRun.current = null;
-    if (completed.chatAction?.draft) setReview((current) => current ?? completed.chatAction);
-  }, [runs]);
-
   async function send(message, clearComposer = false) {
     if (!message.trim() || !provider || running || sending) return;
     setError('');
     setSending(true);
     try {
       const run = await api('agents/' + agent.id + '/run', { method: 'POST', body: { prompt: message, chat: true } });
-      reviewRun.current = run.id;
       historyVersion.current += 1;
       setRuns((current) => current.some(({ id }) => id === run.id) ? current : [...current, run]);
       if (clearComposer) setPrompt((current) => current === message ? '' : current);
@@ -133,7 +124,7 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                       <Button className="chat-turn-action" icon={RotateCcw} variant="secondary" disabled={sending}
                         onClick={() => void send(run.prompt)}>重试</Button>
                     )}
-                    {run.chatAction?.draft && (
+                    {run.chatAction?.draft && !publishedDrafts.has(run.chatAction.draft.id) && (
                       <Button className="chat-turn-action" icon={draftIcons[run.chatAction.kind]} variant="secondary"
                         onClick={() => setReview(run.chatAction)}>
                         查看{personalModules[run.chatAction.kind].singular}草稿

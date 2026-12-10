@@ -50,13 +50,14 @@ function expiry(input) {
 }
 
 function viewTask(task, now) {
-  const { id, requestId, title, content } = task;
+  const { id, requestId, title, content, publicationJson } = task;
   const expiresAt = Number(task.expiresAt);
   const lockedUntil = Number(task.lockedUntil);
   return {
     id, requestId, title, content, expiresAt,
     createdAt: Number(task.createdAt),
     lockedUntil: lockedUntil > now ? lockedUntil : null,
+    ...(publicationJson ? { publication: JSON.parse(publicationJson) } : {}),
   };
 }
 
@@ -81,14 +82,15 @@ export class Tasks {
     return { ok: true, storage: 'redis' };
   }
 
-  async submit(input) {
+  async submit(input, publication) {
     const requestId = field(input.requestId, '请求编号', 128, { required: true });
     const title = field(input.title, '任务标题', 160, { required: true });
     const content = field(input.content, '任务内容', 40_000, { required: true });
     const id = taskIdForRequest(requestId);
     const [expiresAt, duration] = expiry(input);
+    const publicationJson = publication ? JSON.stringify(publication) : undefined;
     const { code, value, now } = await this.#update('submit', id, [
-      JSON.stringify({ id, requestId, title, content }), String(expiresAt), String(duration),
+      JSON.stringify({ id, requestId, title, content, publicationJson }), String(expiresAt), String(duration),
     ]);
     return { task: viewTask(JSON.parse(value), now), created: code === 'created' };
   }

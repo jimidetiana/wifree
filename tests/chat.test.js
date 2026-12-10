@@ -5,23 +5,27 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { publicationTool } from '../shared/personal.js';
 import { Desk } from '../server/desk.js';
 import { createStore } from '../server/store.js';
+import { InputError } from '../server/validation.js';
 
 const model = { name: '测试模型', format: 'openai', endpoint: 'http://model.test/v1/chat/completions', model: 'fixture' };
 const service = {
   title: '家庭网络调试', description: '上门检查 Wi-Fi 掉线问题。', category: '网络',
   details: { priceCents: 20000, unit: '次' },
 };
+const tool = (kind, item) => ({ tool: publicationTool, arguments: { kind, item } });
 
 function completion(content) {
   return Response.json({ choices: [{ message: { content } }] });
 }
 
-function fixture(t, responses, provider = model) {
+function fixture(t, responses, provider = model, tasks) {
   const store = createStore(':memory:', randomBytes(32));
   const requests = [];
   const desk = new Desk(store, {
+    tasks,
     request: async (_, { body }) => {
       requests.push(JSON.parse(body));
       const value = responses[requests.length - 1];
@@ -42,7 +46,7 @@ function fixture(t, responses, provider = model) {
 
 test('asks for missing service details and turns the next chat message into a reviewable draft', async (t) => {
   const { desk, agent, requests, send } = fixture(t, [
-    { action: 'publication', kind: 'services', reply: '已帮你发布', draft: service },
+    { ...tool('services', service), reply: '已帮你发布' },
   ]);
   const first = await send('请帮我发布一个服务');
   assert.deepEqual(first.chatAction, { kind: 'services', draft: null });
@@ -54,12 +58,71 @@ test('asks for missing service details and turns the next chat message into a re
   assert.equal(second.chatAction.kind, 'services');
   assert.equal(second.chatAction.draft.title, service.title);
   assert.equal(second.chatAction.draft.details.priceCents, 20000);
-  assert.match(second.output, /核对内容后确认/);
+  assert.match(second.output, /确认发布/);
   assert.equal(desk.agentRuns(agent.id).at(-1).chatAction.draft.id, second.chatAction.draft.id);
   assert.equal(requests[0].temperature, 0);
   assert.match(requests[0].messages[0].content, /称呼我为用户[\s\S]*Agent Desk[\s\S]*发布服务[\s\S]*上轮在收集服务资料/);
+  assert.match(requests[0].messages[0].content, /publish_personal_item/);
   assert.equal(requests[0].messages[1].content, '请帮我发布一个服务');
   assert.deepEqual(desk.listPersonal('services'), []);
+});
+
+test('validates a direct tool request before publishing and keeps the same draft for a redis retry', async (t) => {
+  const skill = { title: '咖啡拉花', description: '练习心形与树叶图案。', status: 'proficient', details: {} };
+  const published = [];
+  let offline = true;
+  const { desk, requests, send } = fixture(t, [tool('skills', { ...skill, details: { priceCents: 200 } }), tool('skills', skill)], model, {
+    async submit(input, publication) {
+      if (offline) throw new InputError('Redis 暂不可用。', 503);
+      published.push(publication);
+      return { created: true, task: { ...input, id: 'skill-task', publication } };
+    },
+  });
+  const first = await send('直接发布爱好');
+  assert.equal(first.chatAction.publishWhenReady, true);
+  assert.equal(requests.length, 0);
+  const invalid = await send('咖啡拉花，可以制作心形和树叶。');
+  assert.equal(invalid.chatAction.draft, null);
+  assert.deepEqual(desk.listPersonal('skills'), []);
+
+  const retryable = await send('咖啡拉花，熟练制作心形与树叶。');
+  const id = retryable.chatAction.draft.id;
+  assert.match(retryable.output, /Redis 暂不可用/);
+  const saved = desk.getPersonal('skills', id);
+  desk.savePersonal('skills', { ...saved, description: '每周练习制作心形和树叶。' }, id);
+  offline = false;
+  const confirmation = await send('确认发布');
+  assert.equal(confirmation.chatAction.published, true);
+  assert.equal(confirmation.chatAction.draft.id, id);
+  assert.deepEqual(published, [{ kind: 'skills', id, item: { ...skill, category: '', description: '每周练习制作心形和树叶。' } }]);
+  assert.equal(desk.getPersonal('skills', id).status, 'proficient');
+  assert.match((await send('确认发布')).output, /已提交过/);
+  assert.equal(requests.length, 2);
+  assert.equal(published.length, 1);
+});
+
+test('requires a user publication command and permits confirming an Agent draft in chat', async (t) => {
+  const submitted = [];
+  const { desk, requests, send } = fixture(t, [
+    { tool: 'unconfigured_tool', arguments: { kind: 'services', item: service } },
+    { ...tool('services', service), published: true },
+  ], model, {
+    async submit(input, publication) {
+      submitted.push(publication);
+      return { created: true, task: { ...input, id: 'service-task', publication } };
+    },
+  });
+  assert.match((await send('确认发布')).output, /提供需要发布的资料/);
+  assert.equal((await send('能提供家庭网络调试吗？')).chatAction, null);
+  const draft = await send('帮我发布服务：家庭网络调试。');
+  assert.equal(draft.chatAction.published, undefined);
+  assert.deepEqual(submitted, []);
+  assert.deepEqual(desk.listPersonal('services'), []);
+  const completed = await send('确认发布');
+  assert.equal(completed.chatAction.published, true);
+  assert.equal(desk.getPersonal('services', draft.chatAction.draft.id).status, 'available');
+  assert.equal(submitted[0].item.details.priceCents, 20000);
+  assert.equal(requests.length, 2);
 });
 
 test('responds locally to bare publication requests and uses substantive history for drafts', async (t) => {

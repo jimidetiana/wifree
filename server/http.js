@@ -53,6 +53,7 @@ async function readBody(request) {
 function apiRoutes(desk, tasks) {
   const personalCollection = /^\/api\/personal\/([\w-]+)$/;
   const personalItem = /^\/api\/personal\/([\w-]+)\/([\w-]+)$/;
+  const publicationStatus = (result) => result.created ? 201 : 200;
   return [
     ['GET', /^\/api\/health$/, () => ({ ok: true })],
     ['GET', /^\/api\/state$/, () => desk.state()],
@@ -60,8 +61,10 @@ function apiRoutes(desk, tasks) {
     ['POST', personalCollection, (kind, body) => desk.savePersonal(kind, body), 201],
     ['PUT', personalItem, (kind, body, { params }) => desk.savePersonal(kind, body, params[1])],
     ['DELETE', personalItem, (kind, _, { params }) => desk.deletePersonal(kind, params[1])],
-    ['POST', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/publish$/, (kind, body, { params }) => publishPersonal(desk, tasks, kind, params[1], body),
-      (result) => result.created ? 201 : 200],
+    ['POST', /^\/api\/publications$/, (_, body) => publishPersonal(desk, tasks, body), publicationStatus],
+    ['POST', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/publish$/, (kind, body, { params }) => publishPersonal(desk, tasks, {
+      kind, id: params[1], item: body.draft, ttlSeconds: body.ttlSeconds,
+    }), publicationStatus],
     ['POST', /^\/api\/providers\/test$/, (_, body) => desk.testProvider(body)],
     ['POST', /^\/api\/providers$/, (_, body) => desk.saveProvider(body), 201],
     ['PUT', /^\/api\/providers\/([\w-]+)$/, (id, body) => desk.saveProvider(body, id)],

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { Desk } from '../server/desk.js';
@@ -164,7 +164,7 @@ test('keeps the local demand when the task service is not configured', async (t)
   assert.equal((await call('personal/needs'))[0].id, id);
 });
 
-test('drafts, publishes and lists services and products from the same Agent conversation', async (t) => {
+test('drafts, publishes and lists services, products and skills from the same Agent conversation', async (t) => {
   const fixtures = {
     services: {
       title: '上门调试', category: '网络', description: '提供家庭网络调试。',
@@ -174,6 +174,7 @@ test('drafts, publishes and lists services and products from the same Agent conv
       title: '便携路由器', category: '电子设备', description: '轻便路由器，附充电线。',
       details: { priceCents: 15050, stock: 0 },
     },
+    skills: { title: '摄影', category: '兴趣', description: '拍摄街景。', details: {}, status: 'proficient' },
   };
   const published = new Map();
   const summaryPrompts = [];
@@ -183,8 +184,8 @@ test('drafts, publishes and lists services and products from the same Agent conv
       const prompt = JSON.parse(body).messages.at(-1).content;
       const drafting = prompt.includes('对话记录按时间从早到晚排列');
       if (drafting) summaryPrompts.push(prompt);
-      const kind = prompt.includes('服务名称') ? 'services' : 'products';
-      const content = drafting ? JSON.stringify({ ...fixtures[kind], status: 'available' }) : '收到';
+      const kind = prompt.includes('特长或爱好名称') ? 'skills' : prompt.includes('服务名称') ? 'services' : 'products';
+      const content = drafting ? JSON.stringify({ status: 'available', ...fixtures[kind] }) : '收到';
       return Response.json({ choices: [{ message: { content } }] });
     },
     tasks: {
@@ -199,38 +200,42 @@ test('drafts, publishes and lists services and products from the same Agent conv
     },
   });
   const agent = setupAgent(desk);
-  const run = desk.runAgent(agent.id, { prompt: '我可以调试网络，也有一个便携路由器。' });
+  const run = desk.runAgent(agent.id, { prompt: '我可以调试网络，也有一个便携路由器。我熟练掌握街景摄影。' });
   await desk.stop();
   const draftsPath = 'agents/' + agent.id + '/drafts/';
   const input = { throughRunId: run.id };
-  await call(draftsPath + 'skills', input, 404);
+  await call(draftsPath + 'unknown', input, 404);
 
   for (const [kind, fixture] of Object.entries(fixtures)) {
     const draft = await call(draftsPath + kind, input);
     assert.equal(draft.title, fixture.title);
-    assert.equal(draft.status, 'draft');
+    assert.equal(draft.status, fixture.status ?? 'draft');
     assert.deepEqual(draft.details, fixture.details);
     const collection = 'personal/' + kind;
     assert.deepEqual(await call(collection), []);
     const path = collection + '/' + draft.id + '/publish';
     offline = true;
     assert.match((await call(path, { draft }, 503)).error, /已保存到.*列表/);
-    assert.equal((await call(collection))[0].status, 'draft');
+    assert.equal((await call(collection))[0].status, fixture.status ?? 'draft');
     offline = false;
     const result = await call(path, { draft, ttlSeconds: 3600 }, 201);
-    assert.equal(result.item.status, 'available');
+    assert.equal(result.item.status, fixture.status ?? 'available');
     assert.equal(result.item.id, draft.id);
-    assert.equal(result.item.publicationTaskId, kind === 'services' ? result.task.id : undefined);
+    assert.equal(result.item.publicationTaskId, result.task.id);
     assert.equal(result.task.ttlSeconds, 3600);
     assert.deepEqual((await call(collection)), [result.item]);
-    assert.match(result.task.content, kind === 'services' ? /类型 服务[\s\S]*价格 125\.00 元[\s\S]*计价单位 次/
-      : /类型 商品[\s\S]*价格 150\.50 元[\s\S]*库存 0/);
+    const contents = {
+      services: /类型 服务[\s\S]*价格 125\.00 元[\s\S]*计价单位 次/,
+      products: /类型 商品[\s\S]*价格 150\.50 元[\s\S]*库存 0/,
+      skills: /类型 特长或爱好[\s\S]*熟练度 熟练/,
+    };
+    assert.match(result.task.content, contents[kind]);
     assert.equal((await call(path, {})).created, false);
     offline = true;
     await call(path, { draft }, 503);
-    assert.equal((await call(collection))[0].status, 'available');
+    assert.equal((await call(collection))[0].status, fixture.status ?? 'available');
   }
-  assert.equal(published.size, 2);
+  assert.equal(published.size, 3);
   assert.match(summaryPrompts[0], /服务名称[\s\S]*计价单位[\s\S]*便携路由器/);
   assert.match(summaryPrompts[1], /商品名称[\s\S]*stock[\s\S]*便携路由器/);
   await call('personal/skills/' + run.id + '/publish', {}, 404);
@@ -239,9 +244,9 @@ test('drafts, publishes and lists services and products from the same Agent conv
 test('keeps concurrent edits intact and treats matching publication retries as successful', async (t) => {
   let beforeSubmit;
   const { call, desk } = await app(t, {
-    tasks: { async submit() {
+    tasks: { async submit(input, publication) {
       beforeSubmit();
-      return { created: true, task: { id: 'redis-item' } };
+      return { created: true, task: { ...input, id: 'redis-item', publication } };
     } },
   });
   const original = { title: '旧商品', status: 'draft', details: { stock: 2 } };
@@ -254,6 +259,68 @@ test('keeps concurrent edits intact and treats matching publication retries as s
   assert.equal(edited.status, 'draft');
   beforeSubmit = () => desk.savePersonal('products', { ...edited, status: 'available' }, edited.id);
   assert.equal((await call(path, {}, 201)).item.status, 'available');
+});
+
+test('publishes all personal types through one structured API and updates their status on expiry', async (t) => {
+  const backend = new Map();
+  let now = 1000;
+  const { call, desk } = await app(t, {
+    clock: () => now,
+    tasks: {
+      async submit(input, publication) {
+        const id = taskIdForRequest(input.requestId);
+        if (backend.has(id)) return { task: backend.get(id), created: false };
+        const task = { ...input, publication, id };
+        backend.set(id, task);
+        return { task, created: true };
+      },
+      async find(id) {
+        if (!backend.has(id)) throw new InputError('任务不存在。', 404);
+        return backend.get(id);
+      },
+    },
+  });
+  const skill = { title: '咖啡拉花', description: '练习心形。', status: 'expert', details: {} };
+  await call('publications', { kind: ['skills'], id: randomUUID(), item: skill }, 404);
+  await call('publications', { kind: 'skills', item: skill }, 400);
+  await call('publications', { kind: 'skills', id: 'invalid', item: skill }, 400);
+  await call('publications', { kind: 'skills', id: randomUUID(), item: { ...skill, details: '{}' } }, 400);
+  await call('publications', { kind: 'skills', id: randomUUID(), item: { ...skill, details: { stock: 1 } } }, 400);
+  await call('publications', { kind: 'products', id: randomUUID(), item: { title: '路由器', details: { stock: '1' } } }, 400);
+  assert.equal(backend.size, 0);
+  const items = {
+    needs: { title: '家庭布线', description: '两间房布线。', status: 'pending', details: { budgetCents: 30000, deadline: '2028-01-02' } },
+    products: { title: '网线', description: '五米长。', details: { priceCents: 1899, stock: 2 } },
+    services: { title: '网络调试', description: '诊断连接故障。', details: { priceCents: 20000, unit: '次' } },
+    skills: skill,
+  };
+  const ids = {};
+  for (const [kind, item] of Object.entries(items)) {
+    const id = randomUUID();
+    ids[kind] = id;
+    const result = await call('publications', { kind, id, item }, 201);
+    assert.deepEqual(result.task.publication, { kind, id, item: { ...item, category: '' } });
+    assert.equal(result.item.publicationTaskId, result.task.id);
+    assert.equal(result.item.status, item.status ?? 'available');
+    assert.equal(result.task.ttlSeconds, 86400);
+    assert.equal((await call('publications', { kind, id })).task.id, result.task.id);
+  }
+  const needs = { kind: 'needs', id: ids.needs };
+  const revised = await call('publications', { ...needs, item: { ...items.needs, status: 'active' } }, 201);
+  assert.equal(revised.task.publication.item.status, 'active');
+  assert.equal((await call('publications', needs)).task.id, revised.task.id);
+  assert.equal(backend.size, 5);
+  desk.tick();
+  await desk.stop();
+  backend.clear();
+  now += 30_000;
+  desk.tick();
+  await desk.stop();
+  for (const [kind, expected] of Object.entries({ needs: 'active', products: 'draft', services: 'draft', skills: 'expert' })) {
+    const saved = desk.getPersonal(kind, ids[kind]);
+    assert.equal(saved.status, expected);
+    assert.equal(saved.publicationTaskId, undefined);
+  }
 });
 
 test('checks service publications on schedule and restores drafts only after confirmed disappearance', async (t) => {

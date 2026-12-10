@@ -7,8 +7,8 @@ export const personalModules = {
     fields: ['budgetCents', 'deadline'],
   },
   skills: {
-    label: '个人特长',
-    singular: '特长',
+    label: '个人特长与爱好',
+    singular: '特长或爱好',
     statusLabel: '熟练度',
     statuses: { beginner: '入门', proficient: '熟练', expert: '精通' },
     fields: [],
@@ -32,12 +32,21 @@ export const personalModules = {
 export const personalLimits = { title: 120, category: 60, description: 5000, unit: 20 };
 
 export const defaultPublicationTtlHours = 24;
+export const publicationTool = 'publish_personal_item';
 
 export const personalPublications = {
   needs: { action: '梳理需求', confirm: '发布到后台', prefix: 'need', draftStatus: 'pending' },
   services: { action: '发布服务', confirm: '发布服务', prefix: 'service', draftStatus: 'draft', publishedStatus: 'available' },
   products: { action: '商品上架', confirm: '确认上架', prefix: 'product', draftStatus: 'draft', publishedStatus: 'available' },
+  skills: { action: '发布特长或爱好', confirm: '发布到后台', prefix: 'skill', draftStatus: 'beginner' },
 };
+
+export function publicationMessage(kind, { created }) {
+  const label = personalModules[kind].singular;
+  if (!created) return '后台已有同一版本的' + label + '。';
+  if (kind === 'products') return '商品已上架并发布到后台。';
+  return label + '已发布到后台。';
+}
 
 export function formatCents(cents) {
   if (cents == null) return '';

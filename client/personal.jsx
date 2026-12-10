@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Award, ChevronRight, ClipboardList, HandHelping, MessageCircle, Package, Pencil, Plus, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
-import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '../shared/personal.js';
+import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications, publicationMessage } from '../shared/personal.js';
 import { api, save } from './api.js';
 import { DeleteEditor, EditorFooter, useAction } from './editors.jsx';
 import { Badge, Button, EmptyState, Field, IconButton, Mark, Modal, Notice, PageHeader, dateLabel } from './ui.jsx';
 
 const views = {
   needs: { icon: ClipboardList, tone: 'green', description: '记录想解决的问题、预算和截止日期。', example: '例如 更换家里的路由器' },
-  skills: { icon: Award, tone: 'lavender', description: '整理你擅长的技能、经验和熟练度。', example: '例如 插画设计' },
+  skills: { icon: Award, tone: 'lavender', description: '管理个人特长、兴趣爱好和熟练度。', example: '例如 咖啡拉花' },
   products: { icon: Package, tone: 'peach', description: '管理商品信息、价格和库存。', example: '例如 手工帆布包' },
   services: { icon: HandHelping, tone: 'blue', description: '整理可提供的服务与计价方式。', example: '例如 家庭网络上门调试' },
 };
@@ -63,16 +63,10 @@ export function PersonalShortcuts({ counts = {} }) {
   );
 }
 
-function publishItem(kind, id, hours, draft) {
-  return api('personal/' + kind + '/' + id + '/publish', {
-    method: 'POST', body: { ttlSeconds: Number(hours) * 3600, draft },
+function publishItem(kind, id, hours, item) {
+  return api('publications', {
+    method: 'POST', body: { kind, id, item, ttlSeconds: Number(hours) * 3600 },
   });
-}
-
-export function publicationMessage(kind, result) {
-  if (!result.created) return '后台已有同一版本的' + personalModules[kind].singular + '。';
-  if (kind === 'products') return '商品已上架并发布到后台。';
-  return personalModules[kind].singular + '已发布到后台。';
 }
 
 function RetentionField({ hours, setHours }) {
@@ -192,13 +186,18 @@ function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
   const { icon, tone } = views[kind];
   const filled = module.fields.filter((key) => item.details[key] != null && item.details[key] !== '');
   const publishLabel = kind === 'products' ? '上架' : '发布';
-  const statusLabel = item.status === 'available' && item.publicationTaskId ? '已发布' : module.statuses[item.status];
+  const publishedStatus = personalPublications[kind].publishedStatus;
+  const published = Boolean(item.publicationTaskId);
+  const statusLabel = published && item.status === publishedStatus ? '已发布' : module.statuses[item.status];
   return (
     <article className="panel item-card">
       <div className="item-card-heading personal-card-heading">
         <Mark icon={icon} tone={tone} />
         <div><h2>{item.title}</h2>{item.category && <p>{item.category}</p>}</div>
-        <Badge label={statusLabel} tone={tones[item.status]} />
+        <div className="personal-card-status">
+          <Badge label={statusLabel} tone={tones[item.status]} />
+          {published && !publishedStatus && <Badge label="已发布" tone="green" />}
+        </div>
       </div>
       {item.description && <p className="item-description personal-description">{item.description}</p>}
       {filled.length > 0 && (
@@ -255,12 +254,12 @@ export function PersonalPage({ kind, refresh, flash, navigate }) {
     setLoading(true);
     setError('');
     void load(true);
-    const timer = kind === 'services' ? setInterval(() => void load(), 5000) : undefined;
+    const timer = publication ? setInterval(() => void load(), 5000) : undefined;
     return () => {
       clearInterval(timer);
       controller.abort();
     };
-  }, [resource, kind, attempt]);
+  }, [resource, publication, attempt]);
 
   const keyword = query.trim().toLocaleLowerCase();
   const visible = items.filter((item) => (!status || item.status === status) && (
