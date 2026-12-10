@@ -38,7 +38,8 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
   const scrollArea = useRef(null);
   const historyVersion = useRef(0);
   const manual = runs.filter((run) => run.source === 'manual');
-  const publishedDrafts = new Set(manual.filter(({ chatAction }) => chatAction?.published).map(({ chatAction }) => chatAction.draft.id));
+  const publishedDrafts = new Set(manual.filter(({ chatAction }) => chatAction?.published && chatAction.draft)
+    .map(({ chatAction }) => chatAction.draft.id));
   const latest = manual.at(-1);
   const running = latest?.status === 'running';
   const lastCompleted = manual.findLast((run) => run.status === 'succeeded');
@@ -123,6 +124,20 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                     {run.id === latest?.id && run.status === 'failed' && provider && (
                       <Button className="chat-turn-action" icon={RotateCcw} variant="secondary" disabled={sending}
                         onClick={() => void send(run.prompt)}>重试</Button>
+                    )}
+                    {run.id === latest?.id && run.chatAction?.choices && (
+                      <div className="chat-choices" role="group" aria-label="已登记条目">
+                        {run.chatAction.choices.map(({ id, title, category }, index) => (
+                          <Button key={id} variant="secondary" disabled={!provider || sending}
+                            onClick={() => void send(String(index + 1))}>
+                            {index + 1}. {title}{category && ' · ' + category}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                    {run.id === latest?.id && run.chatAction?.selectedId && !run.chatAction.published && (
+                      <Button className="chat-turn-action" icon={Send} variant="secondary" disabled={!provider || sending}
+                        onClick={() => void send('确认发布')}>确认发布</Button>
                     )}
                     {run.chatAction?.draft && !publishedDrafts.has(run.chatAction.draft.id) && (
                       <Button className="chat-turn-action" icon={draftIcons[run.chatAction.kind]} variant="secondary"

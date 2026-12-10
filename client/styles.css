@@ -350,6 +350,8 @@ svg { flex: none; }
 .chat-tools .button { min-height: 34px; padding: 6px 9px; gap: 6px; }
 .chat-tools .button svg { width: 15px; height: 15px; }
 .chat-turn-action { margin-top: 8px; }
+.chat-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chat-choices .button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; text-align: left; }
 .table-panel { overflow-x: auto; }
 .schedule-table { width: 100%; min-width: 690px; border-collapse: collapse; }
 .schedule-table th, .schedule-table td { font-size: 13px; text-align: left; padding: 12px 13px; }

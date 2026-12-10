@@ -125,6 +125,90 @@ test('requires a user publication command and permits confirming an Agent draft 
   assert.equal(requests.length, 2);
 });
 
+test('finds already registered hobbies in chat and publishes the saved entry without calling the model', async (t) => {
+  const publications = [];
+  const { desk, requests, send } = fixture(t, [], model, {
+    async submit(input, publication) {
+      publications.push(publication);
+      return { created: true, task: { ...input, id: 'registered-skill-task', publication } };
+    },
+  });
+  assert.match((await send('帮我发布爱好')).output, /请告诉我特长或爱好的名称/);
+  await send('我已经在工作台登记好了。');
+  const item = desk.savePersonal('skills', { title: '咖啡拉花', description: '练习心形图案。', status: 'proficient' });
+  desk.savePersonal('skills', { title: '摄影', category: '兴趣' });
+  const list = await send('已经登记了');
+  assert.match(list.output, /2 条已登记/);
+  assert.deepEqual(list.chatAction.choices.find(({ id }) => id === item.id), { id: item.id, title: item.title, category: '' });
+  assert.match((await send('确认发布')).output, /请先选择/);
+  const index = list.chatAction.choices.findIndex(({ id }) => id === item.id) + 1;
+  desk.savePersonal('skills', { title: '后登记的爱好' });
+  const selected = await send('第' + index + '条');
+  assert.equal(selected.chatAction.selectedId, item.id);
+  assert.equal(selected.chatAction.draft, null);
+  assert.deepEqual(publications, []);
+
+  desk.savePersonal('skills', { ...item, description: '练习心形和树叶图案。' }, item.id);
+  const published = await send('确认发布');
+  assert.equal(published.chatAction.published, true);
+  assert.equal(published.chatAction.selectedId, item.id);
+  assert.deepEqual(publications, [{
+    kind: 'skills', id: item.id,
+    item: { title: item.title, description: '练习心形和树叶图案。', status: 'proficient', category: '', details: {} },
+  }]);
+  assert.equal(desk.listPersonal('skills').length, 3);
+  assert.equal(desk.getPersonal('skills', item.id).publicationTaskId, 'registered-skill-task');
+  assert.match((await send('确认发布')).output, /已提交过/);
+  assert.equal(requests.length, 0);
+  assert.equal(publications.length, 1);
+});
+
+test('uses an exact name for a direct publication and keeps item selection explicit for duplicate names', async (t) => {
+  const publications = [];
+  const { desk, requests, send } = fixture(t, [], model, {
+    async submit(input, publication) {
+      publications.push(publication);
+      return { created: true, task: { ...input, id: 'registered-task', publication } };
+    },
+  });
+  const serviceItem = desk.savePersonal('services', service);
+  const receipt = await send('直接发布服务：家庭网络调试。');
+  assert.equal(receipt.chatAction.published, true);
+  assert.equal(publications[0].id, serviceItem.id);
+  assert.equal(desk.getPersonal('services', serviceItem.id).status, 'available');
+
+  desk.savePersonal('skills', { title: '摄影', category: '人像' });
+  desk.savePersonal('skills', { title: '摄影', category: '静物' });
+  const choices = await send('直接发布爱好：摄影');
+  assert.equal(choices.chatAction.choices.length, 2);
+  assert.equal(publications.length, 1);
+  const choice = await send('选择第２条');
+  assert.equal(choice.chatAction.published, true);
+  assert.equal(publications[1].id, choices.chatAction.choices[1].id);
+  assert.equal(requests.length, 0);
+});
+
+test('allows creating a new entry and handles a registered entry removed before confirmation', async (t) => {
+  const { desk, requests, send } = fixture(t, [tool('services', service)]);
+  const registered = desk.savePersonal('services', { title: '已登记服务' });
+  const first = await send('帮我发布服务');
+  assert.equal(first.chatAction.choices[0].id, registered.id);
+  const selected = await send('1');
+  assert.equal(selected.chatAction.selectedId, registered.id);
+  desk.deletePersonal('services', registered.id);
+  assert.match((await send('确认发布')).output, /本地记录已不存在/);
+  assert.deepEqual(desk.listPersonal('services'), []);
+  assert.match((await send('重新选择')).output, /本地暂未找到/);
+  assert.equal(requests.length, 0);
+
+  desk.savePersonal('services', { title: '其它服务' });
+  assert.equal((await send('帮我发布服务')).chatAction.choices.length, 1);
+  assert.match((await send('新建')).output, /请告诉我服务名称/);
+  const draft = await send('上门检查 Wi-Fi 掉线，每次 200 元。');
+  assert.equal(draft.chatAction.draft.title, service.title);
+  assert.equal(requests.length, 1);
+});
+
 test('responds locally to bare publication requests and uses substantive history for drafts', async (t) => {
   const { requests, send } = fixture(t, [
     { action: 'chat', reply: '可以发布这项服务。' }, { action: 'publication', kind: 'services', draft: service },

@@ -283,7 +283,9 @@ export class Desk {
         const saved = this.store.personalItem(input.kind, input.id);
         return publishPersonal(this, this.tasks, saved ? { ...input, item: undefined } : input);
       };
-      result = interactive ? await runChat(provider, agent, messages, turns.at(-1)?.chatAction, this.request, publish) : {
+      result = interactive ? await runChat(provider, agent, messages, turns.at(-1)?.chatAction, {
+        request: this.request, publish, listPersonal: (kind) => this.listPersonal(kind),
+      }) : {
         output: await callProvider(provider, {
           system: agent.systemPrompt,
           messages,
