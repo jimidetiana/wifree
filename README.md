@@ -45,6 +45,8 @@ API 接入提供 OpenAI Chat Completions 兼容格式、Anthropic Messages、Gem
 
 ## 个人 AI 任务后台
 
+[任务 API 调用说明](docs/task-api.md)
+
 启动 Docker Desktop 后，在项目目录运行 `docker compose up -d --wait redis`，然后启动 Agent Desk。任务 API 默认使用本机 `127.0.0.1:6380` 上的 Redis。可通过 `AGENT_DESK_REDIS_URL` 指向自己的 Redis 实例。
 
 Compose 配置使用纯内存模式。Redis 重启后任务和锁会消失，个人 AI 可用原请求编号重新提交任务。
