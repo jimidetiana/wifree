@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '../shared/personal.js';
 import { normalizePersonalItem } from './personal.js';
 import { callProvider } from './providers.js';
+import { taskIdForRequest } from './tasks.js';
 import { InputError, jsonObject } from './validation.js';
 
 const draftIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -89,6 +90,31 @@ function taskContent(item) {
   return lines.join('\n');
 }
 
+function publicationPayload(item) {
+  const content = taskContent(item);
+  const version = createHash('sha256').update(JSON.stringify([item.title, content])).digest('hex').slice(0, 32);
+  const requestId = personalPublications[item.kind].prefix + ':' + item.id + ':' + version;
+  return { requestId, title: item.title, content };
+}
+
+export async function checkServicePublications(store, tasks, clock) {
+  const { publishedStatus, draftStatus } = personalPublications.services;
+  for (const item of store.personalItems('services')) {
+    if (item.status !== publishedStatus) continue;
+    const taskId = item.publicationTaskId ?? taskIdForRequest(publicationPayload(item).requestId);
+    try {
+      await tasks.find(taskId);
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      if (error.status === 503) return;
+      if (error.status !== 404) throw error;
+      if (item.publicationTaskId) store.finishPersonalPublication(item, draftStatus, clock());
+      continue;
+    }
+    if (!item.publicationTaskId) store.finishPersonalPublication(item, publishedStatus, clock(), taskId);
+  }
+}
+
 export async function publishPersonal(desk, tasks, kind, id, input) {
   const publication = requirePublication(kind);
   const { label, singular } = personalModules[kind];
@@ -101,15 +127,11 @@ export async function publishPersonal(desk, tasks, kind, id, input) {
   let item = hasDraft
     ? desk.savePersonalDraft(kind, id, jsonObject(input.draft, singular + '草稿'), publication)
     : desk.getPersonal(kind, id);
-  const content = taskContent(item);
-  const version = createHash('sha256').update(JSON.stringify([item.title, content])).digest('hex').slice(0, 32);
 
   let result;
   try {
     if (!tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
-    result = await tasks.submit({
-      requestId: publication.prefix + ':' + item.id + ':' + version, title: item.title, content, ttlSeconds,
-    });
+    result = await tasks.submit({ ...publicationPayload(item), ttlSeconds });
   } catch (error) {
     if (hasDraft && error instanceof InputError) {
       const location = kind === 'needs' ? '个人需求' : label + '列表';
@@ -117,8 +139,9 @@ export async function publishPersonal(desk, tasks, kind, id, input) {
     }
     throw error;
   }
-  if (publication.publishedStatus && item.status !== publication.publishedStatus) {
-    item = desk.finishPersonalPublication(item, publication.publishedStatus);
+  const taskId = kind === 'services' ? result.task.id : null;
+  if (publication.publishedStatus && (item.status !== publication.publishedStatus || taskId)) {
+    item = desk.finishPersonalPublication(item, publication.publishedStatus, taskId);
   }
   return { ...result, item, ...(kind === 'needs' ? { needId: item.id } : {}) };
 }

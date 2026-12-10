@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Award, ChevronRight, ClipboardList, HandHelping, MessageCircle, Package, Pencil, Plus, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
 import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '../shared/personal.js';
 import { api, save } from './api.js';
@@ -192,12 +192,13 @@ function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
   const { icon, tone } = views[kind];
   const filled = module.fields.filter((key) => item.details[key] != null && item.details[key] !== '');
   const publishLabel = kind === 'products' ? '上架' : '发布';
+  const statusLabel = item.status === 'available' && item.publicationTaskId ? '已发布' : module.statuses[item.status];
   return (
     <article className="panel item-card">
       <div className="item-card-heading personal-card-heading">
         <Mark icon={icon} tone={tone} />
         <div><h2>{item.title}</h2>{item.category && <p>{item.category}</p>}</div>
-        <Badge label={module.statuses[item.status]} tone={tones[item.status]} />
+        <Badge label={statusLabel} tone={tones[item.status]} />
       </div>
       {item.description && <p className="item-description personal-description">{item.description}</p>}
       {filled.length > 0 && (
@@ -232,20 +233,34 @@ export function PersonalPage({ kind, refresh, flash, navigate }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('');
   const [dialog, setDialog] = useState(null);
+  const listVersion = useRef(0);
 
   useEffect(() => {
     const controller = new AbortController();
+    async function load(initial = false) {
+      const version = ++listVersion.current;
+      const isCurrent = () => !controller.signal.aborted && version === listVersion.current;
+      try {
+        const result = await api(resource, { signal: controller.signal });
+        if (isCurrent()) {
+          setItems(result);
+          setError('');
+        }
+      } catch (failure) {
+        if (initial && isCurrent()) setError(failure.message);
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    }
     setLoading(true);
     setError('');
-    api(resource, { signal: controller.signal }).then((result) => {
-      if (!controller.signal.aborted) setItems(result);
-    }).catch((failure) => {
-      if (!controller.signal.aborted) setError(failure.message);
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
-    return () => controller.abort();
-  }, [resource, attempt]);
+    void load(true);
+    const timer = kind === 'services' ? setInterval(() => void load(), 5000) : undefined;
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [resource, kind, attempt]);
 
   const keyword = query.trim().toLocaleLowerCase();
   const visible = items.filter((item) => (!status || item.status === status) && (
@@ -253,6 +268,7 @@ export function PersonalPage({ kind, refresh, flash, navigate }) {
   ));
   const close = () => setDialog(null);
   function complete(message) {
+    listVersion.current += 1;
     close();
     void refresh();
     flash(message);

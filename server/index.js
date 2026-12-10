@@ -57,8 +57,8 @@ async function main() {
   redis.on('error', () => {});
   const database = join(dataDir, 'agent-desk.sqlite');
   const store = createStore(database, loadKey(join(dataDir, 'credentials.key'), database));
-  const desk = new Desk(store);
   const tasks = { service: new Tasks(createRedisTaskStore(redis, token)), token };
+  const desk = new Desk(store, { tasks: tasks.service });
   const server = createHttpServer(desk, { dist, middleware: vite?.middlewares, tasks });
   server.on('error', async (error) => {
     console.error(error.code === 'EADDRINUSE' ? '本地端口已被占用。' : '无法启动本地服务。');

@@ -79,6 +79,7 @@ const schema = `
     description TEXT NOT NULL,
     status TEXT NOT NULL,
     details TEXT NOT NULL,
+    publicationTaskId TEXT,
     createdAt INTEGER NOT NULL,
     updatedAt INTEGER NOT NULL
   );
@@ -109,7 +110,9 @@ function asSchedule(row) {
 }
 
 function asPersonalItem(row) {
-  return row && { ...row, details: JSON.parse(row.details) };
+  if (!row) return row;
+  const { details, publicationTaskId, ...item } = row;
+  return { ...item, details: JSON.parse(details), ...(publicationTaskId ? { publicationTaskId } : {}) };
 }
 
 function asChatRun(row) {
@@ -137,6 +140,10 @@ export function createStore(filename, key) {
     const columns = db.prepare('PRAGMA table_info(runs)').all();
     if (!columns.some(({ name }) => name === 'chatAction')) db.exec('ALTER TABLE runs ADD COLUMN chatAction TEXT');
     if (!columns.some(({ name }) => name === 'recoveryAt')) db.exec('ALTER TABLE runs ADD COLUMN recoveryAt INTEGER');
+    const personalColumns = db.prepare('PRAGMA table_info(personal_items)').all();
+    if (!personalColumns.some(({ name }) => name === 'publicationTaskId')) {
+      db.exec('ALTER TABLE personal_items ADD COLUMN publicationTaskId TEXT');
+    }
   });
 
   function pauseAgentSchedules(agentId) {
@@ -182,13 +189,13 @@ export function createStore(filename, key) {
     deletePersonal(kind, id) {
       return db.prepare('DELETE FROM personal_items WHERE kind = ? AND id = ?').run(kind, id).changes;
     },
-    finishPersonalPublication(item, status, now) {
+    finishPersonalPublication(item, status, now, taskId = null) {
       return asPersonalItem(db.prepare(`
-        UPDATE personal_items SET status = ?, updatedAt = ?
-        WHERE kind = ? AND id = ? AND status = ?
+        UPDATE personal_items SET status = ?, updatedAt = max(?, updatedAt + 1), publicationTaskId = ?
+        WHERE kind = ? AND id = ? AND status = ? AND updatedAt = ? AND publicationTaskId IS ?
           AND title = ? AND category = ? AND description = ? AND details = ?
         RETURNING *
-      `).get(status, now, item.kind, item.id, item.status,
+      `).get(status, now, taskId, item.kind, item.id, item.status, item.updatedAt, item.publicationTaskId ?? null,
         item.title, item.category, item.description, JSON.stringify(item.details)));
     },
     providers() {

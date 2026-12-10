@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { Desk } from '../server/desk.js';
 import { createHttpServer } from '../server/http.js';
 import { createStore } from '../server/store.js';
+import { taskIdForRequest } from '../server/tasks.js';
 import { InputError } from '../server/validation.js';
 
-async function app(t, { request, tasks } = {}) {
+async function app(t, { request, tasks, clock } = {}) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { request });
+  const desk = new Desk(store, { request, tasks, clock });
   const server = createHttpServer(desk, { tasks: tasks && { service: tasks, token: 'fixture-task-token' } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -219,6 +220,7 @@ test('drafts, publishes and lists services and products from the same Agent conv
     const result = await call(path, { draft, ttlSeconds: 3600 }, 201);
     assert.equal(result.item.status, 'available');
     assert.equal(result.item.id, draft.id);
+    assert.equal(result.item.publicationTaskId, kind === 'services' ? result.task.id : undefined);
     assert.equal(result.task.ttlSeconds, 3600);
     assert.deepEqual((await call(collection)), [result.item]);
     assert.match(result.task.content, kind === 'services' ? /类型 服务[\s\S]*价格 125\.00 元[\s\S]*计价单位 次/
@@ -252,4 +254,111 @@ test('keeps concurrent edits intact and treats matching publication retries as s
   assert.equal(edited.status, 'draft');
   beforeSubmit = () => desk.savePersonal('products', { ...edited, status: 'available' }, edited.id);
   assert.equal((await call(path, {}, 201)).item.status, 'available');
+});
+
+test('checks service publications on schedule and restores drafts only after confirmed disappearance', async (t) => {
+  const backend = new Map();
+  const lookups = [];
+  let now = 1000;
+  let offline = false;
+  const { call, desk } = await app(t, {
+    clock: () => now,
+    tasks: {
+      async submit(payload) {
+        const task = { ...payload, id: taskIdForRequest(payload.requestId) };
+        backend.set(task.id, task);
+        return { task, created: true };
+      },
+      async find(id) {
+        lookups.push(id);
+        if (offline) throw new InputError('Redis 暂不可用。', 503);
+        if (!backend.has(id)) throw new InputError('任务不存在或已到期。', 404);
+        return backend.get(id);
+      },
+    },
+  });
+  const item = desk.savePersonal('services', { title: '家庭网络调试' });
+  const legacy = desk.savePersonal('services', { title: '旧版服务', status: 'available' });
+  const paused = desk.savePersonal('services', { title: '已暂停的服务', status: 'paused' });
+  const version = createHash('sha256').update(JSON.stringify([legacy.title, legacy.title + '\n类型 服务'])).digest('hex').slice(0, 32);
+  const legacyId = taskIdForRequest('service:' + legacy.id + ':' + version);
+  backend.set(legacyId, { id: legacyId });
+  assert.equal(item.status, 'draft');
+  const path = 'personal/services/' + item.id + '/publish';
+  const published = await call(path, {}, 201);
+  assert.equal(published.item.status, 'available');
+  assert.equal(published.item.publicationTaskId, published.task.id);
+  desk.tick();
+  await desk.stop();
+  assert.deepEqual(new Set(lookups), new Set([legacyId, published.task.id]));
+  assert.equal(desk.getPersonal('services', legacy.id).publicationTaskId, legacyId);
+  now += 29_999;
+  desk.tick();
+  await desk.stop();
+  assert.equal(lookups.length, 2);
+
+  backend.clear();
+  offline = true;
+  now += 1;
+  desk.tick();
+  await desk.stop();
+  assert.equal(desk.getPersonal('services', item.id).status, 'available');
+  offline = false;
+  now += 30_000;
+  desk.tick();
+  await desk.stop();
+  const list = await call('personal/services');
+  assert.equal(list.find(({ id }) => id === legacy.id).status, 'draft');
+  assert.equal(list.find(({ id }) => id === paused.id).status, 'paused');
+  const expired = list.find(({ id }) => id === item.id);
+  assert.equal(expired.status, 'draft');
+  assert.equal(expired.publicationTaskId, undefined);
+  assert.equal(expired.title, item.title);
+  const republished = await call(path, {}, 201);
+  assert.equal(republished.item.status, 'available');
+  assert.equal(republished.item.publicationTaskId, published.task.id);
+});
+
+test('keeps local publication status current when a check overlaps republishing the same service', async (t) => {
+  let now = 1000;
+  const submission = { task: { id: 'same-service-task' }, created: true };
+  const delayedLookup = Promise.withResolvers();
+  const missing = () => new InputError('任务不存在或已到期。', 404);
+  let find = () => delayedLookup.promise;
+  let submit = async () => submission;
+  const { call, desk } = await app(t, {
+    clock: () => now,
+    tasks: { find: () => find(), submit: () => submit() },
+  });
+  const item = desk.savePersonal('services', { title: '待重复发布的服务' });
+  const path = 'personal/services/' + item.id + '/publish';
+  await call(path, {}, 201);
+  desk.tick();
+  try {
+    await call(path, {}, 201);
+  } finally {
+    delayedLookup.reject(missing());
+    await desk.stop();
+  }
+  assert.equal(desk.getPersonal('services', item.id).status, 'available');
+
+  const delayedSubmit = Promise.withResolvers();
+  const submitStarted = Promise.withResolvers();
+  submit = () => {
+    submitStarted.resolve();
+    return delayedSubmit.promise;
+  };
+  const pending = call(path, {}, 201);
+  await submitStarted.promise;
+  try {
+    find = async () => { throw missing(); };
+    now += 30_000;
+    desk.tick();
+    await desk.stop();
+    assert.equal(desk.getPersonal('services', item.id).status, 'draft');
+  } finally {
+    delayedSubmit.resolve(submission);
+  }
+  assert.equal((await pending).item.publicationTaskId, submission.task.id);
+  assert.equal(desk.getPersonal('services', item.id).status, 'available');
 });

@@ -18,6 +18,10 @@ function digest(value) {
   return createHash('sha256').update(value).digest('hex');
 }
 
+export function taskIdForRequest(requestId) {
+  return digest(requestId);
+}
+
 function sameDigest(first, second) {
   return timingSafeEqual(Buffer.from(first, 'hex'), Buffer.from(second, 'hex'));
 }
@@ -81,7 +85,7 @@ export class Tasks {
     const requestId = field(input.requestId, '请求编号', 128, { required: true });
     const title = field(input.title, '任务标题', 160, { required: true });
     const content = field(input.content, '任务内容', 40_000, { required: true });
-    const id = digest(requestId);
+    const id = taskIdForRequest(requestId);
     const [expiresAt, duration] = expiry(input);
     const { code, value, now } = await this.#update('submit', id, [
       JSON.stringify({ id, requestId, title, content }), String(expiresAt), String(duration),

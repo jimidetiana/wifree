@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto';
+import { personalPublications } from '../shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { runChat } from './chat.js';
 import { normalizePersonalItem, requirePersonalModule } from './personal.js';
 import { callProvider, normalizeProvider } from './providers.js';
-import { requirePublication, summarizePublication } from './publications.js';
+import { checkServicePublications, requirePublication, summarizePublication } from './publications.js';
 import { nextOccurrence, normalizeTiming } from './timing.js';
 import { normalizeWebhook, sendWebhook } from './webhook.js';
 import { field, InputError } from './validation.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
+const serviceCheckIntervalMs = 30_000;
 
 function requiredItem(item, label) {
   if (!item) throw new InputError(label + '不存在。', 404);
@@ -27,11 +29,14 @@ function visibleSettings({ url, ...settings }) {
 export class Desk {
   #work = new Set();
   #timer;
+  #serviceCheck;
+  #nextServiceCheckAt = 0;
 
-  constructor(store, { clock = Date.now, request = fetch } = {}) {
+  constructor(store, { clock = Date.now, request = fetch, tasks } = {}) {
     this.store = store;
     this.clock = clock;
     this.request = request;
+    this.tasks = tasks;
   }
 
   state() {
@@ -78,12 +83,18 @@ export class Desk {
     return item;
   }
 
-  finishPersonalPublication(item, status) {
-    const published = this.store.finishPersonalPublication(item, status, this.clock());
+  finishPersonalPublication(item, status, taskId = null) {
+    const published = this.store.finishPersonalPublication(item, status, this.clock(), taskId);
     if (published) return published;
     const current = this.store.personalItem(item.kind, item.id);
-    if (current?.status === status && current.title === item.title && current.category === item.category
-      && current.description === item.description && JSON.stringify(current.details) === JSON.stringify(item.details)) return current;
+    if (current && current.title === item.title && current.category === item.category
+      && current.description === item.description && JSON.stringify(current.details) === JSON.stringify(item.details)) {
+      if (current.status === status && (current.publicationTaskId ?? null) === taskId) return current;
+      if (taskId && item.publicationTaskId && !current.publicationTaskId && current.status === personalPublications.services.draftStatus) {
+        const republished = this.store.finishPersonalPublication(current, status, this.clock(), taskId);
+        if (republished) return republished;
+      }
+    }
     throw new InputError('后台已收到此版本，当前条目已变更。请重新发布最新内容。', 409);
   }
 
@@ -297,6 +308,12 @@ export class Desk {
 
   tick() {
     const now = this.clock();
+    if (this.tasks && !this.#serviceCheck && now >= this.#nextServiceCheckAt) {
+      this.#nextServiceCheckAt = now + serviceCheckIntervalMs;
+      this.#serviceCheck = checkServicePublications(this.store, this.tasks, this.clock)
+        .catch((error) => console.error('服务发布状态检查失败。', error.code ?? error.name))
+        .finally(() => { this.#serviceCheck = undefined; });
+    }
     this.store.expireDeliveries(now - 90_000);
     for (const run of this.store.staleRuns(now, runRecoveryMs)) {
       this.#track(this.#finish(run, { error: '运行中断，请重新执行。' }));
@@ -335,6 +352,6 @@ export class Desk {
   async stop() {
     clearInterval(this.#timer);
     this.#timer = undefined;
-    await Promise.all(this.#work);
+    await Promise.all([...this.#work, this.#serviceCheck]);
   }
 }

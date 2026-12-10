@@ -24,7 +24,7 @@ export const personalModules = {
     label: '服务',
     singular: '服务',
     statusLabel: '服务状态',
-    statuses: { available: '可提供', paused: '已暂停', draft: '待发布' },
+    statuses: { draft: '待发布', available: '可提供', paused: '已暂停' },
     fields: ['priceCents', 'unit'],
   },
 };
