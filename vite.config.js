@@ -5,6 +5,6 @@ export default defineConfig({
   plugins: [react()],
   server: {
     hmr: false,
-    fs: { deny: ['.env', '.env.*', '*.{crt,pem,key}', '**/.git/**', '**/data/**', '**/*.sqlite*'] },
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem,key,token}', '**/.git/**', '**/data/**', '**/*.sqlite*'] },
   },
 });

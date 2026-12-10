@@ -43,6 +43,33 @@ API 接入提供 OpenAI Chat Completions 兼容格式、Anthropic Messages、Gem
 
 可以通过 `AGENT_DESK_DATA_DIR` 和 `AGENT_DESK_PORT` 环境变量自定义数据目录和端口。运行 `npm run dev` 可启动开发服务。
 
+## 个人 AI 任务后台
+
+启动 Docker Desktop 后，在项目目录运行 `docker compose up -d --wait redis`，然后启动 Agent Desk。任务 API 默认使用本机 `127.0.0.1:6380` 上的 Redis。可通过 `AGENT_DESK_REDIS_URL` 指向自己的 Redis 实例。
+
+Compose 配置使用纯内存模式。Redis 重启后任务和锁会消失，个人 AI 可用原请求编号重新提交任务。
+
+接口基址为 `http://127.0.0.1:4173/api/tasks`。除 `GET /health` 外，所有任务接口需要 `Authorization: Bearer <令牌>`。Agent Desk 首次启动时生成令牌，默认保存在 `data/tasks-api.token`。
+
+| 请求 | 参数和行为 |
+| --- | --- |
+| `GET /health` | 返回 Redis 是否可用。 |
+| `POST /` | 提供 `requestId`、`title`、`content`，以及 `ttlSeconds` 或 `expiresAt` 其中一项。首次提交返回 `201`，任务有效期内重复提交返回原任务和 `200`。 |
+| `GET /` | 支持 `q`、`limit` 和 `cursor`。关键词在标题和正文中做包含匹配。返回 `items` 与 `nextCursor`。 |
+| `GET /{id}` | 获取未到期任务。已到期但仍锁定的任务可凭 `Lock-Token` 请求头读取。 |
+| `POST /{id}/lock` | 传入 `{"leaseSeconds": 300}`，或用 `{}` 接受五分钟的默认值。返回 `lockToken` 和 `lockedUntil`，并发抢锁时另一方收到 `409`。 |
+| `DELETE /{id}/lock` | 用 `Lock-Token` 请求头传入锁凭证。提前解锁后，任务按原到期时间清理。 |
+
+在 PowerShell 中推送一条有效期为十分钟的任务。
+
+~~~powershell
+$taskApiHeaders = @{ Authorization = 'Bearer ' + (Get-Content ./data/tasks-api.token -Raw).Trim() }
+$taskApiBody = @{ requestId = 'weekly-review-1'; title = '回顾本周'; content = '汇总本周工作进展'; ttlSeconds = 600 } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4173/api/tasks' -Headers $taskApiHeaders -ContentType 'application/json; charset=utf-8' -Body $taskApiBody
+~~~
+
+`expiresAt`、`createdAt` 和 `lockedUntil` 均为 Unix 毫秒时间戳。加锁后，Redis 键的失效时间取任务到期与锁到期的较晚值。列表查询只展示未到期任务。
+
 ## 验证
 
-运行 `npm test` 执行测试，运行 `npm run coverage` 查看后端覆盖率。测试使用本地模拟接口。
+运行 `npm test` 执行测试，运行 `npm run coverage` 查看后端覆盖率。运行真实 Redis 集成测试时，在 PowerShell 中设置 `$env:AGENT_DESK_TEST_REDIS_URL = 'redis://127.0.0.1:6380'`，再运行上述命令。

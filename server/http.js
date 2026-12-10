@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { taskRoutes } from './tasks.js';
 import { InputError } from './validation.js';
 
 const maxBodyBytes = 256 * 1024;
@@ -114,8 +115,9 @@ async function serveStatic(root, pathname, request, response) {
   await pipeline(createReadStream(path), response);
 }
 
-export function createHttpServer(desk, { dist, middleware } = {}) {
+export function createHttpServer(desk, { dist, middleware, tasks } = {}) {
   const routes = apiRoutes(desk);
+  if (tasks) routes.push(...taskRoutes(tasks));
   return createServer(async (request, response) => {
     try {
       const host = request.headers.host;
@@ -133,13 +135,15 @@ export function createHttpServer(desk, { dist, middleware } = {}) {
         if (middleware) return middleware(request, response);
         return await serveStatic(dist, url.pathname, request, response);
       }
-      for (const [method, pattern, action, status = 200] of routes) {
+      for (const [method, pattern, action, status = 200, authorize] of routes) {
         if (method !== request.method) continue;
         const match = pattern.exec(url.pathname);
         if (!match) continue;
+        authorize?.(request.headers);
         const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(request) : undefined;
-        const result = await action(match[1], body);
-        return reply(response, status, result ?? { ok: true });
+        const result = await action(match[1], body, { query: url.searchParams, headers: request.headers });
+        const code = typeof status === 'function' ? status(result) : status;
+        return reply(response, code, result ?? { ok: true });
       }
       throw new InputError('接口不存在。', 404);
     } catch (error) {
