@@ -104,6 +104,17 @@ export class Tasks {
     throw new InputError('任务不存在或已到期。', 404);
   }
 
+  async publicationStatus(id, knownPublication = false) {
+    const { task, now } = await this.store.find(id);
+    if (task && (task.publicationJson || knownPublication)) {
+      const { expiresAt, lockedUntil } = viewTask(task, now);
+      if (expiresAt > now || lockedUntil) {
+        return { publicationId: id, exists: true, status: lockedUntil ? 'locked' : 'active', expiresAt, lockedUntil };
+      }
+    }
+    return { publicationId: id, exists: false, status: 'missing', expiresAt: null, lockedUntil: null };
+  }
+
   async list(query) {
     const { keyword, limit, after } = listOptions(query);
     const { tasks, now } = await this.store.list();

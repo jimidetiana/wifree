@@ -127,3 +127,38 @@ test('adds the new table to an existing SQLite database and keeps records after 
     reopened.close();
   }
 });
+
+test('keeps an older publication ID after migration and clearing its active publication', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'agent-desk-publication-'));
+  const filename = join(directory, 'desk.sqlite');
+  const key = randomBytes(32);
+  t.after(() => {
+    for (const file of readdirSync(directory)) unlinkSync(join(directory, file));
+    rmdirSync(directory);
+  });
+
+  const publicationId = 'a'.repeat(64);
+  const initial = createStore(filename, key);
+  const entry = new Desk(initial).savePersonal('services', { title: '已发布的服务' });
+  initial.finishPersonalPublication(entry, 'available', entry.updatedAt, publicationId);
+  initial.close();
+  const oldDatabase = new DatabaseSync(filename);
+  oldDatabase.exec('ALTER TABLE personal_items DROP COLUMN lastPublicationId');
+  oldDatabase.close();
+
+  const upgraded = createStore(filename, key);
+  const published = upgraded.personalItem(entry.kind, entry.id);
+  assert.equal(published.lastPublicationId, publicationId);
+  upgraded.finishPersonalPublication(published, 'draft', published.updatedAt);
+  upgraded.close();
+
+  const reopened = createStore(filename, key);
+  try {
+    const saved = reopened.personalItem(entry.kind, entry.id);
+    assert.equal(saved.publicationTaskId, undefined);
+    assert.equal(saved.lastPublicationId, publicationId);
+    assert.equal(reopened.hasPersonalPublication(publicationId), true);
+  } finally {
+    reopened.close();
+  }
+});

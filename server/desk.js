@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { publicationIdPattern } from '../shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { runChat } from './chat.js';
 import { normalizePersonalItem, requirePersonalModule } from './personal.js';
@@ -71,6 +72,13 @@ export class Desk {
   deletePersonal(kind, id) {
     requirePersonalModule(kind);
     requiredItem(this.store.deletePersonal(kind, id), '记录');
+  }
+
+  publicationStatus(id) {
+    const publicationId = field(id, '发布 ID', 64, { required: true }).toLowerCase();
+    if (!publicationIdPattern.test(publicationId)) throw new InputError('发布 ID 应为 64 位十六进制字符。');
+    if (!this.tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
+    return this.tasks.publicationStatus(publicationId, this.store.hasPersonalPublication(publicationId));
   }
 
   savePersonalDraft(kind, id, fields, publication) {

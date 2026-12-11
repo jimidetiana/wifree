@@ -62,6 +62,7 @@ function apiRoutes(desk, tasks) {
     ['PUT', personalItem, (kind, body, { params }) => desk.savePersonal(kind, body, params[1])],
     ['DELETE', personalItem, (kind, _, { params }) => desk.deletePersonal(kind, params[1])],
     ['POST', /^\/api\/publications$/, (_, body) => publishPersonal(desk, tasks, body), publicationStatus],
+    ['GET', /^\/api\/publications\/([^/]+)$/, (id) => desk.publicationStatus(id)],
     ['POST', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/publish$/, (kind, body, { params }) => publishPersonal(desk, tasks, {
       kind, id: params[1], item: body.draft, ttlSeconds: body.ttlSeconds,
     }), publicationStatus],

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Award, Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, RotateCcw, Send, Terminal } from 'lucide-react';
+import { Award, Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, RotateCcw, Search, Send, Terminal } from 'lucide-react';
 import { personalModules, personalPublications, publicationMessage } from '../shared/personal.js';
 import { api } from './api.js';
 import { useAction } from './editors.jsx';
@@ -8,7 +8,7 @@ import { AgentMark, Button, EmptyState, IconButton, Modal, Notice, PageHeader, S
 
 const draftIcons = { needs: ClipboardList, services: HandHelping, products: Package, skills: Award };
 
-export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate }) {
+export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate, openPublication }) {
   if (!agent) return (
     <>
       <PageHeader title="Agent 对话" />
@@ -23,12 +23,12 @@ export function ChatPage({ agents, providers, schedules, agent, edit, refresh, f
     <AgentWorkspace key={agent.id} agent={agent}
       provider={providers.find((item) => item.id === agent.providerId)}
       schedules={schedules.filter((item) => item.agentId === agent.id)}
-      edit={edit} refresh={refresh} flash={flash} agents={agents}
+      edit={edit} refresh={refresh} flash={flash} agents={agents} openPublication={openPublication}
       selectAgent={(id) => navigate('chat/' + id)} />
   );
 }
 
-function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agents, selectAgent }) {
+function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agents, selectAgent, openPublication }) {
   const [runs, setRuns] = useState([]);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
@@ -139,6 +139,10 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                       <Button className="chat-turn-action" icon={Send} variant="secondary" disabled={!provider || sending}
                         onClick={() => void send('确认发布')}>确认发布</Button>
                     )}
+                    {run.chatAction?.publicationId && (
+                      <Button className="chat-turn-action" icon={Search} variant="secondary"
+                        onClick={() => openPublication(run.chatAction.publicationId)}>查询状态</Button>
+                    )}
                     {run.chatAction?.draft && !publishedDrafts.has(run.chatAction.draft.id) && (
                       <Button className="chat-turn-action" icon={draftIcons[run.chatAction.kind]} variant="secondary"
                         onClick={() => setReview(run.chatAction)}>
@@ -211,6 +215,7 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
           setReview(null);
           void refresh();
           flash(publicationMessage(review.kind, result));
+          openPublication(result.publicationId);
         }} />}
     </>
   );

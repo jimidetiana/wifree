@@ -183,6 +183,7 @@ export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlS
     }
     throw error;
   }
-  item = desk.finishPersonalPublication(item, publication.publishedStatus ?? item.status, result.task.id);
-  return { ...result, item, ...(kind === 'needs' ? { needId: item.id } : {}) };
+  const publicationId = result.task.id;
+  item = desk.finishPersonalPublication(item, publication.publishedStatus ?? item.status, publicationId);
+  return { ...result, publicationId, item, ...(kind === 'needs' ? { needId: item.id } : {}) };
 }

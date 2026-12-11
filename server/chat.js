@@ -124,7 +124,10 @@ async function executePublication({ kind, draft, selectedId }, publish) {
   const action = { kind, draft, ...(selectedId ? { selectedId } : {}) };
   try {
     const result = await publish({ kind, id, item: draft ? item : undefined });
-    return { output: publicationMessage(kind, result), chatAction: { ...action, published: true } };
+    return {
+      output: publicationMessage(kind, result),
+      chatAction: { ...action, published: true, publicationId: result.publicationId },
+    };
   } catch (error) {
     if (!(error instanceof InputError)) throw error;
     if (selectedId && error.status === 404) {
@@ -154,7 +157,11 @@ export async function runChat(provider, agent, messages, previousAction, { reque
   const prompt = messages.at(-1).content;
   const command = commandText(prompt);
   if (confirmation.test(command)) {
-    if (previousAction?.published) return { output: '这条内容已提交过。', chatAction: previousAction };
+    if (previousAction?.published) {
+      const { publicationId } = previousAction;
+      const receipt = publicationId ? '\n发布 ID ' + publicationId : '';
+      return { output: '这条内容已提交过。' + receipt, chatAction: previousAction };
+    }
     if (previousAction?.draft || previousAction?.selectedId) return executePublication(previousAction, publish);
     if (previousAction?.choices) return { output: '请先选择需要发布的条目。', chatAction: previousAction };
     return { output: '请先提供需要发布的资料。', chatAction: previousAction };

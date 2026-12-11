@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { Desk } from '../server/desk.js';
 import { createHttpServer } from '../server/http.js';
 import { createStore } from '../server/store.js';
-import { taskIdForRequest } from '../server/tasks.js';
+import { taskIdForRequest, Tasks } from '../server/tasks.js';
 import { InputError } from '../server/validation.js';
 
 async function app(t, { request, tasks, clock } = {}) {
@@ -295,19 +295,25 @@ test('publishes all personal types through one structured API and updates their 
     skills: skill,
   };
   const ids = {};
+  const receipts = {};
   for (const [kind, item] of Object.entries(items)) {
     const id = randomUUID();
     ids[kind] = id;
     const result = await call('publications', { kind, id, item }, 201);
+    receipts[kind] = result.publicationId;
     assert.deepEqual(result.task.publication, { kind, id, item: { ...item, category: '' } });
+    assert.equal(result.publicationId, result.task.id);
     assert.equal(result.item.publicationTaskId, result.task.id);
+    assert.equal(result.item.lastPublicationId, result.publicationId);
     assert.equal(result.item.status, item.status ?? 'available');
     assert.equal(result.task.ttlSeconds, 86400);
-    assert.equal((await call('publications', { kind, id })).task.id, result.task.id);
+    assert.equal((await call('publications', { kind, id })).publicationId, result.publicationId);
   }
   const needs = { kind: 'needs', id: ids.needs };
   const revised = await call('publications', { ...needs, item: { ...items.needs, status: 'active' } }, 201);
   assert.equal(revised.task.publication.item.status, 'active');
+  assert.notEqual(revised.publicationId, receipts.needs);
+  receipts.needs = revised.publicationId;
   assert.equal((await call('publications', needs)).task.id, revised.task.id);
   assert.equal(backend.size, 5);
   desk.tick();
@@ -320,7 +326,47 @@ test('publishes all personal types through one structured API and updates their 
     const saved = desk.getPersonal(kind, ids[kind]);
     assert.equal(saved.status, expected);
     assert.equal(saved.publicationTaskId, undefined);
+    assert.equal(saved.lastPublicationId, receipts[kind]);
   }
+});
+
+test('looks up only publication IDs and reports the current Redis status', async (t) => {
+  const publicationId = taskIdForRequest('publication');
+  const otherId = taskIdForRequest('other-task');
+  let now = 1000;
+  let offline = false;
+  const task = { id: publicationId, expiresAt: '2000', publicationJson: '{"kind":"needs"}' };
+  const backend = new Map([[publicationId, task], [otherId, { id: otherId, expiresAt: '5000' }]]);
+  const tasks = new Tasks({
+    async find(id) {
+      if (offline) throw new InputError('Redis 暂不可用。', 503);
+      return { task: backend.get(id), now };
+    },
+  });
+  const { call, desk } = await app(t, { tasks });
+  const path = 'publications/' + publicationId;
+  const active = { publicationId, exists: true, status: 'active', expiresAt: 2000, lockedUntil: null };
+  const missing = { publicationId, exists: false, status: 'missing', expiresAt: null, lockedUntil: null };
+  await call('publications/invalid', null, 400);
+  assert.deepEqual(await call('publications/' + publicationId.toUpperCase()), active);
+  assert.deepEqual(await call('publications/' + otherId), { ...missing, publicationId: otherId });
+
+  const legacy = desk.savePersonal('services', { title: '旧版服务' });
+  desk.finishPersonalPublication(legacy, 'available', otherId);
+  assert.deepEqual(await call('publications/' + otherId), { ...active, publicationId: otherId, expiresAt: 5000 });
+
+  task.lockedUntil = '3000';
+  task.lockTokenHash = 'private-lock-digest';
+  const locked = { ...active, status: 'locked', lockedUntil: 3000 };
+  assert.deepEqual(await call(path), locked);
+  now = 2500;
+  assert.deepEqual(await call(path), locked);
+  now = 3000;
+  assert.deepEqual(await call(path), missing);
+  backend.clear();
+  assert.deepEqual(await call(path), missing);
+  offline = true;
+  assert.match((await call(path, null, 503)).error, /Redis 暂不可用/);
 });
 
 test('checks service publications on schedule and restores drafts only after confirmed disappearance', async (t) => {

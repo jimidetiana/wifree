@@ -93,10 +93,12 @@ test('validates a direct tool request before publishing and keeps the same draft
   offline = false;
   const confirmation = await send('确认发布');
   assert.equal(confirmation.chatAction.published, true);
+  assert.equal(confirmation.chatAction.publicationId, 'skill-task');
+  assert.match(confirmation.output, /发布 ID skill-task/);
   assert.equal(confirmation.chatAction.draft.id, id);
   assert.deepEqual(published, [{ kind: 'skills', id, item: { ...skill, category: '', description: '每周练习制作心形和树叶。' } }]);
   assert.equal(desk.getPersonal('skills', id).status, 'proficient');
-  assert.match((await send('确认发布')).output, /已提交过/);
+  assert.match((await send('确认发布')).output, /已提交过[\s\S]*发布 ID skill-task/);
   assert.equal(requests.length, 2);
   assert.equal(published.length, 1);
 });

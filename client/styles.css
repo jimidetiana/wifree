@@ -344,7 +344,8 @@ svg { flex: none; }
 .personal-description { white-space: pre-wrap; }
 .personal-card-data dd { white-space: normal; overflow-wrap: anywhere; }
 .personal-card-footer { flex-wrap: wrap; }
-.personal-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.personal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; margin-left: auto; }
+.publication-status { margin-top: 0; }
 .chat-agent-select { min-height: 40px; max-width: min(250px, 48vw); padding: 8px 10px; border: 1px solid #dce5da; border-radius: 9px; background: #fff; color: var(--text); }
 .chat-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .chat-tools .button { min-height: 34px; padding: 6px 9px; gap: 6px; }
@@ -499,7 +500,7 @@ svg { flex: none; }
 .offline-banner span { flex: 1; }
 .toast { position: fixed; bottom: 23px; right: 24px; z-index: 7; display: flex; align-items: center; gap: 8px; max-width: min(400px, calc(100% - 32px)); padding: 12px 15px; border: 1px solid #bed6bc; border-radius: 11px; background: #eef7ec; color: #345b42; box-shadow: 0 8px 24px #233b2920; }
 .toast-error { color: #8e4238; background: #fcf0ed; border-color: #eed0c9; }
-.toast span { overflow-wrap: anywhere; }
+.toast span { white-space: pre-wrap; overflow-wrap: anywhere; }
 .spin { animation: spin .85s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

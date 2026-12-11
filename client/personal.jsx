@@ -181,13 +181,14 @@ function PublishPersonalDialog({ kind, item, onClose, onPublished }) {
   );
 }
 
-function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
+function PersonalCard({ kind, item, onEdit, onDelete, onPublish, openPublication }) {
   const module = personalModules[kind];
   const { icon, tone } = views[kind];
   const filled = module.fields.filter((key) => item.details[key] != null && item.details[key] !== '');
   const publishLabel = kind === 'products' ? '上架' : '发布';
   const publishedStatus = personalPublications[kind].publishedStatus;
   const published = Boolean(item.publicationTaskId);
+  const publicationId = item.lastPublicationId ?? item.publicationTaskId;
   const statusLabel = published && item.status === publishedStatus ? '已发布' : module.statuses[item.status];
   return (
     <article className="panel item-card">
@@ -200,18 +201,20 @@ function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
         </div>
       </div>
       {item.description && <p className="item-description personal-description">{item.description}</p>}
-      {filled.length > 0 && (
+      {(filled.length > 0 || publicationId) && (
         <dl className="item-data personal-card-data">
           {filled.map((key) => {
             const { label, format } = detailFields[key];
             return <div key={key}><dt>{label}</dt><dd>{format ? format(item.details[key]) : item.details[key]}</dd></div>;
           })}
+          {publicationId && <div><dt>发布 ID</dt><dd><code>{publicationId}</code></dd></div>}
         </dl>
       )}
       <div className="item-card-footer personal-card-footer">
         <span>更新于 {dateLabel(item.updatedAt)}</span>
         <div className="personal-actions">
           {onPublish && <Button icon={Send} variant="quiet" aria-label={publishLabel + ' ' + item.title} onClick={onPublish}>{publishLabel}</Button>}
+          {publicationId && <Button icon={Search} variant="quiet" onClick={() => openPublication(publicationId)}>查询状态</Button>}
           <Button icon={Pencil} variant="secondary" aria-label={'编辑 ' + item.title} onClick={onEdit}>编辑</Button>
           <IconButton icon={Trash2} label={'删除 ' + item.title} className="danger-icon" onClick={onDelete} />
         </div>
@@ -220,7 +223,7 @@ function PersonalCard({ kind, item, onEdit, onDelete, onPublish }) {
   );
 }
 
-export function PersonalPage({ kind, refresh, flash, navigate }) {
+export function PersonalPage({ kind, refresh, flash, navigate, openPublication }) {
   const module = personalModules[kind];
   const publication = personalPublications[kind];
   const { icon, description } = views[kind];
@@ -302,6 +305,7 @@ export function PersonalPage({ kind, refresh, flash, navigate }) {
       {!loading && !error && (visible.length ? (
         <div className="item-grid">
           {visible.map((item) => <PersonalCard key={item.id} kind={kind} item={item}
+            openPublication={openPublication}
             onEdit={() => setDialog({ mode: 'edit', item })} onDelete={() => setDialog({ mode: 'delete', item })}
             onPublish={publication ? () => setDialog({ mode: 'publish', item }) : undefined} />)}
         </div>

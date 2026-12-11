@@ -80,6 +80,7 @@ const schema = `
     status TEXT NOT NULL,
     details TEXT NOT NULL,
     publicationTaskId TEXT,
+    lastPublicationId TEXT,
     createdAt INTEGER NOT NULL,
     updatedAt INTEGER NOT NULL
   );
@@ -111,8 +112,13 @@ function asSchedule(row) {
 
 function asPersonalItem(row) {
   if (!row) return row;
-  const { details, publicationTaskId, ...item } = row;
-  return { ...item, details: JSON.parse(details), ...(publicationTaskId ? { publicationTaskId } : {}) };
+  const { details, publicationTaskId, lastPublicationId, ...item } = row;
+  const latestId = publicationTaskId ?? lastPublicationId;
+  return {
+    ...item, details: JSON.parse(details),
+    ...(publicationTaskId ? { publicationTaskId } : {}),
+    ...(latestId ? { lastPublicationId: latestId } : {}),
+  };
 }
 
 function asChatRun(row) {
@@ -144,6 +150,9 @@ export function createStore(filename, key) {
     if (!personalColumns.some(({ name }) => name === 'publicationTaskId')) {
       db.exec('ALTER TABLE personal_items ADD COLUMN publicationTaskId TEXT');
     }
+    if (!personalColumns.some(({ name }) => name === 'lastPublicationId')) {
+      db.exec('ALTER TABLE personal_items ADD COLUMN lastPublicationId TEXT');
+    }
   });
 
   function pauseAgentSchedules(agentId) {
@@ -164,6 +173,10 @@ export function createStore(filename, key) {
     },
     personalItem(kind, id) {
       return asPersonalItem(db.prepare('SELECT * FROM personal_items WHERE kind = ? AND id = ?').get(kind, id));
+    },
+    hasPersonalPublication(id) {
+      return Boolean(db.prepare('SELECT 1 FROM personal_items WHERE publicationTaskId = ? OR lastPublicationId = ? LIMIT 1')
+        .get(id, id));
     },
     insertPersonal(item, { upsert = false, preserveStatus = false } = {}) {
       const { id, kind, title, category, description, status, details, createdAt, updatedAt } = item;
@@ -191,11 +204,12 @@ export function createStore(filename, key) {
     },
     finishPersonalPublication(item, status, now, taskId = null) {
       return asPersonalItem(db.prepare(`
-        UPDATE personal_items SET status = ?, updatedAt = max(?, updatedAt + 1), publicationTaskId = ?
+        UPDATE personal_items SET status = ?, updatedAt = max(?, updatedAt + 1),
+          lastPublicationId = coalesce(?, publicationTaskId, lastPublicationId), publicationTaskId = ?
         WHERE kind = ? AND id = ? AND status = ? AND updatedAt = ? AND publicationTaskId IS ?
           AND title = ? AND category = ? AND description = ? AND details = ?
         RETURNING *
-      `).get(status, now, taskId, item.kind, item.id, item.status, item.updatedAt, item.publicationTaskId ?? null,
+      `).get(status, now, taskId, taskId, item.kind, item.id, item.status, item.updatedAt, item.publicationTaskId ?? null,
         item.title, item.category, item.description, JSON.stringify(item.details)));
     },
     providers() {

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, LayoutGrid, MessageCircle, Orbit, RefreshCw, UserRound,
+  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, LayoutGrid, MessageCircle, Orbit, RefreshCw, Search, UserRound,
 } from 'lucide-react';
 import { api } from './api.js';
 import { Dashboard } from './dashboard.jsx';
 import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './editors.jsx';
 import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './pages.jsx';
 import { PersonalPage, PersonalShortcuts, personalLinks } from './personal.jsx';
+import { PublicationStatusDialog } from './publication.jsx';
 import { Button, IconButton, PageHeader } from './ui.jsx';
 import { ChatPage, RunDialog } from './workspace.jsx';
 
@@ -187,6 +188,10 @@ export function App() {
     setModal({ kind: 'run', id });
   }
 
+  function openPublication(id) {
+    setModal({ kind: 'publication', id });
+  }
+
   const onClose = () => setModal(null);
 
   async function onSaved(saved) {
@@ -217,7 +222,7 @@ export function App() {
   const agent = section === 'chat' ? state.agents.find((item) => item.id === id)
     ?? state.agents.find((item) => state.providers.some((provider) => provider.id === item.providerId))
     ?? state.agents[0] : undefined;
-  const common = { edit, remove, navigate, refresh, flash };
+  const common = { edit, remove, navigate, refresh, flash, openPublication };
   const editorProps = { item: modal?.item, onClose, onSaved };
   const ToastIcon = toast?.error ? CircleAlert : CircleCheck;
 
@@ -239,10 +244,12 @@ export function App() {
           {section === 'schedules' && <SchedulesPage state={state} {...common} />}
           {section === 'inbox' && <InboxPage state={state} openRun={openRun} {...common} />}
           {section === 'personal' && <>
-            <PageHeader title="个人管理" />
+            <PageHeader title="个人管理">
+              <Button icon={Search} variant="secondary" onClick={() => openPublication()}>查询发布状态</Button>
+            </PageHeader>
             <PersonalShortcuts counts={state.personalCounts} />
           </>}
-          {isPersonal && <PersonalPage key={section} kind={section} refresh={refresh} flash={flash} navigate={navigate} />}
+          {isPersonal && <PersonalPage key={section} kind={section} {...common} />}
         </main>
       </div>
       {modal?.kind === 'provider' && <ProviderEditor {...editorProps} />}
@@ -251,6 +258,7 @@ export function App() {
       {modal?.kind === 'notifications' && <NotificationEditor {...editorProps} settings={state.settings} desktop={desktop} changeDesktop={changeDesktop} />}
       {modal?.kind === 'delete' && <DeleteEditor {...editorProps} kind={modal.resource} />}
       {modal?.kind === 'run' && <RunDialog id={modal.id} onClose={onClose} />}
+      {modal?.kind === 'publication' && <PublicationStatusDialog publicationId={modal.id} onClose={onClose} />}
       {toast && <div className={'toast' + (toast.error ? ' toast-error' : '')} role="status"><ToastIcon size={19} /><span>{toast.message}</span></div>}
     </div>
   );

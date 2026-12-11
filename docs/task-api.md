@@ -103,7 +103,21 @@ Agent 的 `publish_personal_item` 工具使用同样的 `kind` 和 `item`，工�
 
 已经登记过的条目可以直接在 Agent 对话中选择。回复「已经登记了」会列出当前类型的本地条目，点选或输入编号后确认发布。也可以说「直接发布爱好：咖啡拉花」，按完整名称匹配已登记的条目后使用原编号发布。
 
-成功响应包含本地 `item` 和后台 `task`。后台查询也会返回 `task.publication` 中的 `kind`、`id` 和结构化 `item`。工作台运行时每 30 秒核对发布状态。
+成功响应包含 `publicationId`、本地 `item` 和后台 `task`。`publicationId` 与 `task.id` 相同，重试发布同一版本时复用该编号。后台任务查询会返回 `task.publication` 中的 `kind`、`id` 和结构化 `item`。工作台会保留条目最近一次的发布 ID，并在运行时每 30 秒核对发布状态。
+
+### 按 ID 查询发布状态
+
+在个人管理中打开「查询发布状态」并粘贴发布 ID。个人条目和 Agent 对话的发布回执也可以直接打开查询。
+
+在本机调用 `GET /api/publications/{publicationId}` 可以查询同样的状态。响应包含 `publicationId`、`exists`、`status`、`expiresAt` 和 `lockedUntil`。时间字段使用 Unix 毫秒时间戳。
+
+| `status` | `exists` | 含义 |
+| --- | --- | --- |
+| `active` | `true` | 发布有效，可以领取 |
+| `locked` | `true` | 正被领取方锁定，保留至 `lockedUntil` |
+| `missing` | `false` | 后台未找到该发布，例如任务到期或 Redis 清空，两个时间字段为 `null` |
+
+格式错误的 ID 返回 `400`。Redis 不可用时返回 `503`，连接恢复后可重新查询。
 
 ## 查询任务
 
