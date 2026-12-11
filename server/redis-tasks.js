@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createClient } from '@redis/client';
 import { InputError } from './validation.js';
 
 const mutateTask = `
@@ -73,6 +74,16 @@ return redis.error_reply('Unknown task operation')
 
 function offline() {
   return new InputError('任务存储暂不可用，请检查本机 Redis 服务。', 503);
+}
+
+export function createTaskRedis(url = process.env.AGENT_DESK_REDIS_URL || 'redis://127.0.0.1:6380') {
+  const client = createClient({
+    url,
+    disableOfflineQueue: true,
+    socket: { connectTimeout: 1000, reconnectStrategy: (attempt) => Math.min(250 * (attempt + 1), 3000) },
+  });
+  client.on('error', () => {});
+  return client;
 }
 
 export function createRedisTaskStore(client, namespace) {

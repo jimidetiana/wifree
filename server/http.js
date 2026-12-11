@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import { exchangeRoutes } from './exchange-routes.js';
 import { publishPersonal } from './publications.js';
 import { taskRoutes } from './tasks.js';
 import { InputError } from './validation.js';
@@ -130,34 +131,19 @@ async function serveStatic(root, pathname, request, response) {
   await pipeline(createReadStream(path), response);
 }
 
-export function createHttpServer(desk, { dist, middleware, tasks } = {}) {
-  const routes = apiRoutes(desk, tasks?.service);
-  if (tasks) routes.push(...taskRoutes(tasks));
+export function createRoutedServer(routes, { locate = (request) => new URL(request.url, 'http://localhost'), page } = {}) {
   return createServer(async (request, response) => {
     try {
-      const host = request.headers.host;
-      const port = request.socket.localPort;
-      const suffix = port === 80 ? '' : ':' + port;
-      if (host !== '127.0.0.1' + suffix && host !== 'localhost' + suffix) {
-        throw new InputError('请通过本机地址访问 Agent Desk。', 403);
-      }
-      const origin = 'http://' + host;
-      const url = new URL(request.url, origin);
-      if (url.origin !== origin || (request.headers.origin && request.headers.origin !== origin)) {
-        throw new InputError('请求必须来自本机工作台。', 403);
-      }
-      if (!url.pathname.startsWith('/api/')) {
-        if (middleware) return middleware(request, response);
-        return await serveStatic(dist, url.pathname, request, response);
-      }
+      const url = locate(request);
+      if (page && !url.pathname.startsWith('/api/')) return await page(request, response, url.pathname);
       for (const [method, pattern, action, status = 200, authorize] of routes) {
         if (method !== request.method) continue;
         const match = pattern.exec(url.pathname);
         if (!match) continue;
-        authorize?.(request.headers);
+        const actor = authorize?.(request.headers);
         const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(request) : undefined;
         const result = await action(match[1], body, {
-          query: url.searchParams, headers: request.headers, params: match.slice(1),
+          query: url.searchParams, headers: request.headers, params: match.slice(1), actor,
         });
         const code = typeof status === 'function' ? status(result) : status;
         return reply(response, code, result ?? { ok: true });
@@ -169,5 +155,33 @@ export function createHttpServer(desk, { dist, middleware, tasks } = {}) {
       console.error('应用处理请求失败。', error.code ?? error.name);
       reply(response, 500, { error: '应用处理请求失败，请重试。' });
     }
+  });
+}
+
+function localUrl(request) {
+  const host = request.headers.host;
+  const port = request.socket.localPort;
+  const suffix = port === 80 ? '' : ':' + port;
+  if (host !== '127.0.0.1' + suffix && host !== 'localhost' + suffix) {
+    throw new InputError('请通过本机地址访问 Agent Desk。', 403);
+  }
+  const origin = 'http://' + host;
+  const url = new URL(request.url, origin);
+  if (url.origin !== origin || (request.headers.origin && request.headers.origin !== origin)) {
+    throw new InputError('请求必须来自本机工作台。', 403);
+  }
+  return url;
+}
+
+export function createHttpServer(desk, { dist, middleware, tasks, exchange } = {}) {
+  const routes = apiRoutes(desk, tasks?.service);
+  if (tasks) routes.push(...taskRoutes(tasks));
+  if (exchange) routes.push(...exchangeRoutes(() => exchange));
+  else routes.push(['GET', /^\/api\/exchange$/, () => ({ enabled: false })]);
+  return createRoutedServer(routes, {
+    locate: localUrl,
+    page: (request, response, pathname) => middleware
+      ? middleware(request, response)
+      : serveStatic(dist, pathname, request, response),
   });
 }

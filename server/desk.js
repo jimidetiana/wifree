@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { exchangeCommand } from '../shared/exchange.js';
 import { publicationIdPattern } from '../shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { runChat } from './chat.js';
+import { runExchangeCommand } from './exchange-chat.js';
 import { normalizePersonalItem, requirePersonalModule } from './personal.js';
 import { callProvider, normalizeProvider } from './providers.js';
 import { checkPersonalPublications, publishPersonal, requirePublication, statusAfterPublicationExpires, summarizePublication } from './publications.js';
@@ -32,11 +34,12 @@ export class Desk {
   #publicationCheck;
   #nextPublicationCheckAt = 0;
 
-  constructor(store, { clock = Date.now, request = fetch, tasks } = {}) {
+  constructor(store, { clock = Date.now, request = fetch, tasks, exchange } = {}) {
     this.store = store;
     this.clock = clock;
     this.request = request;
     this.tasks = tasks;
+    this.exchange = exchange;
   }
 
   state() {
@@ -49,6 +52,7 @@ export class Desk {
       unread: this.store.unread(),
       settings: visibleSettings(this.store.settings()),
       personalCounts: this.store.personalCounts(),
+      exchangeEnabled: Boolean(this.exchange),
     };
   }
 
@@ -163,9 +167,11 @@ export class Desk {
 
   runAgent(id, input) {
     const agent = requiredItem(this.store.agent(id), 'Agent');
-    if (!agent.providerId) throw new InputError('请先为这个 Agent 选择 API 连接。');
     const prompt = field(input.prompt, '运行指令', 40_000, { required: true });
-    return this.#queue(agent, prompt, { interactive: input.chat === true });
+    const interactive = input.chat === true;
+    const exchangeRequest = interactive && this.exchange && exchangeCommand(prompt);
+    if (!agent.providerId && !exchangeRequest) throw new InputError('请先为这个 Agent 选择 API 连接。');
+    return this.#queue(agent, prompt, { interactive });
   }
 
   async draftRequirement(id, input) {
@@ -177,7 +183,7 @@ export class Desk {
     const agent = requiredItem(this.store.agent(id), 'Agent');
     if (!agent.providerId) throw new InputError('请先为这个 Agent 选择 API 连接。');
     const through = field(input.throughRunId, '对话记录', 64, { required: true });
-    const turns = this.store.draftTurns(agent.id, through);
+    const turns = this.store.draftTurns(agent.id, through).filter(({ prompt }) => !exchangeCommand(prompt));
     if (!turns.length) throw new InputError('请先完成一轮对话，再生成草稿。');
     const provider = requiredItem(this.store.provider(agent.providerId), '连接');
     return summarizePublication(kind, provider, turns, this.request);
@@ -277,33 +283,38 @@ export class Desk {
   async #execute(run, agent, interactive) {
     let result;
     try {
-      if (!agent.providerId) throw new InputError('这个 Agent 尚未配置 API 连接。');
-      const provider = requiredItem(this.store.provider(agent.providerId), '连接');
-      const recoveryMs = (provider.timeoutSeconds ?? providerTimeout.defaultSeconds) * 1000 + runRecoveryGraceMs;
-      if (recoveryMs > runRecoveryMs) this.store.setRunRecoveryAt(run.id, run.createdAt + recoveryMs);
-      const turns = run.source === 'manual' ? this.store.context(agent.id, run.id) : [];
-      const messages = turns.flatMap(({ prompt, output }) => [
-        { role: 'user', content: prompt.slice(0, 5000) },
-        { role: 'assistant', content: output.slice(0, 5000) },
-      ]);
-      messages.push({ role: 'user', content: run.prompt });
-      const publish = (input) => {
-        const saved = this.store.personalItem(input.kind, input.id);
-        return publishPersonal(this, this.tasks, saved ? { ...input, item: undefined } : input);
-      };
-      result = interactive ? await runChat(provider, agent, messages, turns.at(-1)?.chatAction, {
-        request: this.request, publish, listPersonal: (kind) => this.listPersonal(kind),
-      }) : {
-        output: await callProvider(provider, {
-          system: agent.systemPrompt,
-          messages,
-          temperature: agent.temperature,
-        }, this.request),
-      };
+      if (interactive && this.exchange) result = await runExchangeCommand(this.exchange, run.prompt, run.id);
+      result ??= await this.#modelResult(run, agent, interactive);
     } catch (error) {
       result = { error: error instanceof InputError ? error.message : '执行失败，请检查本地连接配置。' };
     }
     await this.#finish(run, result);
+  }
+
+  async #modelResult(run, agent, interactive) {
+    if (!agent.providerId) throw new InputError('这个 Agent 尚未配置 API 连接。');
+    const provider = requiredItem(this.store.provider(agent.providerId), '连接');
+    const recoveryMs = (provider.timeoutSeconds ?? providerTimeout.defaultSeconds) * 1000 + runRecoveryGraceMs;
+    if (recoveryMs > runRecoveryMs) this.store.setRunRecoveryAt(run.id, run.createdAt + recoveryMs);
+    const turns = run.source === 'manual'
+      ? this.store.context(agent.id, run.id).filter(({ prompt }) => !exchangeCommand(prompt))
+      : [];
+    const messages = turns.flatMap(({ prompt, output }) => [
+      { role: 'user', content: prompt.slice(0, 5000) },
+      { role: 'assistant', content: output.slice(0, 5000) },
+    ]);
+    messages.push({ role: 'user', content: run.prompt });
+    const publish = (input) => {
+      const saved = this.store.personalItem(input.kind, input.id);
+      return publishPersonal(this, this.tasks, saved ? { ...input, item: undefined } : input);
+    };
+    return interactive ? runChat(provider, agent, messages, turns.at(-1)?.chatAction, {
+      request: this.request, publish, listPersonal: (kind) => this.listPersonal(kind),
+    }) : {
+      output: await callProvider(provider, {
+        system: agent.systemPrompt, messages, temperature: agent.temperature,
+      }, this.request),
+    };
   }
 
   async #finish(run, result) {

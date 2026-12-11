@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, LayoutGrid, MessageCircle, Orbit, RefreshCw, Search, UserRound,
+  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, Handshake, LayoutGrid, MessageCircle, Orbit, RefreshCw, Search, UserRound,
 } from 'lucide-react';
 import { api } from './api.js';
 import { Dashboard } from './dashboard.jsx';
 import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './editors.jsx';
+import { ExchangePage } from './exchange.jsx';
 import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './pages.jsx';
 import { PersonalPage, PersonalShortcuts, personalLinks } from './personal.jsx';
 import { PublicationStatusDialog } from './publication.jsx';
@@ -14,6 +15,7 @@ import { ChatPage, RunDialog } from './workspace.jsx';
 const workspaceSections = [
   { id: 'overview', label: '概览', icon: LayoutGrid },
   { id: 'chat', label: '对话', icon: MessageCircle },
+  { id: 'exchange', label: 'Agent 对接', shortLabel: '对接', icon: Handshake },
   { id: 'connections', label: 'API 接入', icon: Cable },
   { id: 'agents', label: 'Agent', icon: Bot },
   { id: 'schedules', label: '定时任务', icon: CalendarClock },
@@ -25,6 +27,7 @@ const initialState = {
   providers: [], agents: [], schedules: [], runs: [], notifications: [], unread: 0,
   settings: { enabled: false, hasUrl: false, channel: 'generic', chatId: '' },
   personalCounts: {},
+  exchangeEnabled: false,
 };
 const desktopKey = 'agent-desk-browser-notifications';
 const savedMessages = {
@@ -238,7 +241,9 @@ export function App() {
             </div>
           )}
           {section === 'overview' && <Dashboard state={state} navigate={navigate} edit={edit} openRun={openRun} />}
-          {section === 'chat' && <ChatPage agents={state.agents} providers={state.providers} schedules={state.schedules} agent={agent} {...common} />}
+          {section === 'chat' && <ChatPage agents={state.agents} providers={state.providers} schedules={state.schedules}
+            agent={agent} exchangeEnabled={state.exchangeEnabled} {...common} />}
+          {section === 'exchange' && <ExchangePage />}
           {section === 'connections' && <ConnectionsPage providers={state.providers} {...common} />}
           {section === 'agents' && <AgentsPage agents={state.agents} providers={state.providers} {...common} />}
           {section === 'schedules' && <SchedulesPage state={state} {...common} />}

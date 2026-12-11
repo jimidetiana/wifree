@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Award, Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, RotateCcw, Search, Send, Terminal } from 'lucide-react';
+import { exchangeCommand } from '../shared/exchange.js';
 import { personalModules, personalPublications, publicationMessage } from '../shared/personal.js';
 import { api } from './api.js';
 import { useAction } from './editors.jsx';
@@ -8,7 +9,7 @@ import { AgentMark, Button, EmptyState, IconButton, Modal, Notice, PageHeader, S
 
 const draftIcons = { needs: ClipboardList, services: HandHelping, products: Package, skills: Award };
 
-export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate, openPublication }) {
+export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate, openPublication, exchangeEnabled }) {
   if (!agent) return (
     <>
       <PageHeader title="Agent 对话" />
@@ -23,12 +24,12 @@ export function ChatPage({ agents, providers, schedules, agent, edit, refresh, f
     <AgentWorkspace key={agent.id} agent={agent}
       provider={providers.find((item) => item.id === agent.providerId)}
       schedules={schedules.filter((item) => item.agentId === agent.id)}
-      edit={edit} refresh={refresh} flash={flash} agents={agents} openPublication={openPublication}
+      edit={edit} refresh={refresh} flash={flash} agents={agents} openPublication={openPublication} exchangeEnabled={exchangeEnabled}
       selectAgent={(id) => navigate('chat/' + id)} />
   );
 }
 
-function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agents, selectAgent, openPublication }) {
+function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agents, selectAgent, openPublication, exchangeEnabled }) {
   const [runs, setRuns] = useState([]);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
@@ -42,7 +43,9 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
     .map(({ chatAction }) => chatAction.draft.id));
   const latest = manual.at(-1);
   const running = latest?.status === 'running';
-  const lastCompleted = manual.findLast((run) => run.status === 'succeeded');
+  const isExchange = (message) => exchangeEnabled && exchangeCommand(message);
+  const canSend = (message) => Boolean(provider || isExchange(message));
+  const lastCompleted = manual.findLast((run) => run.status === 'succeeded' && !isExchange(run.prompt));
   const canDraft = Boolean(provider && lastCompleted && !sending && !running);
 
   useEffect(() => {
@@ -71,7 +74,7 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
   }, [latest?.id, latest?.status]);
 
   async function send(message, clearComposer = false) {
-    if (!message.trim() || !provider || running || sending) return;
+    if (!message.trim() || !canSend(message) || running || sending) return;
     setError('');
     setSending(true);
     try {
@@ -119,9 +122,9 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                   <AgentMark small />
                   <div>
                     <div className="message-byline"><strong>{agent.name}</strong><time>{dateLabel(run.createdAt)}</time></div>
-                    {run.status === 'running' ? <p className="muted">正在等待模型响应…</p>
+                    {run.status === 'running' ? <p className="muted">{isExchange(run.prompt) ? '正在处理对接请求…' : '正在等待模型响应…'}</p>
                       : run.error ? <Notice message={run.error} /> : <div className="text-output">{run.output}</div>}
-                    {run.id === latest?.id && run.status === 'failed' && provider && (
+                    {run.id === latest?.id && run.status === 'failed' && canSend(run.prompt) && (
                       <Button className="chat-turn-action" icon={RotateCcw} variant="secondary" disabled={sending}
                         onClick={() => void send(run.prompt)}>重试</Button>
                     )}
@@ -153,7 +156,9 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                 </div>
               </div>
             )) : (
-              <EmptyState compact icon={Bot} title="开始对话" description={provider ? '可以直接说「帮我发布服务」或「帮我上架商品」。' : '为这个 Agent 选择一个 API 连接。'}>
+              <EmptyState compact icon={Bot} title="开始对话" description={provider
+                ? '可以直接说「帮我发布服务」或「帮我上架商品」。'
+                : exchangeEnabled ? '输入「查找发布」开始对接。' : '为这个 Agent 选择一个 API 连接。'}>
                 {!provider && <Button variant="secondary" icon={Cable} onClick={() => edit('agent', agent)}>选择 API 连接</Button>}
               </EmptyState>
             )}
@@ -174,8 +179,8 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
             </div>
             <div className="composer-box">
               <textarea
-                aria-label="发送给 Agent 的消息" placeholder={provider ? '给 Agent 发消息…' : '配置 API 连接后可发送消息'}
-                rows="2" value={prompt} disabled={!provider} maxLength={40000} onChange={(event) => setPrompt(event.target.value)}
+                aria-label="发送给 Agent 的消息" placeholder={provider ? '给 Agent 发消息…' : exchangeEnabled ? '输入对接指令…' : '配置 API 连接后可发送消息'}
+                rows="2" value={prompt} disabled={!provider && !exchangeEnabled} maxLength={40000} onChange={(event) => setPrompt(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                     event.preventDefault();
@@ -183,7 +188,7 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
                   }
                 }}
               />
-              <Button type="submit" icon={Send} busy={sending} disabled={!provider || !prompt.trim() || running}>发送</Button>
+              <Button type="submit" icon={Send} busy={sending} disabled={!canSend(prompt) || !prompt.trim() || running}>发送</Button>
             </div>
           </form>
         </section>

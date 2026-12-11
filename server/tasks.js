@@ -50,7 +50,7 @@ function expiry(input) {
 }
 
 function viewTask(task, now) {
-  const { id, requestId, title, content, publicationJson } = task;
+  const { id, requestId, title, content, publicationJson, publisher } = task;
   const expiresAt = Number(task.expiresAt);
   const lockedUntil = Number(task.lockedUntil);
   return {
@@ -58,6 +58,7 @@ function viewTask(task, now) {
     createdAt: Number(task.createdAt),
     lockedUntil: lockedUntil > now ? lockedUntil : null,
     ...(publicationJson ? { publication: JSON.parse(publicationJson) } : {}),
+    ...(publisher ? { publisher } : {}),
   };
 }
 
@@ -82,15 +83,15 @@ export class Tasks {
     return { ok: true, storage: 'redis' };
   }
 
-  async submit(input, publication) {
+  async submit(input, publication, publisher) {
     const requestId = field(input.requestId, '请求编号', 128, { required: true });
     const title = field(input.title, '任务标题', 160, { required: true });
     const content = field(input.content, '任务内容', 40_000, { required: true });
-    const id = taskIdForRequest(requestId);
+    const id = taskIdForRequest(publisher ? JSON.stringify([publisher.id, requestId]) : requestId);
     const [expiresAt, duration] = expiry(input);
     const publicationJson = publication ? JSON.stringify(publication) : undefined;
     const { code, value, now } = await this.#update('submit', id, [
-      JSON.stringify({ id, requestId, title, content, publicationJson }), String(expiresAt), String(duration),
+      JSON.stringify({ id, requestId, title, content, publicationJson, publisher }), String(expiresAt), String(duration),
     ]);
     return { task: viewTask(JSON.parse(value), now), created: code === 'created' };
   }
@@ -115,10 +116,10 @@ export class Tasks {
     return { publicationId: id, exists: false, status: 'missing', expiresAt: null, lockedUntil: null };
   }
 
-  async list(query) {
+  async list(query, include = () => true) {
     const { keyword, limit, after } = listOptions(query);
     const { tasks, now } = await this.store.list();
-    const matches = tasks.filter((task) => Number(task.expiresAt) > now && (
+    const matches = tasks.filter((task) => Number(task.expiresAt) > now && include(task) && (
       task.title.toLowerCase().includes(keyword) || task.content.toLowerCase().includes(keyword)
     )).map((task) => viewTask(task, now)).filter((task) => !after || (
       task.createdAt < after.createdAt || (task.createdAt === after.createdAt && task.id > after.id)
@@ -151,21 +152,22 @@ export class Tasks {
   }
 }
 
-export function taskRoutes({ service, token }) {
-  const credential = digest(token);
-  function authorize(headers) {
+export function taskRoutes({ service, token, authenticate }) {
+  const credential = authenticate ? null : digest(token);
+  function tokenAuthorization(headers) {
     const value = headers.authorization;
     const match = typeof value === 'string' && /^Bearer ([^\s]+)$/i.exec(value);
     if (!match || !sameDigest(digest(match[1]), credential)) {
       throw new InputError('请提供有效的任务 API 令牌。', 401);
     }
   }
+  const authorize = authenticate ?? tokenAuthorization;
   const route = (method, pattern, action, status = 200) => [method, pattern, action, status, authorize];
   const task = /^\/api\/tasks\/([a-f0-9]{64})$/;
   const lock = /^\/api\/tasks\/([a-f0-9]{64})\/lock$/;
   return [
     ['GET', /^\/api\/tasks\/health$/, () => service.health()],
-    route('POST', /^\/api\/tasks$/, (_, body) => service.submit(body), (result) => result.created ? 201 : 200),
+    route('POST', /^\/api\/tasks$/, (_, body, { actor }) => service.submit(body, undefined, actor), (result) => result.created ? 201 : 200),
     route('GET', /^\/api\/tasks$/, (_, _body, { query }) => service.list(query)),
     route('GET', task, (id, _, { headers }) => service.find(id, headers['lock-token'])),
     route('POST', lock, (id, body) => service.lock(id, body)),

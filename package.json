@@ -10,6 +10,7 @@
     "dev": "node --watch server/index.js --dev",
     "build": "vite build",
     "start": "node server/index.js",
+    "exchange": "node server/exchange-main.js",
     "test": "node --test",
     "coverage": "node --test --experimental-test-coverage --test-coverage-include=server/*.js"
   },

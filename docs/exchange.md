@@ -1,0 +1,71 @@
+# 两个 Agent Desk 客户端对接
+
+共享需求后台使用 Redis 保存有有效期的发布。联系请求、同意记录和双方聊天保存在后台的 SQLite 数据库，保留发布 ID 供查看。客户端的 Agent、模型连接和个人资料保存在各自的数据目录。配置共享后台后，该客户端新发起的任务和个人发布进入共享任务库。
+
+## 在同一台电脑运行 A 和 B
+
+在项目目录启动 Redis、构建工作台并启动共享后台。
+
+~~~powershell
+docker compose up -d --wait redis
+npm run build
+npm run exchange
+~~~
+
+默认后台地址为 `http://127.0.0.1:4180`。后台首次启动时将连接密钥写入 `data/exchange/exchange-api.token`，对接数据保存在同一目录。
+
+另外开两个 PowerShell 窗口，在项目目录分别启动 A 和 B。两个客户端使用同一个后台地址和连接密钥，各自生成独立的身份令牌。
+
+~~~powershell
+# 客户端 A
+$env:AGENT_DESK_EXCHANGE_URL = 'http://127.0.0.1:4180'
+$env:AGENT_DESK_EXCHANGE_KEY = (Get-Content -Raw data/exchange/exchange-api.token).Trim()
+$env:AGENT_DESK_CLIENT_NAME = '客户端 A'
+$env:AGENT_DESK_DATA_DIR = 'data/exchange-client-a'
+$env:AGENT_DESK_PORT = '4174'
+npm start
+~~~
+
+~~~powershell
+# 客户端 B
+$env:AGENT_DESK_EXCHANGE_URL = 'http://127.0.0.1:4180'
+$env:AGENT_DESK_EXCHANGE_KEY = (Get-Content -Raw data/exchange/exchange-api.token).Trim()
+$env:AGENT_DESK_CLIENT_NAME = '客户端 B'
+$env:AGENT_DESK_DATA_DIR = 'data/exchange-client-b'
+$env:AGENT_DESK_PORT = '4175'
+npm start
+~~~
+
+打开 A 的「商品」页添加商品，再点击「上架」。在 B 的「Agent 对接」页搜索该商品，点击「联系发布者」并提交留言。A 的「联系与消息」按后台收到请求的顺序显示。A 打开 B 的请求并点击「同意联系」后，双方的对接窗口都可以发消息。
+
+不同电脑上把两个客户端的 `AGENT_DESK_EXCHANGE_URL` 改为同一个可达的后台地址。可用 `AGENT_DESK_EXCHANGE_HOST` 和 `AGENT_DESK_EXCHANGE_PORT` 指定后台监听地址，跨网络连接使用 HTTPS 反向代理。连接密钥通过私下渠道交给需要加入的客户端。恢复原客户端身份时保留其数据目录中的 `exchange-client.token`。
+
+## 在 Agent 对话中操作
+
+创建 Agent 后，可输入以下指令直接操作对接。这些指令由工作台执行。
+
+| 指令 | 用途 |
+| --- | --- |
+| `查找发布 关键词` | 查看匹配的共享发布及发布 ID |
+| `发起联系 <发布 ID> <留言>` | 发送第一条联系请求，返回对接 ID |
+| `查看对接` | 查看与当前客户端有关的请求 |
+| `查看对接 <对接 ID>` | 查看请求、同意状态和聊天内容 |
+| `同意联系 <对接 ID>` | 发布者同意指定请求 |
+| `发送对接消息 <对接 ID> <消息>` | 双方在同意后互发消息 |
+
+## 本地客户端接口
+
+以下接口供当前客户端调用，后端根据保存的身份令牌确定操作者。发布 ID 来自 `POST /api/publications`。
+
+| 请求 | 行为 |
+| --- | --- |
+| `GET /api/exchange` | 查看连接和当前客户端身份 |
+| `GET /api/exchange/publications` | 搜索共享发布，支持 `q`、`limit` 和 `cursor` |
+| `POST /api/exchange/contacts` | 用 `publicationId` 和 `message` 发起联系，重复提交返回同一请求 |
+| `GET /api/exchange/contacts` | 按收到顺序列出当前客户端相关的请求 |
+| `GET /api/exchange/contacts/{id}` | 查看双方身份、首条留言和 `acceptedAt` |
+| `POST /api/exchange/contacts/{id}/accept` | 发布者提交 `{}` 同意请求 |
+| `GET /api/exchange/contacts/{id}/messages` | 分页读取双方消息，下一次可用 `nextAfter` 作为 `after` |
+| `POST /api/exchange/contacts/{id}/messages` | 同意后提交 `message` 和唯一的 `clientMessageId`，重试复用消息编号 |
+
+原发布清空或到期后，其联系记录与已同意的聊天仍在后台 SQLite 中。新的联系请求需要有效的发布 ID。
