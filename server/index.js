@@ -44,7 +44,13 @@ async function main() {
   const dist = join(root, 'dist');
   if (!development && !existsSync(join(dist, 'index.html'))) throw new Error('请先运行 npm run build。');
   const vite = development
-    ? await (await import('vite')).createServer({ root, server: { middlewareMode: true }, appType: 'spa' })
+    ? await (await import('vite')).createServer({
+      root,
+      // Deleting Vite's bundled config after import triggers Node's watcher.
+      configLoader: 'native',
+      server: { middlewareMode: true },
+      appType: 'spa',
+    })
     : null;
   mkdirSync(dataDir, { recursive: true });
   const token = loadTaskToken(join(dataDir, 'tasks-api.token'));
