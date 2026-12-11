@@ -1,28 +1,21 @@
 {
-  "name": "agent-desk",
+  "name": "wifree",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
   },
+  "workspaces": ["personal-agent", "shared-backend", "shared"],
   "scripts": {
-    "dev": "node --watch server/index.js --dev",
-    "build": "vite build",
-    "start": "node server/index.js",
-    "exchange": "node server/exchange-main.js",
+    "dev": "npm run dev --workspace personal-agent",
+    "build": "npm run build --workspace personal-agent",
+    "start": "npm run start --workspace personal-agent",
+    "exchange": "npm run start --workspace shared-backend",
     "test": "node --test",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=server/*.js"
-  },
-  "dependencies": {
-    "@fontsource-variable/inter": "^5.2.8",
-    "@redis/client": "^5.12.5",
-    "lucide-react": "^0.577.0",
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=personal-agent/server/*.js --test-coverage-include=shared-backend/server/*.js --test-coverage-include=shared/*.js"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^5.1.0",
-    "vite": "^7.3.0"
+    "@redis/client": "^5.12.5"
   }
 }

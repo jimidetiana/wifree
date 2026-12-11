@@ -1,13 +1,12 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { exchangeMessageLimit } from '../shared/exchange.js';
-import { publicationIdPattern } from '../shared/personal.js';
-import { tokenPattern } from './credentials.js';
-import { exchangeRoutes } from './exchange-routes.js';
-import { createRoutedServer } from './http.js';
-import { normalizePersonalItem } from './personal.js';
-import { requirePublication } from './publications.js';
-import { taskRoutes } from './tasks.js';
-import { field, InputError, jsonObject } from './validation.js';
+import { exchangeMessageLimit } from '@wifree/shared/exchange.js';
+import { publicationIdPattern } from '@wifree/shared/personal.js';
+import { tokenPattern } from '@wifree/shared/credentials.js';
+import { exchangeRoutes } from '@wifree/shared/exchange-routes.js';
+import { createRoutedServer } from '@wifree/shared/http.js';
+import { normalizePersonalItem, requirePublication } from '@wifree/shared/personal-item.js';
+import { taskRoutes } from '@wifree/shared/tasks.js';
+import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 
 function peerAuthorization(key) {
   if (!tokenPattern.test(key)) throw new Error('共享需求后台密钥应为 64 位小写十六进制字符。');

@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { exchangeCommand } from '../shared/exchange.js';
-import { publicationIdPattern } from '../shared/personal.js';
+import { exchangeCommand } from '@wifree/shared/exchange.js';
+import { publicationIdPattern } from '@wifree/shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { runChat } from './chat.js';
 import { runExchangeCommand } from './exchange-chat.js';
-import { normalizePersonalItem, requirePersonalModule } from './personal.js';
+import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
 import { callProvider, normalizeProvider } from './providers.js';
-import { checkPersonalPublications, publishPersonal, requirePublication, statusAfterPublicationExpires, summarizePublication } from './publications.js';
+import { checkPersonalPublications, publishPersonal, statusAfterPublicationExpires, summarizePublication } from './publications.js';
 import { nextOccurrence, normalizeTiming } from './timing.js';
 import { normalizeWebhook, sendWebhook } from './webhook.js';
-import { field, InputError } from './validation.js';
+import { field, InputError } from '@wifree/shared/validation.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;

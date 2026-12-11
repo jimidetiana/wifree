@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { nextOccurrence, normalizeTiming } from '../server/timing.js';
+import { nextOccurrence, normalizeTiming } from '../personal-agent/server/timing.js';
 
 test('validates each timing type and its boundaries', () => {
   for (const timing of [

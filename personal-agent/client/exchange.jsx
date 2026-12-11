@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Handshake, Mail, Search, Send } from 'lucide-react';
-import { exchangeMessageLimit } from '../shared/exchange.js';
-import { formatCents, personalModules } from '../shared/personal.js';
+import { exchangeMessageLimit } from '@wifree/shared/exchange.js';
+import { formatCents, personalModules } from '@wifree/shared/personal.js';
 import { api } from './api.js';
 import { EditorFooter, useAction } from './editors.jsx';
 import { Badge, Button, dateLabel, EmptyState, Field, Modal, Notice, PageHeader } from './ui.jsx';

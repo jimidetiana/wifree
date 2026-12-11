@@ -1,7 +1,7 @@
-import { personalModules, personalPublications, publicationMessage, publicationTool } from '../shared/personal.js';
+import { personalModules, personalPublications, publicationMessage, publicationTool } from '@wifree/shared/personal.js';
 import { makePublicationDraft, parseModelObject, publicationSchema } from './publications.js';
 import { callProvider } from './providers.js';
-import { InputError } from './validation.js';
+import { InputError } from '@wifree/shared/validation.js';
 
 const directRequests = [
   ['services', /^(?:(?:在(?:任务)?后台)?(?:发布|上架|上线)[^。！？\n]{0,24}服务|把[^。！？\n]{0,32}服务[^。！？\n]{0,12}(?:发布|上架))/u],

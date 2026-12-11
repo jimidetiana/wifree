@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { Desk } from '../server/desk.js';
-import { createExchangeClient } from '../server/exchange-client.js';
-import { createExchangeStore } from '../server/exchange-store.js';
-import { createExchangeServer } from '../server/exchange.js';
-import { createHttpServer } from '../server/http.js';
-import { createStore } from '../server/store.js';
-import { Tasks } from '../server/tasks.js';
+import { Desk } from '../personal-agent/server/desk.js';
+import { createExchangeClient } from '../personal-agent/server/exchange-client.js';
+import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
+import { createExchangeServer } from '../shared-backend/server/exchange.js';
+import { createHttpServer } from '../personal-agent/server/http.js';
+import { createStore } from '../personal-agent/server/store.js';
+import { Tasks } from '@wifree/shared/tasks.js';
 
 function memoryTasks() {
   const items = new Map();

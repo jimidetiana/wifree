@@ -4,9 +4,9 @@ import { once } from 'node:events';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { createClient } from '@redis/client';
-import { createHttpServer } from '../server/http.js';
-import { createRedisTaskStore } from '../server/redis-tasks.js';
-import { Tasks } from '../server/tasks.js';
+import { createHttpServer } from '../personal-agent/server/http.js';
+import { createRedisTaskStore } from '@wifree/shared/redis-tasks.js';
+import { Tasks } from '@wifree/shared/tasks.js';
 
 const redisUrl = process.env.AGENT_DESK_TEST_REDIS_URL;
 const requireRedis = { skip: !redisUrl && 'Set AGENT_DESK_TEST_REDIS_URL to run the Redis integration tests.' };

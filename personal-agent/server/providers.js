@@ -1,5 +1,5 @@
 import { openAiReasoningEfforts, providerTimeout } from '../shared/providers.js';
-import { field, httpUrl, InputError, jsonObject } from './validation.js';
+import { field, httpUrl, InputError, jsonObject } from '@wifree/shared/validation.js';
 
 const formats = ['openai', 'anthropic', 'gemini', 'custom'];
 const methods = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE'];

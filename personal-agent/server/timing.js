@@ -1,4 +1,4 @@
-import { InputError } from './validation.js';
+import { InputError } from '@wifree/shared/validation.js';
 
 const minute = 60_000;
 

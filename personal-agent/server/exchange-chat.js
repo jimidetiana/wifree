@@ -1,5 +1,5 @@
-import { exchangeCommand } from '../shared/exchange.js';
-import { InputError } from './validation.js';
+import { exchangeCommand } from '@wifree/shared/exchange.js';
+import { InputError } from '@wifree/shared/validation.js';
 
 function commandArguments(args, usage) {
   const match = /^(\S+)\s+([\s\S]+)$/u.exec(args);

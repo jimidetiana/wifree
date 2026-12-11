@@ -2,13 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createPrivateFile, loadToken } from './credentials.js';
+import { createPrivateFile, loadToken } from '@wifree/shared/credentials.js';
 import { Desk } from './desk.js';
 import { createExchangeClient } from './exchange-client.js';
 import { createHttpServer } from './http.js';
-import { createRedisTaskStore, createTaskRedis } from './redis-tasks.js';
+import { createRedisTaskStore, createTaskRedis } from '@wifree/shared/redis-tasks.js';
 import { createStore } from './store.js';
-import { Tasks } from './tasks.js';
+import { Tasks } from '@wifree/shared/tasks.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = resolve(process.env.AGENT_DESK_DATA_DIR || join(root, 'data'));

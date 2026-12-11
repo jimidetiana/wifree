@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { Desk } from '../server/desk.js';
-import { createHttpServer } from '../server/http.js';
-import { createStore } from '../server/store.js';
-import { taskIdForRequest, Tasks } from '../server/tasks.js';
-import { InputError } from '../server/validation.js';
+import { Desk } from '../personal-agent/server/desk.js';
+import { createHttpServer } from '../personal-agent/server/http.js';
+import { createStore } from '../personal-agent/server/store.js';
+import { taskIdForRequest, Tasks } from '@wifree/shared/tasks.js';
+import { InputError } from '@wifree/shared/validation.js';
 
 async function app(t, { request, tasks, clock } = {}) {
   const store = createStore(':memory:', randomBytes(32));

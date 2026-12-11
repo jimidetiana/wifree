@@ -1,5 +1,10 @@
-import { personalLimits, personalModules } from '../shared/personal.js';
+import { personalLimits, personalModules, personalPublications } from './personal.js';
 import { field, InputError, jsonObject } from './validation.js';
+
+export function requirePublication(kind) {
+  if (typeof kind !== 'string' || !Object.hasOwn(personalPublications, kind)) throw new InputError('发布类型不存在。', 404);
+  return personalPublications[kind];
+}
 
 export function requirePersonalModule(kind) {
   if (!Object.hasOwn(personalModules, kind)) throw new InputError('个人管理模块不存在。', 404);

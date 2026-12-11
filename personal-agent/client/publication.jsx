@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Search } from 'lucide-react';
-import { publicationIdPattern } from '../shared/personal.js';
+import { publicationIdPattern } from '@wifree/shared/personal.js';
 import { api } from './api.js';
 import { Badge, Button, dateLabel, Field, Modal, Notice } from './ui.jsx';
 

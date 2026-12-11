@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { publicationTool } from '../shared/personal.js';
-import { Desk } from '../server/desk.js';
-import { createStore } from '../server/store.js';
-import { InputError } from '../server/validation.js';
+import { publicationTool } from '@wifree/shared/personal.js';
+import { Desk } from '../personal-agent/server/desk.js';
+import { createStore } from '../personal-agent/server/store.js';
+import { InputError } from '@wifree/shared/validation.js';
 
 const model = { name: '测试模型', format: 'openai', endpoint: 'http://model.test/v1/chat/completions', model: 'fixture' };
 const service = {

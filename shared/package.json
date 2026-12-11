@@ -1,0 +1,12 @@
+{
+  "name": "@wifree/shared",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*.js": "./*.js"
+  },
+  "dependencies": {
+    "@redis/client": "^5.12.5"
+  }
+}

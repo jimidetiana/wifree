@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Award, Bot, Cable, CalendarClock, ChevronRight, ClipboardList, Copy, HandHelping, Package, Pencil, Plus, RotateCcw, Search, Send, Terminal } from 'lucide-react';
-import { exchangeCommand } from '../shared/exchange.js';
-import { personalModules, personalPublications, publicationMessage } from '../shared/personal.js';
+import { exchangeCommand } from '@wifree/shared/exchange.js';
+import { personalModules, personalPublications, publicationMessage } from '@wifree/shared/personal.js';
 import { api } from './api.js';
 import { useAction } from './editors.jsx';
 import { PersonalEditor } from './personal.jsx';

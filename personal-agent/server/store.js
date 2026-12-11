@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { InputError } from './validation.js';
+import { InputError } from '@wifree/shared/validation.js';
 
 const schema = `
   PRAGMA foreign_keys = ON;

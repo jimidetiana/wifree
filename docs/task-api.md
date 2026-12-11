@@ -7,7 +7,7 @@
 服务停止时，先启动 Docker Desktop，在项目目录运行以下命令。首次启动 Agent Desk 所需的依赖和构建命令见 [项目运行说明](../README.md#运行)。
 
 ~~~powershell
-docker compose up -d --wait redis
+docker compose -f shared-backend/compose.yml up -d --wait redis
 npm start
 ~~~
 
@@ -16,12 +16,12 @@ npm start
 ~~~powershell
 $taskApiBase = 'http://127.0.0.1:4173/api/tasks'
 $taskApiHeaders = @{
-  Authorization = 'Bearer ' + (Get-Content -LiteralPath './data/tasks-api.token' -Raw).Trim()
+  Authorization = 'Bearer ' + (Get-Content -LiteralPath './personal-agent/data/tasks-api.token' -Raw).Trim()
 }
 Invoke-RestMethod -Uri "$taskApiBase/health"
 ~~~
 
-其他接口都需要 `Authorization: Bearer <令牌>`。默认从 `data/tasks-api.token` 读取令牌，使用自定义 `AGENT_DESK_DATA_DIR` 时从对应目录读取。`POST` 请求发送 JSON，并设置 `Content-Type: application/json; charset=utf-8`。
+其他接口都需要 `Authorization: Bearer <令牌>`。默认从 `personal-agent/data/tasks-api.token` 读取令牌，使用自定义 `AGENT_DESK_DATA_DIR` 时从对应目录读取。`POST` 请求发送 JSON，并设置 `Content-Type: application/json; charset=utf-8`。
 
 ## 接口一览
 

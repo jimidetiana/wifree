@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '../shared/personal.js';
-import { normalizePersonalItem } from './personal.js';
+import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '@wifree/shared/personal.js';
+import { normalizePersonalItem, requirePublication } from '@wifree/shared/personal-item.js';
 import { callProvider } from './providers.js';
-import { taskIdForRequest } from './tasks.js';
-import { field, InputError, jsonObject } from './validation.js';
+import { taskIdForRequest } from '@wifree/shared/tasks.js';
+import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 
 const draftIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const jsonFence = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i;
@@ -26,11 +26,6 @@ const guidance = {
     fields: 'status 使用 beginner（入门）、proficient（熟练）或 expert（精通），不确定时留空。',
   },
 };
-
-export function requirePublication(kind) {
-  if (typeof kind !== 'string' || !Object.hasOwn(personalPublications, kind)) throw new InputError('发布类型不存在。', 404);
-  return personalPublications[kind];
-}
 
 export function publicationSchema(kind) {
   requirePublication(kind);

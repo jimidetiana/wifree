@@ -1,0 +1,12 @@
+{
+  "name": "shared-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "@wifree/shared": "1.0.0"
+  }
+}

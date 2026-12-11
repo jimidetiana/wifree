@@ -1,5 +1,5 @@
 import { readResponse } from './providers.js';
-import { field, httpUrl, InputError } from './validation.js';
+import { field, httpUrl, InputError } from '@wifree/shared/validation.js';
 
 const channels = ['generic', 'wecom', 'feishu', 'telegram'];
 

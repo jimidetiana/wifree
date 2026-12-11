@@ -4,8 +4,8 @@ import { mkdtempSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Desk } from '../server/desk.js';
-import { createStore } from '../server/store.js';
+import { Desk } from '../personal-agent/server/desk.js';
+import { createStore } from '../personal-agent/server/store.js';
 
 const connection = {
   name: '本地测试', format: 'openai', model: 'fixture-chat',

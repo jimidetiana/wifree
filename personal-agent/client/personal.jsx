@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Award, ChevronRight, ClipboardList, HandHelping, MessageCircle, Package, Pencil, Plus, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
-import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications, publicationMessage } from '../shared/personal.js';
+import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications, publicationMessage } from '@wifree/shared/personal.js';
 import { api, save } from './api.js';
 import { DeleteEditor, EditorFooter, useAction } from './editors.jsx';
 import { Badge, Button, EmptyState, Field, IconButton, Mark, Modal, Notice, PageHeader, dateLabel } from './ui.jsx';

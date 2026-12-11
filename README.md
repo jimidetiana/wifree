@@ -1,18 +1,34 @@
-# Agent Desk
+# WiFree
 
 Agent Desk 是一个本地 AI 工作台。你可以在浏览器里配置模型 API，创建带系统提示词的 Agent，安排定时任务，并接收任务结果。
 
+- [个人 Agent 端](personal-agent/) 包含浏览器界面、本地服务和 Agent 数据管理。
+- [共享后台](shared-backend/) 提供共享发布、联系请求和双方同意后的消息接口。
+- [共享模块](shared/) 提供两端使用的接口协议、参数校验和 Redis 任务存储。
+
 ## 运行
 
-安装 Node.js 22.13 或更高版本，在项目目录执行以下命令。
+安装 Node.js 22.13 或更高版本，在仓库根目录执行 `npm ci`。
+
+### 个人 Agent 端
 
 ~~~powershell
-npm install
 npm run build
 npm start
 ~~~
 
 打开 [本地工作台](http://127.0.0.1:4173)。本地服务运行期间，关闭网页也会继续执行任务。计划使用电脑的本地时区。服务重启后，已到期的同一计划会补跑一次，然后继续按计划执行。
+
+### 共享后台
+
+在仓库根目录启动 Redis 和共享后台。
+
+~~~powershell
+docker compose -f shared-backend/compose.yml up -d --wait redis
+npm run exchange
+~~~
+
+共享后台默认监听 `127.0.0.1:4180`。连接密钥、联系请求和聊天记录保存在 `shared-backend/data/`。客户端连接方法见 [Agent 对接运行说明](docs/exchange.md)。
 
 ## 接入模型并创建任务
 
@@ -37,7 +53,7 @@ API 接入提供 OpenAI Chat Completions 兼容格式、Anthropic Messages、Gem
 
 ## 本地数据
 
-配置、对话、运行记录和消息默认保存在 `data/agent-desk.sqlite`。API 密钥字段和 Webhook 地址使用 `data/credentials.key` 加密存储。停掉服务后可备份整个 `data` 目录。备份需要同时保留数据库和凭据文件。
+配置、对话、运行记录和消息默认保存在 `personal-agent/data/agent-desk.sqlite`。API 密钥字段和 Webhook 地址使用同目录下的 `credentials.key` 加密存储。停掉服务后可备份整个 `personal-agent/data` 目录。备份需要同时保留数据库和凭据文件。
 
 模型请求会向你填写的端点发送提示词和必要的历史上下文。启用外部推送后，任务结果会发送到所选地址。工作台只监听本机地址。
 
@@ -49,11 +65,11 @@ API 接入提供 OpenAI Chat Completions 兼容格式、Anthropic Messages、Gem
 
 两个 Agent Desk 客户端可以连接同一个共享需求后台。后来者联系发布者，发布者同意后双方可以互发消息。[Agent 对接运行说明](docs/exchange.md)
 
-启动 Docker Desktop 后，在项目目录运行 `docker compose up -d --wait redis`，然后启动 Agent Desk。任务 API 默认使用本机 `127.0.0.1:6380` 上的 Redis。可通过 `AGENT_DESK_REDIS_URL` 指向自己的 Redis 实例。
+独立运行个人 Agent 端时，任务 API 默认使用本机 `127.0.0.1:6380` 上的 Redis。可通过 `AGENT_DESK_REDIS_URL` 指向自己的 Redis 实例。
 
 Compose 配置使用纯内存模式。Redis 重启后任务和锁会消失，个人 AI 可用原请求编号重新提交任务。
 
-接口基址为 `http://127.0.0.1:4173/api/tasks`。除 `GET /health` 外，所有任务接口需要 `Authorization: Bearer <令牌>`。Agent Desk 首次启动时生成令牌，默认保存在 `data/tasks-api.token`。
+接口基址为 `http://127.0.0.1:4173/api/tasks`。除 `GET /health` 外，所有任务接口需要 `Authorization: Bearer <令牌>`。Agent Desk 首次启动时生成令牌，默认保存在 `personal-agent/data/tasks-api.token`。
 
 | 请求 | 参数和行为 |
 | --- | --- |
@@ -67,7 +83,7 @@ Compose 配置使用纯内存模式。Redis 重启后任务和锁会消失，个
 在 PowerShell 中推送一条有效期为十分钟的任务。
 
 ~~~powershell
-$taskApiHeaders = @{ Authorization = 'Bearer ' + (Get-Content ./data/tasks-api.token -Raw).Trim() }
+$taskApiHeaders = @{ Authorization = 'Bearer ' + (Get-Content ./personal-agent/data/tasks-api.token -Raw).Trim() }
 $taskApiBody = @{ requestId = 'weekly-review-1'; title = '回顾本周'; content = '汇总本周工作进展'; ttlSeconds = 600 } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4173/api/tasks' -Headers $taskApiHeaders -ContentType 'application/json; charset=utf-8' -Body $taskApiBody
 ~~~

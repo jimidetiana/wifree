@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { Desk } from '../server/desk.js';
-import { createHttpServer } from '../server/http.js';
-import { normalizePersonalItem, requirePersonalModule } from '../server/personal.js';
-import { createStore } from '../server/store.js';
+import { Desk } from '../personal-agent/server/desk.js';
+import { createHttpServer } from '../personal-agent/server/http.js';
+import { normalizePersonalItem, requirePersonalModule } from '@wifree/shared/personal-item.js';
+import { createStore } from '../personal-agent/server/store.js';
 
 test('normalizes module fields and validates monetary amounts, stock, dates and statuses', () => {
   assert.equal(requirePersonalModule('skills').statusLabel, '熟练度');

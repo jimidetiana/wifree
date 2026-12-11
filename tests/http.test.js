@@ -4,9 +4,9 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { Desk } from '../server/desk.js';
-import { createHttpServer } from '../server/http.js';
-import { createStore } from '../server/store.js';
+import { Desk } from '../personal-agent/server/desk.js';
+import { createHttpServer } from '../personal-agent/server/http.js';
+import { createStore } from '../personal-agent/server/store.js';
 
 async function app(t) {
   const store = createStore(':memory:', randomBytes(32));
@@ -21,7 +21,7 @@ async function app(t) {
       return Response.json({ choices: [{ message: { content: '模型回复 ' + messages.at(-1).content } }] });
     },
   });
-  const server = createHttpServer(desk, { dist: resolve('.') });
+  const server = createHttpServer(desk, { dist: resolve('personal-agent') });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {

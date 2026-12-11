@@ -1,5 +1,5 @@
-import { tokenPattern } from './credentials.js';
-import { field, httpUrl, InputError } from './validation.js';
+import { tokenPattern } from '@wifree/shared/credentials.js';
+import { field, httpUrl, InputError } from '@wifree/shared/validation.js';
 
 function querySuffix(query) {
   return query?.size ? '?' + query.toString() : '';

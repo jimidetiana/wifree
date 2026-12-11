@@ -4,24 +4,24 @@
 
 ## 在同一台电脑运行 A 和 B
 
-在项目目录启动 Redis、构建工作台并启动共享后台。
+在仓库根目录安装依赖、启动 Redis 和共享后台。
 
 ~~~powershell
-docker compose up -d --wait redis
-npm run build
+npm ci
+docker compose -f shared-backend/compose.yml up -d --wait redis
 npm run exchange
 ~~~
 
-默认后台地址为 `http://127.0.0.1:4180`。后台首次启动时将连接密钥写入 `data/exchange/exchange-api.token`，对接数据保存在同一目录。
+默认后台地址为 `http://127.0.0.1:4180`。后台首次启动时将连接密钥写入 `shared-backend/data/exchange-api.token`，对接数据保存在同一目录。
 
-另外开两个 PowerShell 窗口，在项目目录分别启动 A 和 B。两个客户端使用同一个后台地址和连接密钥，各自生成独立的身份令牌。
+在仓库根目录执行 `npm run build` 构建工作台，再分别用两个 PowerShell 窗口启动 A 和 B。两个客户端使用同一个后台地址和连接密钥，各自生成独立的身份令牌。
 
 ~~~powershell
 # 客户端 A
 $env:AGENT_DESK_EXCHANGE_URL = 'http://127.0.0.1:4180'
-$env:AGENT_DESK_EXCHANGE_KEY = (Get-Content -Raw data/exchange/exchange-api.token).Trim()
+$env:AGENT_DESK_EXCHANGE_KEY = (Get-Content -Raw shared-backend/data/exchange-api.token).Trim()
 $env:AGENT_DESK_CLIENT_NAME = '客户端 A'
-$env:AGENT_DESK_DATA_DIR = 'data/exchange-client-a'
+$env:AGENT_DESK_DATA_DIR = Join-Path (Get-Location).Path 'personal-agent/data/client-a'
 $env:AGENT_DESK_PORT = '4174'
 npm start
 ~~~
@@ -29,9 +29,9 @@ npm start
 ~~~powershell
 # 客户端 B
 $env:AGENT_DESK_EXCHANGE_URL = 'http://127.0.0.1:4180'
-$env:AGENT_DESK_EXCHANGE_KEY = (Get-Content -Raw data/exchange/exchange-api.token).Trim()
+$env:AGENT_DESK_EXCHANGE_KEY = (Get-Content -Raw shared-backend/data/exchange-api.token).Trim()
 $env:AGENT_DESK_CLIENT_NAME = '客户端 B'
-$env:AGENT_DESK_DATA_DIR = 'data/exchange-client-b'
+$env:AGENT_DESK_DATA_DIR = Join-Path (Get-Location).Path 'personal-agent/data/client-b'
 $env:AGENT_DESK_PORT = '4175'
 npm start
 ~~~
