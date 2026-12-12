@@ -1,0 +1,53 @@
+name: wifree
+services:
+  personal-agent:
+    build:
+      context: .
+      target: personal-agent
+    environment:
+      AGENT_DESK_HOST: 0.0.0.0
+      AGENT_DESK_PORT: "4173"
+      AGENT_DESK_DATA_DIR: /var/lib/wifree/data
+      AGENT_DESK_REDIS_URL: redis://redis:6379
+    ports:
+      - "127.0.0.1:4173:4173"
+    volumes:
+      - personal-data:/var/lib/wifree
+    networks: [default, tasks]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4173/api/tasks/health').then(response => process.exit(response.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  redis:
+    image: redis:7.4-alpine
+    user: redis
+    command: ["redis-server", "--bind", "0.0.0.0", "--protected-mode", "no", "--save", "", "--appendonly", "no"]
+    tmpfs:
+      - /data
+    networks: [tasks]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-e", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    restart: unless-stopped
+
+networks:
+  default: {}
+  tasks:
+    internal: true
+
+volumes:
+  personal-data:

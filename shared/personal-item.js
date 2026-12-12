@@ -1,4 +1,5 @@
 import { personalLimits, personalModules, personalPublications } from './personal.js';
+import { normalizeSpacetime, publicLocation } from './spacetime.js';
 import { field, InputError, jsonObject } from './validation.js';
 
 export function requirePublication(kind) {
@@ -36,18 +37,33 @@ const parsers = {
   unit: (value) => field(value, '计价单位', personalLimits.unit),
 };
 
-export function normalizePersonalItem(kind, input) {
+export function normalizePersonalItem(kind, input, { requireSpacetime = false } = {}) {
   const module = requirePersonalModule(kind);
   const status = input.status ?? Object.keys(module.statuses)[0];
   if (typeof status !== 'string' || !Object.hasOwn(module.statuses, status)) {
     throw new InputError('请选择有效的' + module.statusLabel + '。');
   }
   const details = jsonObject(input.details, '条目详情');
+  const spacetime = normalizeSpacetime(details.spacetime, { required: requireSpacetime });
   return {
     title: field(input.title, module.singular + '名称', personalLimits.title, { required: true }),
     category: field(input.category, '分类', personalLimits.category),
     description: field(input.description, '说明', personalLimits.description),
     status,
-    details: Object.fromEntries(module.fields.map((name) => [name, parsers[name](details[name])])),
+    details: {
+      ...Object.fromEntries(module.fields.map((name) => [name, parsers[name](details[name])])),
+      ...(spacetime || Object.hasOwn(details, 'spacetime') ? { spacetime } : {}),
+    },
+  };
+}
+
+export function publicPublication(publication) {
+  const item = publication.item;
+  const details = item?.details;
+  const spacetime = details?.spacetime;
+  if (!spacetime?.location) return publication;
+  return {
+    ...publication,
+    item: { ...item, details: { ...details, spacetime: { ...spacetime, location: publicLocation(spacetime.location) } } },
   };
 }

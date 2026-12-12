@@ -1,5 +1,5 @@
 import { personalModules, personalPublications, publicationMessage, publicationTool } from '@wifree/shared/personal.js';
-import { makePublicationDraft, parseModelObject, publicationSchema } from './publications.js';
+import { makePublicationDraft, parseModelObject, publicationSchema, publicationSpacetimeGuidance } from './publications.js';
 import { callProvider } from './providers.js';
 import { InputError } from '@wifree/shared/validation.js';
 
@@ -45,7 +45,8 @@ function chatInstructions(kind, direct) {
     actions.join('。') + '。',
     '用户明确提出这些操作时，使用下方的 JSON 回应。参考用户在本轮及之前对话中明确提供的资料。',
     '缺少名称或具体说明时，arguments.item 填 null，reply 写需要追问的问题。金额用人民币分，日期用 YYYY-MM-DD。',
-    '资料齐全时填入 arguments.item。可选字段按示例留空。特长或爱好的 status 使用 beginner、proficient 或 expert。只写用户提供的事实。',
+    '名称和说明齐全时填入 arguments.item。可选字段按示例留空。特长或爱好的 status 使用 beginner、proficient 或 expert。只写用户提供的事实。',
+    publicationSpacetimeGuidance,
     '用户只在咨询操作方式或进行普通聊天时，直接用自然语言回答。',
     ...(direct ? ['当前用户请求的操作是 ' + personalPublications[kind].action + '，只返回下方格式的 JSON 对象。'] : []),
     ...(kind && !direct ? [

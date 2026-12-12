@@ -1,0 +1,41 @@
+services:
+  personal-agent:
+    environment:
+      AGENT_DESK_EXCHANGE_URL: http://shared-backend:4180
+      AGENT_DESK_EXCHANGE_KEY: &exchange-key "${AGENT_DESK_EXCHANGE_KEY:?请设置 AGENT_DESK_EXCHANGE_KEY（64 位小写十六进制）}"
+    depends_on:
+      shared-backend:
+        condition: service_healthy
+
+  shared-backend:
+    build:
+      context: .
+      target: shared-backend
+    environment:
+      AGENT_DESK_EXCHANGE_HOST: 0.0.0.0
+      AGENT_DESK_EXCHANGE_PORT: "4180"
+      AGENT_DESK_EXCHANGE_DATA_DIR: /var/lib/wifree/data
+      AGENT_DESK_EXCHANGE_KEY: *exchange-key
+      AGENT_DESK_REDIS_URL: redis://redis:6379
+    ports:
+      - "127.0.0.1:4180:4180"
+    volumes:
+      - exchange-data:/var/lib/wifree
+    networks: [default, tasks]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4180/api/tasks/health').then(response => process.exit(response.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  exchange-data:

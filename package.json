@@ -6,14 +6,21 @@
   "engines": {
     "node": ">=22.13.0"
   },
-  "workspaces": ["personal-agent", "shared-backend", "shared"],
+  "workspaces": [
+    "personal-agent",
+    "shared-backend",
+    "shared",
+    "backend-shell",
+    "pool-plugin"
+  ],
   "scripts": {
     "dev": "npm run dev --workspace personal-agent",
     "build": "npm run build --workspace personal-agent",
     "start": "npm run start --workspace personal-agent",
     "exchange": "npm run start --workspace shared-backend",
     "test": "node --test",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=personal-agent/server/*.js --test-coverage-include=shared-backend/server/*.js --test-coverage-include=shared/*.js"
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=personal-agent/server/*.js --test-coverage-include=shared-backend/server/*.js --test-coverage-include=shared/*.js",
+    "pack:pool-plugin": "node pool-plugin/scripts/pack.mjs"
   },
   "devDependencies": {
     "@redis/client": "^5.12.5"

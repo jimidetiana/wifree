@@ -1,0 +1,10 @@
+{
+  "name": "@wifree/backend-shell",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start:gateway": "node start-gateway.js",
+    "start:monitor": "node start-monitor.js"
+  }
+}

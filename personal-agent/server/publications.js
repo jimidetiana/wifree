@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '@wifree/shared/personal.js';
-import { normalizePersonalItem, requirePublication } from '@wifree/shared/personal-item.js';
+import { normalizePersonalItem, publicPublication, requirePublication } from '@wifree/shared/personal-item.js';
+import { formatSpacetimeWindow, normalizeSpacetime, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
 import { callProvider } from './providers.js';
 import { taskIdForRequest } from '@wifree/shared/tasks.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
@@ -27,10 +29,19 @@ const guidance = {
   },
 };
 
+export const publicationSpacetimeGuidance = [
+  'details.spacetime 的 startsAt、endsAt 为 Unix 毫秒整数：开始和结束都必须具体到时刻，不能只有日期，结束必须晚于开始；timezone 为 IANA 时区。',
+  '地点尽量具体。location.mode 使用 onsite（现场）、online（线上）或 delivery（配送）；现场和配送需要用户提供经纬度，线上可留空。',
+  '只使用用户明确给出的时间、地点及坐标，不要编造经纬度，也不要把精确坐标写进说明。可填写用户明确给出的区域编码和地点名称。',
+  '如果时间、时区、地点方式或所需坐标未说清，把 details.spacetime 填 null，并在 description 标记哪些信息待确认。',
+].join('\n');
+
 export function publicationSchema(kind) {
   requirePublication(kind);
   const { singular } = personalModules[kind];
-  const { status, ...item } = normalizePersonalItem(kind, { title: singular + '名称', description: singular + '说明' });
+  const { status, ...item } = normalizePersonalItem(kind, {
+    title: singular + '名称', description: singular + '说明', details: { spacetime: { location: {} } },
+  });
   return kind === 'skills' ? { ...item, status } : item;
 }
 
@@ -44,7 +55,7 @@ function normalizePublicationItem(kind, draft) {
   const input = jsonObject(draft, '发布内容');
   const details = input.details ?? {};
   if (typeof details !== 'object' || Array.isArray(details)) throw new InputError('条目详情应为 JSON 对象。');
-  if (Object.keys(details).some((key) => !personalModules[kind].fields.includes(key))) {
+  if (Object.keys(details).some((key) => key !== 'spacetime' && !personalModules[kind].fields.includes(key))) {
     throw new InputError('条目详情包含此发布类型不支持的字段。');
   }
   const status = publication.publishedStatus ? publication.draftStatus : input.status ?? publication.draftStatus;
@@ -70,6 +81,7 @@ export async function summarizePublication(kind, provider, turns, request) {
       + personalLimits.title + '、' + personalLimits.category + '、' + personalLimits.description + ' 字。',
     JSON.stringify(schema),
     rule.fields,
+    publicationSpacetimeGuidance,
     '对话记录按时间从早到晚排列：',
     JSON.stringify(turns),
   ].join('\n');
@@ -86,7 +98,7 @@ export async function summarizePublication(kind, provider, turns, request) {
 }
 
 function taskContent(item) {
-  const { budgetCents, deadline, priceCents, stock, unit } = item.details;
+  const { budgetCents, deadline, priceCents, stock, unit, spacetime } = item.details;
   const lines = [item.description || item.title];
   if (item.kind !== 'needs') lines.push('类型 ' + personalModules[item.kind].singular);
   if (item.category) lines.push('分类 ' + item.category);
@@ -96,6 +108,10 @@ function taskContent(item) {
   if (stock != null) lines.push('库存 ' + stock);
   if (unit) lines.push('计价单位 ' + unit);
   if (item.kind === 'skills') lines.push('熟练度 ' + personalModules.skills.statuses[item.status]);
+  const timeWindow = formatSpacetimeWindow(spacetime);
+  const place = spacetimeLocationLabel(spacetime?.location);
+  if (timeWindow) lines.push('时间窗 ' + timeWindow);
+  if (place) lines.push('地点 ' + place);
   return lines.join('\n');
 }
 
@@ -107,25 +123,29 @@ function contentVersion(value) {
   return createHash('sha256').update(value).digest('hex').slice(0, 32);
 }
 
-function textRequestId(item, content = taskContent(item)) {
-  return publicationRequestId(item, contentVersion(JSON.stringify([item.title, content])));
+function primaryRequestId(item, content = taskContent(item)) {
+  const version = [item.title, content];
+  if (item.details.spacetime) version.push(item.details.spacetime);
+  return publicationRequestId(item, contentVersion(JSON.stringify(version)));
 }
 
 async function submitPublication(tasks, item, ttlSeconds) {
   const { kind, id, title, category, description, details, status } = item;
-  const fields = { title, category, description, details };
+  const spacetime = normalizeSpacetime(details.spacetime, { required: true });
+  if (!tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
+  const fields = { title, category, description, details: { ...details, spacetime } };
   if (!personalPublications[kind].publishedStatus) fields.status = status;
   const publication = { kind, id, item: fields };
-  const content = taskContent(item);
-  const submission = { requestId: textRequestId(item, content), title, content, ttlSeconds };
+  const taggedItem = { ...item, details: fields.details };
+  const content = taskContent(taggedItem);
+  const submission = { requestId: primaryRequestId(taggedItem, content), title, content, ttlSeconds };
   const result = await tasks.submit(submission, publication);
-  const serialized = JSON.stringify(publication);
   const { task } = result;
-  const matches = task.publication ? JSON.stringify(task.publication) === serialized
+  const matches = task.publication ? isDeepStrictEqual(task.publication, publication)
+    || isDeepStrictEqual(task.publication, publicPublication(publication))
     : task.title === title && task.content === content;
   if (matches) return result;
-  // Existing text-based request IDs can match different structured fields.
-  const requestId = publicationRequestId(item, 'data:' + contentVersion(serialized));
+  const requestId = publicationRequestId(item, 'data:' + contentVersion(JSON.stringify(publication)));
   return tasks.submit({ ...submission, requestId }, publication);
 }
 
@@ -138,7 +158,7 @@ export async function checkPersonalPublications(store, tasks, clock) {
   for (const [kind, { publishedStatus }] of Object.entries(personalPublications)) {
     for (const item of store.personalItems(kind)) {
       if (!item.publicationTaskId && item.status !== publishedStatus) continue;
-      const taskId = item.publicationTaskId ?? taskIdForRequest(textRequestId(item));
+      const taskId = item.publicationTaskId ?? taskIdForRequest(primaryRequestId(item));
       try {
         await tasks.find(taskId);
       } catch (error) {
@@ -169,7 +189,6 @@ export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlS
 
   let result;
   try {
-    if (!tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
     result = await submitPublication(tasks, item, ttlSeconds);
   } catch (error) {
     if (hasDraft && error instanceof InputError) {

@@ -10,26 +10,30 @@ import { AgentMark, Button, EmptyState, IconButton, Modal, Notice, PageHeader, S
 const draftIcons = { needs: ClipboardList, services: HandHelping, products: Package, skills: Award };
 
 export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate, openPublication, exchangeEnabled }) {
-  if (!agent) return (
-    <>
-      <PageHeader title="Agent 对话" />
-      <section className="panel">
-        <EmptyState icon={Bot} title="还没有 Agent" description="创建 Agent 并连接模型后即可开始对话。">
-          <Button icon={Plus} onClick={() => edit('agent')}>新建 Agent</Button>
-        </EmptyState>
-      </section>
-    </>
-  );
   return (
-    <AgentWorkspace key={agent.id} agent={agent}
-      provider={providers.find((item) => item.id === agent.providerId)}
-      schedules={schedules.filter((item) => item.agentId === agent.id)}
-      edit={edit} refresh={refresh} flash={flash} agents={agents} openPublication={openPublication} exchangeEnabled={exchangeEnabled}
-      selectAgent={(id) => navigate('chat/' + id)} />
+    <div className="chat-page">
+      <PageHeader title="你好，今天想办什么？" description="说一件事，我来办；办不了的，我帮你发进池子找人。">
+        {agent && <>
+          <select className="chat-agent-select" aria-label="选择对话 Agent" value={agent.id} onChange={(event) => navigate('chat/' + event.target.value)}>
+            {agents.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
+          </select>
+          <Button variant="quiet" icon={Pencil} onClick={() => edit('agent', agent)}>编辑个人 AI</Button>
+        </>}
+      </PageHeader>
+      {agent ? <AgentWorkspace key={agent.id} agent={agent}
+        provider={providers.find((item) => item.id === agent.providerId)}
+        schedules={schedules.filter((item) => item.agentId === agent.id)}
+        edit={edit} refresh={refresh} flash={flash} openPublication={openPublication} exchangeEnabled={exchangeEnabled} />
+        : <section className="panel">
+          <EmptyState icon={Bot} title="还没有个人 AI" description="创建个人 AI 并连接模型后即可开始对话。">
+            <Button icon={Plus} onClick={() => edit('agent')}>新建个人 AI</Button>
+          </EmptyState>
+        </section>}
+    </div>
   );
 }
 
-function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agents, selectAgent, openPublication, exchangeEnabled }) {
+function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, openPublication, exchangeEnabled }) {
   const [runs, setRuns] = useState([]);
   const [prompt, setPrompt] = useState('');
   const [error, setError] = useState('');
@@ -102,13 +106,7 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
 
   return (
     <>
-      <PageHeader title="Agent 对话" description={agent.description}>
-        <select className="chat-agent-select" aria-label="选择对话 Agent" value={agent.id} onChange={(event) => selectAgent(event.target.value)}>
-          {agents.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
-        </select>
-        <Button variant="secondary" icon={Pencil} onClick={() => edit('agent', agent)}>编辑 Agent</Button>
-      </PageHeader>
-      <div className="workspace-grid">
+      <div className="chat-workspace">
         <section className="panel chat-panel">
           <div className="panel-heading chat-heading">
             <div className="chat-identity"><AgentMark small /><div><h2>{agent.name}</h2><p>{provider ? provider.model || provider.name : '待配置模型'}</p></div></div>
@@ -192,7 +190,10 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
             </div>
           </form>
         </section>
-        <aside className="workspace-side">
+        <details className="workspace-context form-disclosure">
+          <summary>模型与任务</summary>
+          {agent.description && <p className="muted">{agent.description}</p>}
+          <div className="workspace-side">
           <section className="panel side-panel">
             <div className="side-heading"><Cable size={17} /><h2>API 连接</h2></div>
             <p>{provider?.name || '未选择连接'}</p>
@@ -213,7 +214,8 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, agen
             )) : <p>暂无关联任务</p>}
             <Button variant="quiet" icon={CalendarClock} onClick={() => edit('schedule', null, agent.id)}>新建任务</Button>
           </section>
-        </aside>
+          </div>
+        </details>
       </div>
       {review && <PersonalEditor kind={review.kind} publicationDraft={review.draft} key={review.draft.id}
         onClose={() => setReview(null)} onSaved={(result) => {
