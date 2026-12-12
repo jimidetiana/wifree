@@ -1,6 +1,6 @@
 # WiFree 池插件上架清单
 
-插件：`wifree-pool-plugin`（npm，无 scope）0.1.0，MCP stdio，10 个工具。
+插件：`wifree-pool-plugin`（npm，无 scope）0.1.0，MCP stdio，11 个工具。
 官方注册表名：`io.github.jimidetiana/wifree-pool`（`pool-plugin/server.json`，npm 包内 `mcpName` 已同步）。
 
 ## 顺序总览

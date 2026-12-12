@@ -5,7 +5,7 @@ import { tokenPattern } from '@wifree/shared/credentials.js';
 import { exchangeRoutes } from '@wifree/shared/exchange-routes.js';
 import { createRoutedServer } from '@wifree/shared/http.js';
 import { normalizePersonalItem, requirePublication } from '@wifree/shared/personal-item.js';
-import { isUnixMillis, matchesSpacetime, regionCodePattern } from '@wifree/shared/spacetime.js';
+import { haversineKm, isUnixMillis, matchesSpacetime, regionCodePattern } from '@wifree/shared/spacetime.js';
 import { taskRoutes } from '@wifree/shared/tasks.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 
@@ -73,7 +73,7 @@ function publicationFilter(query) {
     if (!publicationParameters.has(key) || seen.has(key)) throw new InputError('发布查询包含不支持或重复的参数。');
     seen.add(key);
   }
-  if (!matchParameters.some((key) => seen.has(key))) return publisherPublication;
+  if (!matchParameters.some((key) => seen.has(key))) return { include: publisherPublication, lat: null, lng: null };
 
   const kind = query.get('kind');
   if (kind != null && !Object.hasOwn(personalPublications, kind)) throw new InputError('请选择有效的发布类型。');
@@ -83,17 +83,18 @@ function publicationFilter(query) {
   const lat = queryNumber(query, 'lat', -90, 90);
   const lng = queryNumber(query, 'lng', -180, 180);
   const radiusKm = queryNumber(query, 'radiusKm', 0.1, 500);
-  const distanceParameters = [lat, lng, radiusKm].filter((value) => value != null).length;
-  if (distanceParameters && distanceParameters !== 3) throw new InputError('距离筛选需要同时填写 lat、lng 和 radiusKm。');
+  if ((lat == null) !== (lng == null)) throw new InputError('lat 与 lng 需要同时填写。');
+  if (radiusKm != null && lat == null) throw new InputError('距离筛选需要同时填写 lat、lng 和 radiusKm。');
   const region = query.get('region');
   if (region != null && !regionCodePattern.test(region)) throw new InputError('region 应为 2 到 12 位数字的区域前缀。');
 
-  const filter = { from, to, lat, lng, radiusKm, region };
-  return (task) => {
+  const filter = { from, to, lat, lng, radiusKm: radiusKm ?? 500, region };
+  const include = (task) => {
     if (!publisherPublication(task)) return false;
     const publication = JSON.parse(task.publicationJson);
     return (kind == null || kind === publication.kind) && matchesSpacetime(publication.item?.details?.spacetime, filter);
   };
+  return { include, lat, lng };
 }
 
 function serviceFor(store, tasks, actor) {
@@ -107,8 +108,18 @@ function serviceFor(store, tasks, actor) {
     session() {
       return { enabled: true, self: actor };
     },
-    publications(query) {
-      return tasks.list(query, publicationFilter(query));
+    async publications(query) {
+      const { include, lat, lng } = publicationFilter(query);
+      const result = await tasks.list(query, include);
+      if (lat == null) return result;
+      // W-08：距离用已披露的模糊网格中心计算，不用原始坐标，防多点三角定位。
+      for (const item of result.items) {
+        const location = item.publication?.item?.details?.spacetime?.location;
+        if (location?.latitude != null && location?.longitude != null) {
+          item.distanceKm = Math.round(haversineKm(lat, lng, location.latitude, location.longitude) * 10) / 10;
+        }
+      }
+      return result;
     },
     contacts() {
       return store.contacts(actor.id);

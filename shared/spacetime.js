@@ -6,6 +6,38 @@ const metersPerDegree = earthRadiusKm * 1000 * Math.PI / 180;
 const publicPrecisionMeters = 500;
 const requiredMessage = '发布前请补全具体时间和地点，这是需求匹配的核心信息。';
 
+export const publicGridMeters = publicPrecisionMeters;
+
+// 文本区间换算（W-05）：只支持明确日期写法，不支持口语相对时间。
+function zonedToUtc(year, month, day, hour, minute, second, timeZone) {
+  const guess = Date.UTC(year, month - 1, day, hour, minute, second);
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(guess);
+  const get = (type) => Number(parts.find((part) => part.type === type).value);
+  const shown = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
+  return guess + (guess - shown);
+}
+
+const textRangePattern = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*(?:-|~|至|到)\s*(?:(\d{4})-(\d{2})-(\d{2})[ T])?(\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+export function parseSpacetimeText(text, timeZone) {
+  const match = typeof text === 'string' && textRangePattern.exec(text.trim());
+  if (!match) {
+    throw new InputError('时间文本写法应为 "2026-12-13 14:00-17:00" 或 "2026-12-13 14:00 至 2026-12-14 09:00"，不支持口语相对时间。');
+  }
+  const [, y, mo, d, h, mi, s, ey, emo, ed, eh, emi, es] = match;
+  const valid = (yy, mm, dd, hh, mn, ss) => mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31 && hh <= 23 && mn <= 59 && (ss ?? 0) <= 59;
+  if (!valid(+y, +mo, +d, +h, +mi, +(s ?? 0)) || !valid(+(ey ?? y), +(emo ?? mo), +(ed ?? d), +eh, +emi, +(es ?? 0))) {
+    throw new InputError('时间文本中的日期或时刻无效。');
+  }
+  return {
+    startsAt: zonedToUtc(+y, +mo, +d, +h, +mi, +(s ?? 0), timeZone),
+    endsAt: zonedToUtc(+(ey ?? y), +(emo ?? mo), +(ed ?? d), +eh, +emi, +(es ?? 0), timeZone),
+  };
+}
+
 export const spacetimeModes = { onsite: '现场', online: '线上', delivery: '配送' };
 export const regionCodePattern = /^\d{2,12}$/;
 
@@ -72,10 +104,15 @@ export function normalizeSpacetime(input, { required = false } = {}) {
   }
   try {
     if (typeof input !== 'object' || Array.isArray(input)) throw new InputError('时空标签应为对象。');
-    const startsAt = timestamp(input.startsAt, '开始时间');
-    const endsAt = timestamp(input.endsAt, '结束时间');
-    if (startsAt != null && endsAt != null && endsAt <= startsAt) throw new InputError('结束时间必须晚于开始时间。');
     const timezone = timezoneName(input.timezone);
+    let startsAt = timestamp(input.startsAt, '开始时间');
+    let endsAt = timestamp(input.endsAt, '结束时间');
+    if (input.text != null) {
+      if (startsAt != null || endsAt != null) throw new InputError('时间文本与 startsAt/endsAt 不能同时填写。');
+      if (!timezone) throw new InputError('使用时间文本时请填写 timezone 时区。');
+      ({ startsAt, endsAt } = parseSpacetimeText(input.text, timezone));
+    }
+    if (startsAt != null && endsAt != null && endsAt <= startsAt) throw new InputError('结束时间必须晚于开始时间。');
     const flexibilityMinutes = numberField(input.flexibilityMinutes, '时间灵活度（分钟）', 0, 10_080, true) ?? 0;
     const location = normalizeLocation(input.location);
     if (required) {

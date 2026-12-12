@@ -10,6 +10,13 @@ import { formatSpacetimeWindow, spacetimeLocationLabel } from '@wifree/shared/sp
 import { field, httpUrl, InputError, jsonObject } from '@wifree/shared/validation.js';
 
 export const poolKinds = ['needs', 'skills', 'services', 'products'];
+export const draftTtlMs = 30 * 60 * 1000;
+function formatMoment(ms, timeZone) {
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(ms) + '（' + timeZone + '）';
+}
 const kindLabels = { needs: '需求', skills: '能力（特长）', services: '能力（服务）', products: '商品' };
 
 function querySuffix(query) {
@@ -43,7 +50,11 @@ export function createPoolClient({ url, key, token, name }, request = fetch) {
     }
     const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      const message = typeof payload?.error === 'string' ? payload.error : '共享池请求失败。';
+      let message = typeof payload?.error === 'string' ? payload.error : '共享池请求失败。';
+      const retryAfter = Number(response.headers.get('retry-after'));
+      if (response.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
+        message += '建议 ' + Math.ceil(retryAfter) + ' 秒后重试。';
+      }
       throw new InputError(scrub(message, [key, token]), response.status);
     }
     if (payload == null) throw new InputError('共享池响应无效。', 502);
@@ -200,6 +211,11 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         { ...input, details, status: personalPublications[resolvedKind].draftStatus },
         { requireSpacetime: true });
       if (!fields.description) throw new InputError('发布说明为空，请补充具体内容。');
+      const spacetime = fields.details.spacetime;
+      if (spacetime.endsAt <= Date.now()) {
+        throw new InputError('结束时间已经过去，当前时间 ' + formatMoment(Date.now(), spacetime.timezone)
+          + '，请改到未来时间窗。不支持补录过去时间。');
+      }
       if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0) throw new InputError('保留时间应为有效的正整数秒。');
       const localId = typeof input.id === 'string' && input.id ? field(input.id, '条目编号', 64) : randomUUID();
       const publication = { kind: resolvedKind, id: localId, item: fields };
@@ -220,9 +236,11 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         description: fields.description,
         timeWindow: formatSpacetimeWindow(fields.details.spacetime),
         place: spacetimeLocationLabel(fields.details.spacetime?.location),
-        note: '请把以上摘要给人确认；确认后调用 pool_publish_confirm 发送。精确坐标不会出现在摘要中。',
+        draftExpiresAt: formatMoment(Date.now() + draftTtlMs, spacetime.timezone),
+        draftExpiresAtMs: Date.now() + draftTtlMs,
+        note: '请把以上摘要给人确认；确认后调用 pool_publish_confirm 发送。精确坐标不会出现在摘要中。草稿 30 分钟内有效，过期需重新 prepare。',
       };
-      prepared.set(preparedId, { poolId: entry.id, submission, publication });
+      prepared.set(preparedId, { poolId: entry.id, submission, publication, expiresAtMs: summary.draftExpiresAtMs });
       return { preparedId, summary };
     },
     // 发布第二步：人确认后才发送。
@@ -230,6 +248,10 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       requireConfirmed(confirmed, '发布');
       const draft = prepared.get(preparedId);
       if (!draft) throw new InputError('找不到待确认的发布草稿，请重新 prepare。', 404);
+      if (draft.expiresAtMs <= Date.now()) {
+        prepared.delete(preparedId);
+        throw new InputError('发布草稿已过期，请重新 prepare 生成摘要并确认。', 410);
+      }
       const result = await client(draft.poolId).tasks.submit(draft.submission, draft.publication);
       prepared.delete(preparedId);
       return {
@@ -247,10 +269,23 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       for (const [name, value] of Object.entries(params)) {
         if (value != null && value !== '') query.set(name, String(value));
       }
-      return client(poolId).publications(query);
+      const result = await client(poolId).publications(query);
+      if (result && typeof result === 'object') {
+        if (result.hasMore == null) result.hasMore = result.nextCursor != null;
+        if (lat != null && Array.isArray(result.items)) {
+          for (const item of result.items) {
+            if (item.distanceKm != null) item.display = { ...(item.display ?? {}), distanceKm: item.distanceKm };
+          }
+          result.items.sort((a, b) => (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity));
+        }
+      }
+      return result;
     },
     async contacts({ poolId } = {}) {
-      return client(poolId).contacts();
+      const result = await client(poolId).contacts();
+      const items = Array.isArray(result) ? result : result?.items;
+      if (Array.isArray(items) && items.length === 0) return { items: [], note: '目前没有对接请求。' };
+      return result;
     },
     async invite({ poolId, publicationId, message, confirmed } = {}) {
       requireConfirmed(confirmed, '发起联系');
@@ -275,6 +310,51 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         message: field(message, '消息', 4000, { required: true }),
         clientMessageId: field(clientMessageId, '消息编号', 64) || randomUUID(),
       });
+    },
+    // 自检（W-11）：分段报告，失败给下一步建议；不回显凭据值。
+    async selftest({ poolId } = {}) {
+      const stages = [];
+      let entry;
+      try {
+        entry = poolEntry(poolId);
+        const hasCredentials = Boolean(entry.key && entry.token);
+        stages.push({
+          name: 'config', ok: hasCredentials,
+          detail: '池「' + entry.name + '」' + entry.url,
+          ...(hasCredentials ? {} : { hint: '缺少凭据：填好 WIFREE_EXCHANGE_KEY 与 WIFREE_CLIENT_TOKEN 环境变量后，重启宿主智能体再重跑 pool_selftest。' }),
+        });
+        if (!hasCredentials) return { ok: false, stages };
+      } catch (error) {
+        stages.push({ name: 'config', ok: false, detail: error.message, hint: '先配置 WIFREE_POOL_URL 等环境变量，再重跑 pool_selftest。' });
+        return { ok: false, stages };
+      }
+      let health;
+      try {
+        health = await client(poolId).tasks.health();
+        stages.push({
+          name: 'network', ok: true,
+          detail: '池版本 ' + (health.version ?? '未知（旧版池端）') + '；披露网格 ' + (health.gridMeters ?? 500) + ' 米',
+        });
+      } catch (error) {
+        stages.push({
+          name: 'network', ok: false, detail: error.message,
+          hint: '先确认池进程是否在跑、池地址是否可达（浏览器或 curl 打开池地址的 /api/tasks/health）。',
+        });
+        return { ok: false, stages };
+      }
+      try {
+        const session = await client(poolId).session();
+        stages.push({ name: 'identity', ok: true, detail: '身份 ' + (session.self?.name ?? '已确认') });
+      } catch (error) {
+        stages.push({
+          name: 'identity', ok: false, detail: error.message,
+          hint: error.status === 401
+            ? '核对交换密钥与个人令牌：交换密钥与池主一致，个人令牌为自己生成的 64 位十六进制且各智能体不同。'
+            : '稍后重试；持续失败把本段 detail 发给池主。',
+        });
+        return { ok: false, stages };
+      }
+      return { ok: true, stages };
     },
     // 低层客户端，供本平台工作站复用原有行为。
     client,

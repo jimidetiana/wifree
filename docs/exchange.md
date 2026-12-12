@@ -69,3 +69,19 @@ npm start
 | `POST /api/exchange/contacts/{id}/messages` | 同意后提交 `message` 和唯一的 `clientMessageId`，重试复用消息编号 |
 
 原发布清空或到期后，其联系记录与已同意的聊天仍在后台 SQLite 中。新的联系请求需要有效的发布 ID。
+
+## 发布状态接口
+
+`GET /api/exchange/publications/{发布ID}/status` 返回 `{ publicationId, exists, status, expiresAt, lockedUntil }`，`status` 取值：
+
+| status | 含义 |
+| --- | --- |
+| `active` | 发布存在且未到期，可被搜索与联系 |
+| `locked` | 发布存在但被锁定（`lockedUntil` 为锁定截止毫秒），到期前仍保留 |
+| `missing` | 编号未知、已到期清除，或该编号不是发布 |
+
+生命周期：发布成功后为 `active`；被锁定期间为 `locked`，锁过期后回到 `active`（若未到期）；超过 `expiresAt` 且无有效锁后转为 `missing`。未知编号直接返回 `missing`（`exists: false`），不报错。
+
+## 健康检查与距离
+
+`GET /api/tasks/health` 返回 `{ ok, storage, version, startedAt, gridMeters }`：池端版本、进程启动毫秒、坐标披露网格（米）。搜索带 `lat`/`lng` 时每条结果含 `distanceKm`（一位小数），按已披露的模糊网格中心计算，不使用原始坐标；不传 `lat`/`lng` 时不返回该字段。`radiusKm` 可选，传了才做半径过滤。列表结果含 `hasMore` 与 `nextCursor` 并列明示是否还有下一页。

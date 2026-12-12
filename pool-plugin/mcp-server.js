@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { poolPluginFromEnv } from './core.js';
 
 const confirmRule = '调用前必须先把内容给人看并得到确认，智能体不得擅自承诺；confirmed 必须为 true。';
-const spacetimeRule = '发布必须有具体时间和地点：details.spacetime 含 startsAt、endsAt（Unix 毫秒）、timezone（IANA），location.mode 为 onsite/online/delivery，现场与配送必须有用户提供的经纬度，绝不编造坐标。';
+const spacetimeRule = '发布必须有具体时间和地点：details.spacetime 含 startsAt、endsAt（Unix 毫秒）或 text 文本区间（如 "2026-12-13 14:00-17:00"，配合 timezone 自动换算），timezone（IANA），location.mode 为 onsite/online/delivery，现场与配送必须有用户提供的经纬度，绝不编造坐标。';
 
 const itemSchema = {
   type: 'object',
@@ -23,6 +23,7 @@ const itemSchema = {
         spacetime: {
           type: 'object',
           properties: {
+            text: { type: 'string', description: '文本区间，如 "2026-12-13 14:00-17:00" 或 "2026-12-13 14:00 至 2026-12-14 09:00"，与 startsAt/endsAt 二选一' },
             startsAt: { type: 'integer', description: '开始时间 Unix 毫秒' },
             endsAt: { type: 'integer', description: '结束时间 Unix 毫秒，必须晚于开始' },
             timezone: { type: 'string', description: 'IANA 时区，如 Asia/Shanghai' },
@@ -41,7 +42,7 @@ const itemSchema = {
               required: ['mode'],
             },
           },
-          required: ['startsAt', 'endsAt', 'timezone', 'location'],
+          required: ['timezone', 'location'],
         },
       },
       required: ['spacetime'],
@@ -57,6 +58,25 @@ export function poolTools(plugin) {
       name: 'pool_list',
       description: '查看池目录：有哪些共享池、默认池是哪个。不含凭据。',
       inputSchema: { type: 'object', properties: {} },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          pools: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' }, name: { type: 'string' },
+                url: { type: 'string' }, isDefault: { type: 'boolean' },
+              },
+              required: ['id', 'name', 'url', 'isDefault'],
+            },
+          },
+          defaultPoolId: { type: ['string', 'null'] },
+        },
+        required: ['pools', 'defaultPoolId'],
+      },
+      structured: true,
       run: () => plugin.listPools(),
     },
     {
@@ -64,6 +84,12 @@ export function poolTools(plugin) {
       description: '对接检查：确认池可达且身份有效。发布或搜索前可先调用。',
       inputSchema: { type: 'object', properties: { poolId } },
       run: (args) => plugin.connect(args.poolId),
+    },
+    {
+      name: 'pool_selftest',
+      description: '接入自检：分段检查配置凭据、池网络健康（含池版本与披露网格）、身份会话；失败段给出下一步建议。不回显凭据。',
+      inputSchema: { type: 'object', properties: { poolId } },
+      run: (args) => plugin.selftest(args),
     },
     {
       name: 'pool_publish_prepare',
@@ -173,7 +199,7 @@ export function poolTools(plugin) {
   ];
 }
 
-export function createMcpHandler(plugin) {
+export function createMcpHandler(plugin, env = process.env) {
   const tools = poolTools(plugin);
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   return async function handle(message) {
@@ -193,17 +219,27 @@ export function createMcpHandler(plugin) {
       }
       if (method === 'ping') return reply({});
       if (method === 'tools/list') {
-        return reply({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+        return reply({
+          tools: tools.map(({ name, description, inputSchema, outputSchema }) => ({
+            name, description, inputSchema, ...(outputSchema ? { outputSchema } : {}),
+          })),
+        });
       }
       if (method === 'tools/call') {
         const tool = byName.get(params?.name);
         if (!tool) {
           return reply({ content: [{ type: 'text', text: '未知工具：' + String(params?.name ?? '') }], isError: true });
         }
+        const started = Date.now();
         try {
           const result = await tool.run(params?.arguments ?? {});
-          return reply({ content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] });
+          if (env.WIFREE_DEBUG === '1') console.error('[wifree-pool] ' + tool.name + ' ' + (Date.now() - started) + 'ms');
+          return reply({
+            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+            ...(tool.structured ? { structuredContent: result } : {}),
+          });
         } catch (error) {
+          if (env.WIFREE_DEBUG === '1') console.error('[wifree-pool] ' + tool.name + ' ' + (Date.now() - started) + 'ms');
           return reply({ content: [{ type: 'text', text: error?.message || '工具执行失败。' }], isError: true });
         }
       }

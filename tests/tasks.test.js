@@ -151,7 +151,7 @@ test('submits idempotently, searches title and content, and pages matching Redis
   assert.ok(next.data.items[0].id !== page.data.items[0].id);
   assert.equal(next.data.nextCursor, null);
   const empty = await call('?q=unknown');
-  assert.deepEqual(empty.data, { items: [], nextCursor: null });
+  assert.deepEqual(empty.data, { items: [], nextCursor: null, hasMore: false });
   assert.equal((await call('?q=agent%20desk')).data.items[0].id, other.data.task.id);
   assert.deepEqual((await call('/' + old.id)).data, old);
   const oldDeadline = await call('', { method: 'POST', body: { ...submission, requestId: 'call-4', ttlSeconds: null, expiresAt: now - 1000 } });
@@ -211,5 +211,5 @@ test('Redis TTL removes ordinary tasks and tasks past both expiry and lock deadl
   assert.ok((await store.find(held.id)).task);
   await waitPast(store, held.id, lock.data.lockedUntil);
   assert.equal((await store.find(held.id)).task, null);
-  assert.deepEqual((await call()).data, { items: [], nextCursor: null });
+  assert.deepEqual((await call()).data, { items: [], nextCursor: null, hasMore: false });
 });

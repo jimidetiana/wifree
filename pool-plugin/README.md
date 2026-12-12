@@ -55,6 +55,7 @@
 | --- | --- |
 | `pool_list` | 池目录（不含凭据） |
 | `pool_connect` | 对接检查：健康与身份 |
+| `pool_selftest` | 接入自检：配置/网络/身份分段报告，失败给下一步建议 |
 | `pool_publish_prepare` | 发布第一步：校验时空、生成确认摘要，不发送 |
 | `pool_publish_confirm` | 发布第二步：人确认后发送 |
 | `pool_search` | 获取具体需求/能力/商品，支持类型、关键词、时间窗、距离、区域筛选 |

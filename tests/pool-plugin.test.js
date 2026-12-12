@@ -127,3 +127,75 @@ test('MCP handshake, tools list and calls work', async () => {
   const ping = await handle({ jsonrpc: '2.0', id: 5, method: 'ping' });
   assert.deepEqual(ping.result, {});
 });
+
+test('W-01/W-04 prepare summary carries draft expiry and rejects past window', () => {
+  const { plugin } = mockPlugin();
+  const { summary } = plugin.preparePublish({ kind: 'ability', abilityType: 'service', item });
+  assert.match(summary.draftExpiresAt, /Asia\/Shanghai/);
+  assert.ok(summary.draftExpiresAtMs > Date.now());
+  const past = structuredClone(item);
+  past.details.spacetime = { ...spacetime, startsAt: Date.now() - 7200_000, endsAt: Date.now() - 3600_000 };
+  assert.throws(() => plugin.preparePublish({ kind: 'ability', abilityType: 'service', item: past }), /结束时间已经过去.*当前时间/);
+});
+
+test('W-05 text spacetime range converts with timezone', () => {
+  const { plugin } = mockPlugin();
+  const textItem = structuredClone(item);
+  textItem.details.spacetime = { text: '2026-12-19 09:00-12:00', timezone: 'Asia/Shanghai', location: spacetime.location };
+  const { summary } = plugin.preparePublish({ kind: 'ability', abilityType: 'service', item: textItem });
+  assert.match(summary.timeWindow, /2026\/12\/19 09:00:00 至 2026\/12\/19 12:00:00/);
+  const bad = structuredClone(textItem);
+  bad.details.spacetime = { ...textItem.details.spacetime, text: '明天下午2-5点' };
+  assert.throws(() => plugin.preparePublish({ kind: 'ability', abilityType: 'service', item: bad }), /时间文本写法/);
+});
+
+test('W-02/W-03/W-08 contacts note, hasMore, distance sort', async () => {
+  const { plugin } = mockPlugin((url) => url.includes('/contacts')
+    ? []
+    : { items: [{ id: 'x', distanceKm: 3.2 }, { id: 'y', distanceKm: 0.8 }], nextCursor: '1.' + 'a'.repeat(64) });
+  assert.deepEqual(await plugin.contacts({}), { items: [], note: '目前没有对接请求。' });
+  const found = await plugin.search({ lat: 30.26, lng: 120.13 });
+  assert.equal(found.hasMore, true);
+  assert.deepEqual(found.items.map((entry) => entry.id), ['y', 'x']);
+  assert.equal(found.items[0].display.distanceKm, 0.8);
+});
+
+test('W-09 429 surfaces Retry-After suggestion', async () => {
+  const request = async () => new Response(JSON.stringify({ error: 'Too many requests.' }),
+    { status: 429, headers: { 'Content-Type': 'application/json', 'Retry-After': '7' } });
+  const plugin = createPoolPlugin({
+    pools: [{ id: 'main', name: '主池', url: 'http://127.0.0.1:4180' }],
+    credentials: { exchangeKey: key, clientToken: token }, request,
+  });
+  await assert.rejects(plugin.search({}), /建议 7 秒后重试/);
+});
+
+test('W-11 selftest stages with hints, W-06 structured pool_list, W-12 debug timing', async () => {
+  const { plugin } = mockPlugin((url) => url.includes('/health')
+    ? { ok: true, storage: 'redis', version: '1.0.0', gridMeters: 500 }
+    : { enabled: true, self: { name: '测试智能体' } });
+  const report = await plugin.selftest({});
+  assert.equal(report.ok, true);
+  assert.match(report.stages[1].detail, /池版本 1\.0\.0；披露网格 500 米/);
+  const noCreds = createPoolPlugin({ pools: [{ id: 'main', name: '主池', url: 'http://127.0.0.1:4180' }] });
+  const failed = await noCreds.selftest({});
+  assert.equal(failed.ok, false);
+  assert.match(failed.stages[0].hint, /WIFREE_EXCHANGE_KEY/);
+
+  const lines = [];
+  const original = console.error;
+  console.error = (line) => lines.push(line);
+  try {
+    const handle = createMcpHandler(plugin, { WIFREE_DEBUG: '1' });
+    const listed = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const poolList = listed.result.tools.find((tool) => tool.name === 'pool_list');
+    assert.ok(poolList.outputSchema);
+    assert.equal(listed.result.tools.length, 11);
+    const called = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'pool_list', arguments: {} } });
+    assert.equal(called.result.structuredContent.defaultPoolId, 'main');
+    assert.ok(called.result.content[0].text.includes('main'));
+  } finally {
+    console.error = original;
+  }
+  assert.match(lines[0], /^\[wifree-pool\] pool_list \d+ms$/);
+});

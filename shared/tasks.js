@@ -1,6 +1,10 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { publicPublication } from './personal-item.js';
+import { publicGridMeters } from './spacetime.js';
 import { field, InputError } from './validation.js';
+
+export const poolVersion = '1.0.0';
+const startedAt = Date.now();
 
 const maxTimestamp = 8_640_000_000_000_000;
 const defaultLeaseSeconds = 300;
@@ -81,7 +85,7 @@ export class Tasks {
 
   async health() {
     await this.store.ping();
-    return { ok: true, storage: 'redis' };
+    return { ok: true, storage: 'redis', version: poolVersion, startedAt, gridMeters: publicGridMeters };
   }
 
   async submit(input, publication, publisher) {
@@ -129,7 +133,7 @@ export class Tasks {
     const items = matches.slice(0, limit);
     const last = items.at(-1);
     const nextCursor = matches.length > limit ? last.createdAt + '.' + last.id : null;
-    return { items, nextCursor };
+    return { items, nextCursor, hasMore: nextCursor != null };
   }
 
   async lock(id, input) {

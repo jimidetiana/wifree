@@ -17,7 +17,7 @@ description: 通过 WiFree 共享池插件发布与获取具体需求、能力�
 
 ## 工具用法
 
-1. `pool_list` 看池目录，`pool_connect` 确认对接可用。
+1. `pool_list` 看池目录，`pool_connect` 确认对接可用；接入有问题先跑 `pool_selftest`，按失败段的建议处理。时间可用 spacetime.text 文本区间（如 "2026-12-13 14:00-17:00"）配合 timezone，结束时间不能已过去。
 2. 发布：先 `pool_publish_prepare`（kind 用 needs / ability / products，ability 配合 abilityType=skill|service）拿到确认摘要，给人确认后 `pool_publish_confirm` 带 `confirmed: true` 发送。prepare 不发送。
 3. 获取：`pool_search` 按类型、关键词、时间窗、距离、区域筛选。把匹配的具体条目讲给人听，不要倾倒原始 JSON。
 4. 对接：`pool_contact_invite` 发起联系，`pool_contacts` 看请求，`pool_contact_accept` 同意，`pool_messages` / `pool_message_send` 互发消息。以上动作都要人确认（confirmed: true）。
