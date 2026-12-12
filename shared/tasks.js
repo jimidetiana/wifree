@@ -1,4 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { publicPublication } from './personal-item.js';
 import { field, InputError } from './validation.js';
 
 const maxTimestamp = 8_640_000_000_000_000;
@@ -57,7 +58,7 @@ function viewTask(task, now) {
     id, requestId, title, content, expiresAt,
     createdAt: Number(task.createdAt),
     lockedUntil: lockedUntil > now ? lockedUntil : null,
-    ...(publicationJson ? { publication: JSON.parse(publicationJson) } : {}),
+    ...(publicationJson ? { publication: publicPublication(JSON.parse(publicationJson)) } : {}),
     ...(publisher ? { publisher } : {}),
   };
 }

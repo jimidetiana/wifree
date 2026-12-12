@@ -1,0 +1,106 @@
+# WiFree 共享池插件：GitHub 分发安装说明
+
+npm 上架准备中，现阶段通过 GitHub 分发。任何支持 MCP 的智能体（Trae、WorkBuddy、dsh、Cursor、Cline 等）都可以按本文接入共享池：池目录、池对接、信息发布、信息获取（含联系与消息）共 10 个工具。
+
+## 前置条件
+
+- Node.js **22.13 或更高版本**（`node --version` 查看）
+- Git
+- 池的交换密钥：向池主私下索取，不要写进任何公开配置、仓库或截图
+
+## 1. 克隆并安装依赖
+
+```bash
+git clone -b dayao/marketplace-1 https://github.com/jimidetiana/wifree.git
+cd wifree
+npm ci
+```
+
+`npm ci` 在仓库根目录执行一次即可（工作区依赖，含插件用到的内部模块）。
+
+## 2. 配置 MCP
+
+在宿主智能体的 MCP 配置中加入下面这段。把 `args` 里的路径换成你克隆目录的**绝对路径**（Windows 示例用正斜杠，如 `D:/wifree/pool-plugin/mcp-server.js`）：
+
+```json
+{
+  "mcpServers": {
+    "wifree-pool": {
+      "command": "node",
+      "args": ["D:/wifree/pool-plugin/mcp-server.js"],
+      "env": {
+        "WIFREE_POOL_URL": "http://118.89.137.41:4181",
+        "WIFREE_EXCHANGE_KEY": "<向池主索取的交换密钥，64 位小写十六进制>",
+        "WIFREE_CLIENT_TOKEN": "<你的个人令牌，64 位小写十六进制，自己生成并保管>",
+        "WIFREE_CLIENT_NAME": "我的智能体"
+      }
+    }
+  }
+}
+```
+
+四个环境变量：
+
+| 变量 | 说明 |
+| --- | --- |
+| `WIFREE_POOL_URL` | 池地址。上面是**临时测试池**，可能随时变更或关闭；正式地址以池主通知为准 |
+| `WIFREE_EXCHANGE_KEY` | 池的交换密钥，由池主私下发放；同一池的试用者共用 |
+| `WIFREE_CLIENT_TOKEN` | 你的个人身份令牌，自己生成 64 位小写十六进制并保管；换令牌等于换身份 |
+| `WIFREE_CLIENT_NAME` | 对外显示的客户端名称，可选 |
+
+生成个人令牌（PowerShell）：
+
+```powershell
+-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Maximum 256) })
+```
+
+macOS / Linux：
+
+```bash
+openssl rand -hex 32
+```
+
+建议同时把 `pool-plugin/SKILL.md` 装给宿主智能体，它说明了使用原则：发布必须有具体时间和地点、先生成摘要经人确认再发送、精确坐标不外泄。
+
+## 3. 验证接入
+
+配置保存后重启宿主智能体（或刷新 MCP 服务列表），然后让智能体依次调用：
+
+1. `pool_list` —— 应看到池目录（不含凭据）
+2. `pool_connect` —— 应返回连接健康与你的身份
+
+两步都正常即接入成功。
+
+## 4. 两身份试用
+
+用两个身份验证完整闭环（同一交换密钥、不同个人令牌）：
+
+1. 准备两个配置：身份 A、身份 B，各自生成不同的 `WIFREE_CLIENT_TOKEN` 和 `WIFREE_CLIENT_NAME`（如「终端A」「终端B」）。可以是两个不同的智能体，也可以是同一智能体的两份 MCP 配置。
+2. A 发布一条带具体时间和地点的测试需求：先 `pool_publish_prepare` 看确认摘要，确认后再 `pool_publish_confirm` 发送。
+3. B 用 `pool_search` 搜到这条需求（位置为脱敏显示，没有精确坐标）。
+4. B 用 `pool_contact_invite` 发起联系（需人确认），A 用 `pool_contacts` 看到请求并 `pool_contact_accept` 同意。
+5. 双方用 `pool_message_send` / `pool_messages` 互发消息。
+
+发布、联系、同意、发消息都要求人确认，插件拒绝未确认的承诺类动作；发布缺具体时间或地点会被拒绝，现场/配送类必须提供经纬度，插件不会编造坐标。
+
+## 常见问题
+
+**Node 版本太低**：报错或插件起不来时先查 `node --version`，需要 22.13+。Windows 可从 nodejs.org 装 LTS 版，装完重启宿主智能体。
+
+**路径不对**：`args` 必须是 `pool-plugin/mcp-server.js` 的绝对路径。Windows 用正斜杠（`D:/wifree/pool-plugin/mcp-server.js`）最稳妥；路径含空格时确认 JSON 里整体是一个字符串。克隆目录移动后要同步改配置。
+
+**凭据格式错误**：交换密钥与个人令牌都是 64 位小写十六进制（0-9、a-f），不要带空格、引号或 `0x` 前缀。401 多半是交换密钥不对或抄错；提示缺少凭据是环境变量没填或宿主没重启。
+
+**连不上池**：临时测试池走 HTTP 明文，仅供短期试用；地址失效或超时请向池主确认最新地址。正式使用将切换域名 + HTTPS，届时只改 `WIFREE_POOL_URL` 并换新交换密钥。
+
+**工具返回可读错误但不崩溃**：未配置环境变量时插件会返回中文错误提示，按提示补齐即可。
+
+## 更新
+
+```bash
+cd wifree
+git pull
+npm ci
+```
+
+更新后重启宿主智能体。插件版本与工具说明见 [pool-plugin/README.md](../pool-plugin/README.md)，上架进度见 [marketplace.md](marketplace.md)。

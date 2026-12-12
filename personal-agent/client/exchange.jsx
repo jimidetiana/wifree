@@ -2,54 +2,129 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Check, Handshake, Mail, Search, Send } from 'lucide-react';
 import { exchangeMessageLimit } from '@wifree/shared/exchange.js';
 import { formatCents, personalModules } from '@wifree/shared/personal.js';
+import { formatSpacetimeWindow, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
 import { api } from './api.js';
 import { EditorFooter, useAction } from './editors.jsx';
-import { Badge, Button, dateLabel, EmptyState, Field, Modal, Notice, PageHeader } from './ui.jsx';
+import { Badge, Button, dateLabel, EmptyState, Field, Modal, Notice, PageHeader, SectionTabs, UnreadCount } from './ui.jsx';
+
+export const poolTabs = [
+  { id: 'publications', label: '共享条目' },
+  { id: 'messages', label: '对接消息' },
+];
+
+function publicationQuery(form) {
+  const values = new FormData(form);
+  const query = new URLSearchParams();
+  const keyword = values.get('q').trim();
+  if (keyword) query.set('q', keyword);
+  for (const key of ['from', 'to']) {
+    const value = values.get(key);
+    if (value) query.set(key, Date.parse(value));
+  }
+  if (query.has('from') && query.has('to') && Number(query.get('from')) > Number(query.get('to'))) {
+    throw new Error('起始时间不能晚于结束时间。');
+  }
+  for (const key of ['region', 'lat', 'lng', 'radiusKm']) {
+    const value = values.get(key);
+    if (value) query.set(key, value);
+  }
+  const distanceInputs = ['lat', 'lng', 'radiusKm'].filter((key) => query.has(key)).length;
+  if (distanceInputs && distanceInputs !== 3) throw new Error('按距离筛选时，请同时填写经度、纬度和半径。');
+  return query.toString();
+}
 
 function PublicationsPanel({ self, contacts, invite, openContact }) {
-  const [keyword, setKeyword] = useState('');
-  const [request, setRequest] = useState({ keyword: '' });
+  const [type, setType] = useState('');
+  const [query, setQuery] = useState('');
+  const [error, setError] = useState('');
+  const kinds = type === 'abilities' ? ['skills', 'services'] : [type];
+  const existing = new Map(contacts.filter(({ requester }) => requester.id === self.id)
+    .map((contact) => [contact.publicationId, contact]));
+
+  function apply(event) {
+    event.preventDefault();
+    try {
+      setQuery(publicationQuery(event.currentTarget));
+      setError('');
+    } catch (failure) {
+      setError(failure.message);
+    }
+  }
+
+  return (
+    <section className="panel exchange-panel">
+      <form className="exchange-search" onSubmit={apply} onReset={() => { setType(''); setQuery(''); setError(''); }}>
+        <div className="exchange-search-row">
+          <label className="personal-search">
+            <Search size={17} aria-hidden="true" />
+            <input type="search" name="q" aria-label="搜索共享条目" placeholder="搜索需求、能力或商品" maxLength={200} />
+          </label>
+          <select name="type" aria-label="共享条目类型" value={type} onChange={(event) => setType(event.target.value)}>
+            <option value="">全部类型</option>
+            <option value="needs">需求</option>
+            <option value="abilities">能力</option>
+            <option value="products">商品</option>
+          </select>
+          <Button type="submit" variant="secondary">筛选</Button>
+        </div>
+        <details className="form-disclosure" onInvalidCapture={(event) => { event.currentTarget.open = true; }}>
+          <summary>时空筛选</summary>
+          <div className="fields">
+            <p className="field-hint">时间按本机时区填写，可只填一端。按距离筛选时须同时填写经纬度和半径。</p>
+            <div className="field-grid spacetime-grid">
+              <Field label="起始时间"><input name="from" type="datetime-local" step="any" /></Field>
+              <Field label="结束时间"><input name="to" type="datetime-local" step="any" /></Field>
+              <Field label="区域编码前缀"><input name="region" inputMode="numeric" pattern="[0-9]{2,12}" maxLength={12} placeholder="例如 3301" /></Field>
+              <Field label="纬度"><input name="lat" type="number" min={-90} max={90} step="any" /></Field>
+              <Field label="经度"><input name="lng" type="number" min={-180} max={180} step="any" /></Field>
+              <Field label="半径（公里）"><input name="radiusKm" type="number" min={0.1} max={500} step="any" /></Field>
+            </div>
+            <Button className="exchange-reset" type="reset" variant="quiet">重置筛选</Button>
+          </div>
+        </details>
+        <Notice message={error} />
+      </form>
+      {kinds.map((kind) => <PublicationResults key={kind + ':' + query} {...{ kind, query, self, existing, invite, openContact }}
+        groupTitle={type === 'abilities' ? kind === 'skills' ? '特长' : '服务' : undefined} />)}
+    </section>
+  );
+}
+
+function PublicationResults({ kind, query, groupTitle, self, existing, invite, openContact }) {
+  const [request, setRequest] = useState({});
   const [page, setPage] = useState(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({ q: request.keyword, limit: '12' });
-    if (request.cursor) query.set('cursor', request.cursor);
+    const params = new URLSearchParams(query);
+    params.set('limit', '12');
+    if (kind) params.set('kind', kind);
+    if (request.cursor) params.set('cursor', request.cursor);
     setPage(null);
     setError('');
-    api('exchange/publications?' + query, { signal: controller.signal }).then((result) => {
+    api('exchange/publications?' + params, { signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) setPage(result);
     }).catch((failure) => {
       if (!controller.signal.aborted) setError(failure.message);
     });
     return () => controller.abort();
-  }, [request]);
-
-  const existing = new Map(contacts.filter(({ requester }) => requester.id === self.id)
-    .map((contact) => [contact.publicationId, contact]));
+  }, [kind, query, request]);
 
   return (
-    <section className="panel exchange-panel">
-      <div className="panel-heading"><h2>共享发布</h2></div>
-      <form className="exchange-search" onSubmit={(event) => {
-        event.preventDefault();
-        setRequest({ keyword: keyword.trim() });
-      }}>
-        <label className="personal-search">
-          <Search size={17} aria-hidden="true" />
-          <input type="search" aria-label="搜索共享发布" placeholder="搜索商品、需求或服务" maxLength={200}
-            value={keyword} onChange={(event) => setKeyword(event.target.value)} />
-        </label>
-        <Button type="submit" variant="secondary">搜索</Button>
-      </form>
-      {error && <Notice message={error} />}
-      {!page && !error && <p className="exchange-empty muted" role="status">正在读取发布…</p>}
-      {page?.items.length === 0 && <EmptyState icon={Search} title="未找到共享发布" compact />}
+    <div className="exchange-results">
+      {groupTitle && <div className="panel-heading"><h2>{groupTitle}</h2></div>}
+      {error && <div className="personal-feedback"><Notice message={error} />
+        <Button variant="secondary" onClick={() => setRequest({ ...request })}>重试</Button>
+      </div>}
+      {!page && !error && <p className="exchange-empty muted" role="status">正在读取共享条目…</p>}
+      {page?.items.length === 0 && <EmptyState icon={Search} title="没有匹配的共享条目" compact />}
       {page?.items.map((task) => {
         const { kind, item } = task.publication;
         const current = existing.get(task.id);
-        const price = item.details?.priceCents;
+        const price = item.details?.priceCents ?? item.details?.budgetCents;
+        const timeWindow = formatSpacetimeWindow(item.details?.spacetime);
+        const place = spacetimeLocationLabel(item.details?.spacetime?.location);
         return (
           <article key={task.id} className="exchange-publication">
             <div className="exchange-row">
@@ -57,6 +132,7 @@ function PublicationsPanel({ self, contacts, invite, openContact }) {
               <Badge label={personalModules[kind].singular} tone="neutral" />
             </div>
             <p className="muted">{task.publisher.name} · {dateLabel(task.createdAt)}{price != null && ' · ' + formatCents(price) + ' 元'}</p>
+            {(item.category || timeWindow || place) && <p className="muted">{[item.category, timeWindow, place].filter(Boolean).join(' · ')}</p>}
             {item.description && <p className="exchange-description">{item.description}</p>}
             {task.publisher.id === self.id ? <Badge label="我发布的" tone="green" />
               : current ? <Button variant="secondary" icon={ArrowRight} onClick={() => openContact(current)}>查看对接</Button>
@@ -66,11 +142,11 @@ function PublicationsPanel({ self, contacts, invite, openContact }) {
       })}
       {(request.cursor || page?.nextCursor) && (
         <div className="exchange-pagination">
-          {request.cursor && <Button variant="quiet" onClick={() => setRequest({ keyword: request.keyword })}>回到第一页</Button>}
-          {page?.nextCursor && <Button variant="secondary" onClick={() => setRequest({ ...request, cursor: page.nextCursor })}>下一页</Button>}
+          {request.cursor && <Button variant="quiet" onClick={() => setRequest({})}>回到第一页</Button>}
+          {page?.nextCursor && <Button variant="secondary" onClick={() => setRequest({ cursor: page.nextCursor })}>下一页</Button>}
         </div>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -107,9 +183,10 @@ function mergeMessages(current, incoming) {
   return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
-function ContactDialog({ initial, self, onClose, onUpdated }) {
+function ContactDialog({ initial, self, onClose, onUpdated, onRead }) {
   const [contact, setContact] = useState(initial);
   const [messages, setMessages] = useState([]);
+  const [receivedThrough, setReceivedThrough] = useState(0);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const { busy, feedback, perform } = useAction();
@@ -137,6 +214,7 @@ function ContactDialog({ initial, self, onClose, onUpdated }) {
           if (options.signal.aborted) return;
           if (page.items.length) setMessages((previous) => mergeMessages(previous, page.items));
           nextAfter = page.nextAfter;
+          setReceivedThrough(nextAfter);
           if (page.hasMore) delay = 0;
         }
         setError('');
@@ -149,6 +227,19 @@ function ContactDialog({ initial, self, onClose, onUpdated }) {
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [resource]);
+
+  useEffect(() => {
+    function markRead() {
+      if (!document.hidden && document.hasFocus()) onRead(contact, receivedThrough);
+    }
+    markRead();
+    window.addEventListener('focus', markRead);
+    document.addEventListener('visibilitychange', markRead);
+    return () => {
+      window.removeEventListener('focus', markRead);
+      document.removeEventListener('visibilitychange', markRead);
+    };
+  }, [contact, onRead, receivedThrough]);
 
   useEffect(() => {
     if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
@@ -214,94 +305,54 @@ function ContactDialog({ initial, self, onClose, onUpdated }) {
   );
 }
 
-function ConnectedExchange({ self }) {
-  const [contacts, setContacts] = useState([]);
-  const [error, setError] = useState('');
+export function ExchangePage({ tab, inbox, unread, children }) {
+  const { enabled, self, contacts, error, counts, update, markRead } = inbox;
   const [invitation, setInvitation] = useState(null);
   const [selected, setSelected] = useState(null);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer;
-    async function poll() {
-      try {
-        const items = await api('exchange/contacts', { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        setContacts(items);
-        setError('');
-      } catch (failure) {
-        if (!controller.signal.aborted) setError(failure.message);
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(poll, 2200);
-      }
-    }
-    void poll();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, []);
-
-  function update(contact) {
-    setContacts((current) => current.some(({ id }) => id === contact.id)
-      ? current.map((item) => item.id === contact.id ? contact : item) : [...current, contact]);
-  }
+  const shared = tab === 'publications';
 
   return (
     <>
-      <div className="exchange-grid">
-        <PublicationsPanel self={self} contacts={contacts} invite={setInvitation} openContact={setSelected} />
-        <section className="panel exchange-panel">
-          <div className="panel-heading"><h2>联系与消息</h2></div>
-          <Notice message={error} />
-          {!contacts.length && !error && <EmptyState icon={Mail} title="暂无联系请求" compact />}
-          {contacts.map((contact) => {
-            const incoming = contact.publisher.id === self.id;
-            return (
-              <button type="button" className="exchange-contact" key={contact.id} onClick={() => setSelected(contact)}>
-                <span><strong>{contact.title}</strong><small>{incoming ? contact.requester.name + ' 发来请求' : '发给 ' + contact.publisher.name} · {dateLabel(contact.createdAt)}</small></span>
-                <Badge label={contact.acceptedAt == null ? '待同意' : '已同意'} tone={contact.acceptedAt == null ? 'neutral' : 'green'} />
-              </button>
-            );
-          })}
-        </section>
+      <PageHeader title="池子" description={self ? '当前客户端：' + self.name : '查找共享条目，与发布者对接。'} />
+      <div className="section-switcher">
+        <SectionTabs section="pool" label="池子视图" active={tab} tabs={poolTabs} unreadTab="messages" unread={unread} />
       </div>
-      {invitation && <InviteDialog publication={invitation} onClose={() => setInvitation(null)} onInvited={(contact) => {
+      <div className="pool-content">
+        {error && <Notice message={error} />}
+        {!self && !error && (enabled ? <p className="muted" role="status">正在连接共享后台…</p> : (
+          <section className="panel">
+            <EmptyState icon={Handshake} title="尚未连接共享后台"
+              description="为客户端配置同一个后台地址后，即可查找发布和接收联系请求。" compact={!shared} />
+          </section>
+        ))}
+        {self && shared && <PublicationsPanel self={self} contacts={contacts} invite={setInvitation} openContact={setSelected} />}
+        {self && !shared && (
+          <section className="panel exchange-panel">
+            <div className="panel-heading"><h2>联系与消息</h2></div>
+            {!contacts.length && <EmptyState icon={Mail} title="暂无联系请求" compact />}
+            {contacts.map((contact) => {
+              const incoming = contact.publisher.id === self.id;
+              return (
+                <button type="button" className="exchange-contact" key={contact.id} onClick={() => setSelected(contact)}>
+                  <span><strong>{contact.title}</strong><small>{incoming ? contact.requester.name + ' 发来请求' : '发给 ' + contact.publisher.name} · {dateLabel(contact.createdAt)}</small></span>
+                  <span className="exchange-contact-status">
+                    <Badge label={contact.acceptedAt == null ? '待同意' : '已同意'} tone={contact.acceptedAt == null ? 'neutral' : 'green'} />
+                    <UnreadCount count={counts.get(contact.id)} />
+                  </span>
+                </button>
+              );
+            })}
+          </section>
+        )}
+        {!shared && children}
+      </div>
+      {self && invitation && <InviteDialog publication={invitation} onClose={() => setInvitation(null)} onInvited={(contact) => {
         update(contact);
         setInvitation(null);
         setSelected(contact);
       }} />}
-      {selected && <ContactDialog key={selected.id} initial={selected} self={self} onUpdated={update} onClose={() => setSelected(null)} />}
-    </>
-  );
-}
-
-export function ExchangePage() {
-  const [session, setSession] = useState(null);
-  const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    setError('');
-    api('exchange', { signal: controller.signal }).then((result) => {
-      if (!controller.signal.aborted) setSession(result);
-    }).catch((failure) => {
-      if (!controller.signal.aborted) setError(failure.message);
-    });
-    return () => controller.abort();
-  }, [attempt]);
-
-  return (
-    <>
-      <PageHeader title="Agent 对接" description={session?.enabled ? '当前客户端 ' + session.self.name : undefined}>
-        {error && <Button variant="secondary" onClick={() => setAttempt(attempt + 1)}>重试</Button>}
-      </PageHeader>
-      <Notice message={error} />
-      {!session && !error && <p className="muted" role="status">正在连接共享需求后台…</p>}
-      {session && !session.enabled && (
-        <section className="panel">
-          <EmptyState icon={Handshake} title="尚未连接共享需求后台"
-            description="为客户端配置同一个后台地址后，即可查找发布和接收联系请求。" />
-        </section>
-      )}
-      {session?.enabled && <ConnectedExchange self={session.self} />}
+      {self && selected && <ContactDialog key={selected.id} initial={selected} self={self} onUpdated={update}
+        onRead={markRead} onClose={() => setSelected(null)} />}
     </>
   );
 }

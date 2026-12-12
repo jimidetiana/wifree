@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createExchangeClient } from '../personal-agent/server/exchange-client.js';
@@ -8,7 +7,17 @@ import { createExchangeStore } from '../shared-backend/server/exchange-store.js'
 import { createExchangeServer } from '../shared-backend/server/exchange.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/store.js';
+import { haversineKm, publicLocation } from '@wifree/shared/spacetime.js';
 import { Tasks } from '@wifree/shared/tasks.js';
+import { jsonRequest } from './helpers/json-request.js';
+
+const spacetime = {
+  startsAt: Date.UTC(2028, 0, 1, 1), endsAt: Date.UTC(2028, 0, 1, 3), timezone: 'Asia/Shanghai', flexibilityMinutes: 15,
+  location: {
+    mode: 'onsite', latitude: 30.274741, longitude: 120.147823, precisionMeters: 20_000,
+    regionCode: '330106', label: '文三路一带', radiusKm: 5,
+  },
+};
 
 function memoryTasks() {
   const items = new Map();
@@ -28,24 +37,18 @@ function memoryTasks() {
 }
 
 const token = () => randomBytes(32).toString('hex');
+const hub = 'http://shared.test';
 
-async function serve(t, server) {
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => new Promise((done) => server.close(done)));
-  return 'http://127.0.0.1:' + server.address().port;
-}
-
-async function localClient(t, hub, key, name) {
-  const exchange = createExchangeClient({ url: hub, key, token: token(), name });
+function localClient(t, request, key, name) {
+  const exchange = createExchangeClient({ url: hub, key, token: token(), name }, request);
   const store = createStore(':memory:', randomBytes(32));
   const desk = new Desk(store, { tasks: exchange.tasks, exchange, request: async () => assert.fail('Called a model') });
   const apiToken = token();
-  const url = await serve(t, createHttpServer(desk, { tasks: { token: apiToken, service: exchange.tasks }, exchange }));
+  const send = jsonRequest(createHttpServer(desk, { tasks: { token: apiToken, service: exchange.tasks }, exchange }));
   t.after(async () => { await desk.stop(); store.close(); });
   const agent = desk.saveAgent({ name });
   async function call(path, body, status = 200, headers = {}) {
-    const result = await fetch(url + '/api/' + path, {
+    const result = await send('http://127.0.0.1/api/' + path, {
       method: body == null ? 'GET' : 'POST',
       headers: body == null ? headers : { ...headers, 'Content-Type': 'application/json' },
       body: body == null ? undefined : JSON.stringify(body),
@@ -66,20 +69,20 @@ test('connects independent Agent Desk clients through shared publications and pu
   const key = token();
   const { tasks, items } = memoryTasks();
   const store = createExchangeStore(':memory:', () => 1000);
-  const hub = await serve(t, createExchangeServer(store, tasks, key));
+  const request = jsonRequest(createExchangeServer(store, tasks, key));
   t.after(() => store.close());
-  const a = await localClient(t, hub, key, '发布者 A');
-  const b = await localClient(t, hub, key, '买家 B');
-  const c = await localClient(t, hub, key, '买家 C');
-  assert.equal((await fetch(hub + '/api/exchange')).status, 401);
-  const mismatched = createExchangeClient({ url: hub, key: token(), token: token(), name: '陌生客户端' });
+  const a = localClient(t, request, key, '发布者 A');
+  const b = localClient(t, request, key, '买家 B');
+  const c = localClient(t, request, key, '买家 C');
+  assert.equal((await request(hub + '/api/exchange')).status, 401);
+  const mismatched = createExchangeClient({ url: hub, key: token(), token: token(), name: '陌生客户端' }, request);
   await assert.rejects(mismatched.session(), { status: 401 });
 
   const identityA = (await a.call('exchange')).self;
   const identityB = (await b.call('exchange')).self;
   assert.notEqual(identityA.id, identityB.id);
   assert.equal(identityB.name, '买家 B');
-  const input = { kind: 'products', id: randomUUID(), item: { title: '旧书', description: '自取' } };
+  const input = { kind: 'products', id: randomUUID(), item: { title: '旧书', description: '自取', details: { spacetime } } };
   const published = await a.call('publications', input, 201);
   assert.deepEqual(published.task.publisher, identityA);
   assert.equal((await a.call('publications', input)).publicationId, published.publicationId);
@@ -136,6 +139,105 @@ test('connects independent Agent Desk clients through shared publications and pu
   assert.equal((await b.call(contact + '/messages?after=' + sent.message.id)).items[0].senderId, identityA.id);
   await b.call(contact + '/messages?after=-1', null, 400);
   assert.match((await b.chat('查看对接 ' + first.contact.id)).output, /周末见/);
+});
+
+test('redacts all task views while keeping coordinate edits and publication retries distinct', async (t) => {
+  const key = token();
+  const { tasks, items } = memoryTasks();
+  const request = jsonRequest(createExchangeServer(null, tasks, key));
+  const local = localClient(t, request, key, '发布者');
+  const peer = createExchangeClient({ url: hub, key, token: token(), name: '另一客户端' }, request);
+  const input = { kind: 'needs', id: randomUUID(), item: { title: '上门调试', details: { spacetime } } };
+
+  const first = await local.call('publications', input, 201);
+  const { location } = spacetime;
+  const exposedLocation = ({ publication }) => publication.item.details.spacetime.location;
+  const coarse = publicLocation(location);
+  assert.notEqual(coarse.latitude, location.latitude);
+  assert.notEqual(coarse.longitude, location.longitude);
+  assert.deepEqual(first.item.details.spacetime.location, location);
+  assert.deepEqual(exposedLocation(first.task), coarse);
+  assert.match(first.task.content, /Asia\/Shanghai[\s\S]*文三路一带 · 区域 330106/);
+  assert.ok(!first.task.content.includes(String(location.latitude)) && !first.task.content.includes(String(location.longitude)));
+  assert.deepEqual(exposedLocation(await peer.tasks.find(first.publicationId)), coarse);
+  assert.deepEqual(exposedLocation((await peer.tasks.list(new URLSearchParams())).items[0]), coarse);
+  const listing = await local.call('exchange/publications?kind=needs&region=3301');
+  assert.deepEqual(exposedLocation(listing.items[0]), coarse);
+
+  assert.equal((await local.call('publications', input)).publicationId, first.publicationId);
+  assert.equal(items.size, 1);
+  const changedLocation = { ...location, latitude: location.latitude + 0.000001 };
+  const updated = { ...input, item: { ...input.item, details: { spacetime: { ...spacetime, location: changedLocation } } } };
+  const second = await local.call('publications', updated, 201);
+  assert.notEqual(second.publicationId, first.publicationId);
+  assert.deepEqual(exposedLocation(second.task), coarse);
+  const stored = (id) => JSON.parse(items.get(id).publicationJson).item.details.spacetime.location;
+  assert.deepEqual(stored(first.publicationId), location);
+  assert.deepEqual(stored(second.publicationId), changedLocation);
+  assert.equal((await local.call('publications', updated)).publicationId, second.publicationId);
+  assert.equal(items.size, 2);
+});
+
+test('rejects shared publications from old clients without a valid spacetime tag', async () => {
+  const key = token();
+  const { tasks, items } = memoryTasks();
+  const request = jsonRequest(createExchangeServer(null, tasks, key));
+  const client = createExchangeClient({ url: hub, key, token: token(), name: '旧客户端' }, request);
+  const input = { requestId: 'legacy-client', title: '无效发布', content: '说明', ttlSeconds: 30 };
+  for (const tag of [undefined, null, { ...spacetime, timezone: 'Invalid/TZ' }, { ...spacetime, location: { mode: 'onsite' } }]) {
+    const publication = { kind: 'services', id: randomUUID(), item: { title: input.title, details: { spacetime: tag } } };
+    await assert.rejects(client.tasks.submit(input, publication), { status: 400, message: /补全具体时间和地点/ });
+  }
+  assert.equal(items.size, 0);
+});
+
+test('combines kind, flexible time, raw distance and region before paging and skips legacy records only for match filters', async () => {
+  const key = token();
+  const { tasks } = memoryTasks();
+  const request = jsonRequest(createExchangeServer(null, tasks, key));
+  const client = createExchangeClient({ url: hub, key, token: token(), name: '发布者' }, request);
+  const { self } = await client.session();
+  const input = (title) => ({ requestId: title, title, content: '匹配筛选', ttlSeconds: 30 });
+  const publication = (kind, title, details) => ({ kind, id: randomUUID(), item: { title, details } });
+  const submit = async (title, kind = 'services', tag = spacetime) => (
+    await client.tasks.submit(input(title), publication(kind, title, { spacetime: tag }))
+  ).task;
+
+  const { location, endsAt } = spacetime;
+  const match = await submit('合适的服务');
+  await submit('另一种类型', 'products');
+  await submit('没有时间交集', 'services', { ...spacetime, flexibilityMinutes: 0 });
+  await submit('超出查询半径', 'services', { ...spacetime, location: { ...location, latitude: location.latitude + 0.01 } });
+  await submit('超出发布半径', 'services', {
+    ...spacetime, location: { ...location, latitude: location.latitude + 0.004, radiusKm: 0.1 },
+  });
+  await submit('不同区域', 'services', { ...spacetime, location: { ...location, regionCode: '310101' } });
+  await submit('没有坐标', 'services', { ...spacetime, location: { mode: 'online', regionCode: location.regionCode } });
+  const legacy = (await tasks.submit(input('存量服务'), publication('services', '存量服务', {}), self)).task;
+
+  const criteria = {
+    kind: 'services', from: endsAt + 10 * 60_000, to: endsAt + 12 * 60_000,
+    lat: location.latitude, lng: location.longitude, radiusKm: 1, region: '3301',
+  };
+  const result = await client.publications(new URLSearchParams({ ...criteria, limit: 1 }));
+  assert.deepEqual(result.items.map(({ id }) => id), [match.id]);
+  assert.equal(result.nextCursor, null);
+  const coarse = result.items[0].publication.item.details.spacetime.location;
+  assert.ok(haversineKm(location.latitude, location.longitude, coarse.latitude, coarse.longitude) > criteria.radiusKm);
+
+  const list = async (params) => (await client.publications(new URLSearchParams(params))).items.map(({ id }) => id);
+  assert.equal((await list()).length, 8);
+  assert.deepEqual(await list({ q: '存量' }), [legacy.id]);
+  assert.equal((await list({ kind: 'services' })).length, 6);
+  assert.ok(!(await list({ kind: 'services' })).includes(legacy.id));
+  assert.deepEqual(await list({ from: endsAt + 16 * 60_000 }), []);
+  assert.deepEqual(await list({ to: spacetime.startsAt - 16 * 60_000 }), []);
+
+  for (const query of [
+    'kind=', 'kind=notes', 'kind=services&kind=products', 'from=1.5', 'to=NaN', 'from=8640000000000001', 'from=11&to=10',
+    'lat=30', 'radiusKm=5', 'lat=91&lng=120&radiusKm=5', 'lat=30&lng=-181&radiusKm=5', 'lat=30&lng=120&radiusKm=0',
+    'lat=0x10&lng=0&radiusKm=5', 'lat=&lng=0&radiusKm=5', 'region=3', 'region=3301A', 'region=', 'unknown=1',
+  ]) await assert.rejects(client.publications(new URLSearchParams(query)), { status: 400 }, query);
 });
 
 test('validates the shared endpoint and maps network failures to unavailability', async () => {

@@ -1,27 +1,31 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/store.js';
+import { normalizeSpacetime } from '@wifree/shared/spacetime.js';
 import { taskIdForRequest, Tasks } from '@wifree/shared/tasks.js';
 import { InputError } from '@wifree/shared/validation.js';
+import { jsonRequest } from './helpers/json-request.js';
+
+const spacetime = normalizeSpacetime({
+  startsAt: Date.UTC(2028, 0, 1, 1), endsAt: Date.UTC(2028, 0, 1, 3), timezone: 'Asia/Shanghai',
+  location: { mode: 'online', label: '远程沟通' },
+}, { required: true });
+const timeAndPlace = '\n时间窗 2028/01/01 09:00:00 至 2028/01/01 11:00:00（Asia/Shanghai）\n地点 线上 · 远程沟通';
 
 async function app(t, { request, tasks, clock } = {}) {
   const store = createStore(':memory:', randomBytes(32));
   const desk = new Desk(store, { request, tasks, clock });
-  const server = createHttpServer(desk, { tasks: tasks && { service: tasks, token: 'fixture-task-token' } });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
+  const send = jsonRequest(createHttpServer(desk, { tasks: tasks && { service: tasks, token: 'fixture-task-token' } }));
   t.after(async () => {
-    await new Promise((done) => server.close(done));
     await desk.stop();
     store.close();
   });
-  async function call(path, body, status = 200) {
-    const response = await fetch('http://127.0.0.1:' + server.address().port + '/api/' + path, {
-      method: body == null ? 'GET' : 'POST',
+  async function call(path, body, status = 200, method = body == null ? 'GET' : 'POST') {
+    const response = await send('http://127.0.0.1/api/' + path, {
+      method,
       headers: body == null ? undefined : { 'Content-Type': 'application/json' },
       body: body == null ? undefined : JSON.stringify(body),
     });
@@ -77,6 +81,7 @@ test('summarizes completed manual turns up to the selected turn into an editable
   assert.deepEqual(await call('personal/needs'), []);
   assert.match(summaries[0], /书房 Wi-Fi 经常断线/);
   assert.match(summaries[0], /预算不超过 200 元/);
+  assert.match(summaries[0], /"spacetime"[\s\S]*具体到时刻[\s\S]*不要编造经纬度[\s\S]*待确认/);
   assert.doesNotMatch(summaries[0], /定时执行|无关话题。|另一 Agent 的对话/);
   await call(path, { throughRunId: first.id });
   assert.doesNotMatch(summaries[1], /预算不超过 200 元/);
@@ -123,7 +128,7 @@ test('retains the confirmed draft when Redis is down and retries publication wit
   const path = 'personal/needs/' + id + '/publish';
   const draft = {
     title: '确认后的需求', category: '维修', description: '按确认范围维修。',
-    details: { budgetCents: 25050, deadline: '2028-01-02' },
+    details: { budgetCents: 25050, deadline: '2028-01-02', spacetime },
   };
   await call(path, { draft, ttlSeconds: -1 }, 400);
   await call('personal/needs/not-a-uuid/publish', { draft }, 400);
@@ -138,16 +143,16 @@ test('retains the confirmed draft when Redis is down and retries publication wit
   const result = await call(path, { draft }, 201);
   assert.equal(result.needId, id);
   assert.equal(result.task.ttlSeconds, 86400);
-  assert.equal(result.task.content, '按确认范围维修。\n分类 维修\n预算 250.50 元\n截止日期 2028-01-02');
+  assert.equal(result.task.content, '按确认范围维修。\n分类 维修\n预算 250.50 元\n截止日期 2028-01-02' + timeAndPlace);
   assert.equal((await call(path, { draft, ttlSeconds: 7200 })).task.id, result.task.id);
   assert.equal((await call(path, {})).created, false);
   const [saved] = await call('personal/needs');
   assert.equal(saved.createdAt, local.createdAt);
 
-  desk.savePersonal('needs', { title: '更新后的需求' }, id);
+  desk.savePersonal('needs', { title: '更新后的需求', details: { spacetime } }, id);
   const updated = await call(path, { ttlSeconds: 3600 }, 201);
   assert.notEqual(updated.task.id, result.task.id);
-  assert.equal(updated.task.content, '更新后的需求');
+  assert.equal(updated.task.content, '更新后的需求' + timeAndPlace);
   assert.equal(updated.task.ttlSeconds, 3600);
   const skill = desk.savePersonal('skills', { title: '产品摄影' });
   await call('personal/needs/' + skill.id + '/publish', { draft }, 409);
@@ -160,21 +165,47 @@ test('keeps the local demand when the task service is not configured', async (t)
   const { call } = await app(t);
   const id = '0999ea07-7aa7-468b-8b12-7c6e3a74369a';
   const path = 'personal/needs/' + id + '/publish';
-  assert.match((await call(path, { draft: { title: '留在本机的需求' } }, 503)).error, /需求已保存/);
+  assert.match((await call(path, { draft: { title: '留在本机的需求', details: { spacetime } } }, 503)).error, /需求已保存/);
   assert.equal((await call('personal/needs'))[0].id, id);
+});
+
+test('keeps legacy items editable and saves incomplete spacetime drafts without publishing them', async (t) => {
+  const { call, desk } = await app(t, { tasks: { submit: () => assert.fail('Pushed incomplete spacetime') } });
+  for (const kind of ['needs', 'services', 'products', 'skills']) {
+    const item = desk.savePersonal(kind, { title: '旧条目' });
+    const path = 'personal/' + kind;
+    const [legacy] = await call(path);
+    assert.equal(legacy.details.spacetime, undefined);
+    const edited = await call(path + '/' + item.id, { ...legacy, title: '编辑后的旧条目' }, 200, 'PUT');
+    assert.equal(edited.details.spacetime, undefined);
+    assert.deepEqual(await call(path), [edited]);
+    assert.match((await call('publications', { kind, id: item.id }, 400)).error, /补全具体时间和地点/);
+  }
+
+  const id = randomUUID();
+  const partial = { startsAt: spacetime.startsAt, timezone: spacetime.timezone, location: { mode: 'onsite', label: '西湖区' } };
+  const draft = { title: '尚待确认的服务', details: { spacetime: partial } };
+  assert.match((await call('publications', { kind: 'services', id, item: draft }, 400)).error, /已保存.*补全具体时间和地点/);
+  const saved = desk.getPersonal('services', id);
+  assert.equal(saved.details.spacetime.startsAt, partial.startsAt);
+  assert.equal(saved.details.spacetime.location.label, '西湖区');
+  assert.equal(saved.publicationTaskId, undefined);
+  const missingCoordinates = { ...spacetime, location: { mode: 'delivery', regionCode: '330106' } };
+  const item = { ...draft, details: { spacetime: missingCoordinates } };
+  assert.match((await call('publications', { kind: 'services', id, item }, 400)).error, /必须填写经纬度/);
 });
 
 test('drafts, publishes and lists services, products and skills from the same Agent conversation', async (t) => {
   const fixtures = {
     services: {
       title: '上门调试', category: '网络', description: '提供家庭网络调试。',
-      details: { priceCents: 12500, unit: '次' },
+      details: { priceCents: 12500, unit: '次', spacetime },
     },
     products: {
       title: '便携路由器', category: '电子设备', description: '轻便路由器，附充电线。',
-      details: { priceCents: 15050, stock: 0 },
+      details: { priceCents: 15050, stock: 0, spacetime },
     },
-    skills: { title: '摄影', category: '兴趣', description: '拍摄街景。', details: {}, status: 'proficient' },
+    skills: { title: '摄影', category: '兴趣', description: '拍摄街景。', details: { spacetime }, status: 'proficient' },
   };
   const published = new Map();
   const summaryPrompts = [];
@@ -249,7 +280,7 @@ test('keeps concurrent edits intact and treats matching publication retries as s
       return { created: true, task: { ...input, id: 'redis-item', publication } };
     } },
   });
-  const original = { title: '旧商品', status: 'draft', details: { stock: 2 } };
+  const original = { title: '旧商品', status: 'draft', details: { stock: 2, spacetime } };
   const item = desk.savePersonal('products', original);
   const path = 'personal/products/' + item.id + '/publish';
   beforeSubmit = () => desk.savePersonal('products', { ...original, title: '已编辑的商品' }, item.id);
@@ -280,7 +311,7 @@ test('publishes all personal types through one structured API and updates their 
       },
     },
   });
-  const skill = { title: '咖啡拉花', description: '练习心形。', status: 'expert', details: {} };
+  const skill = { title: '咖啡拉花', description: '练习心形。', status: 'expert', details: { spacetime } };
   await call('publications', { kind: ['skills'], id: randomUUID(), item: skill }, 404);
   await call('publications', { kind: 'skills', item: skill }, 400);
   await call('publications', { kind: 'skills', id: 'invalid', item: skill }, 400);
@@ -289,9 +320,9 @@ test('publishes all personal types through one structured API and updates their 
   await call('publications', { kind: 'products', id: randomUUID(), item: { title: '路由器', details: { stock: '1' } } }, 400);
   assert.equal(backend.size, 0);
   const items = {
-    needs: { title: '家庭布线', description: '两间房布线。', status: 'pending', details: { budgetCents: 30000, deadline: '2028-01-02' } },
-    products: { title: '网线', description: '五米长。', details: { priceCents: 1899, stock: 2 } },
-    services: { title: '网络调试', description: '诊断连接故障。', details: { priceCents: 20000, unit: '次' } },
+    needs: { title: '家庭布线', description: '两间房布线。', status: 'pending', details: { budgetCents: 30000, deadline: '2028-01-02', spacetime } },
+    products: { title: '网线', description: '五米长。', details: { priceCents: 1899, stock: 2, spacetime } },
+    services: { title: '网络调试', description: '诊断连接故障。', details: { priceCents: 20000, unit: '次', spacetime } },
     skills: skill,
   };
   const ids = {};
@@ -390,7 +421,7 @@ test('checks service publications on schedule and restores drafts only after con
       },
     },
   });
-  const item = desk.savePersonal('services', { title: '家庭网络调试' });
+  const item = desk.savePersonal('services', { title: '家庭网络调试', details: { spacetime } });
   const legacy = desk.savePersonal('services', { title: '旧版服务', status: 'available' });
   const paused = desk.savePersonal('services', { title: '已暂停的服务', status: 'paused' });
   const version = createHash('sha256').update(JSON.stringify([legacy.title, legacy.title + '\n类型 服务'])).digest('hex').slice(0, 32);
@@ -443,7 +474,7 @@ test('keeps local publication status current when a check overlaps republishing 
     clock: () => now,
     tasks: { find: () => find(), submit: () => submit() },
   });
-  const item = desk.savePersonal('services', { title: '待重复发布的服务' });
+  const item = desk.savePersonal('services', { title: '待重复发布的服务', details: { spacetime } });
   const path = 'personal/services/' + item.id + '/publish';
   await call(path, {}, 201);
   desk.tick();

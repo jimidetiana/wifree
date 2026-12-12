@@ -1,0 +1,118 @@
+# WiFree 共享池服务器专用 Compose（试用机 / 正式机通用）
+# 只跑池子：共享后台 + Redis + 网关 + 监控。不跑个人工作站，
+# 因此不构建前端，2 核 2G 也够用。放在仓库根目录使用：
+#   docker compose -f compose.pool.yml up -d --build
+# 前置条件：同目录 .env 里有 AGENT_DESK_EXCHANGE_KEY（64 位小写十六进制），
+# 可选 WIFREE_SHELL_ADMIN_TOKEN（监控操作令牌，至少 16 字符）。
+# 默认网关只绑本机回环；确认要对外后在 .env 设 POOL_BIND=0.0.0.0，
+# 并在云安全组里只放行 4181（最好先只放行你自己的 IP）。
+name: wifree-pool
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    user: redis
+    command:
+      - redis-server
+      - --bind
+      - 0.0.0.0
+      - --protected-mode
+      - "no"
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - redis-data:/data
+    networks: [pool]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-e", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    mem_limit: 384m
+    restart: unless-stopped
+
+  shared-backend:
+    build:
+      context: .
+      target: shared-backend
+    environment:
+      AGENT_DESK_EXCHANGE_HOST: 0.0.0.0
+      AGENT_DESK_EXCHANGE_PORT: "4180"
+      AGENT_DESK_EXCHANGE_DATA_DIR: /var/lib/wifree/data
+      AGENT_DESK_EXCHANGE_KEY: &exchange-key "${AGENT_DESK_EXCHANGE_KEY:?请在 .env 设置 AGENT_DESK_EXCHANGE_KEY（64 位小写十六进制）}"
+      AGENT_DESK_REDIS_URL: redis://redis:6379
+    # 不映射到宿主机：外部只能经网关进来，不能绕过壳子
+    volumes:
+      - exchange-data:/var/lib/wifree
+    networks: [pool]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4180/api/tasks/health').then(response => process.exit(response.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: 512m
+    restart: unless-stopped
+
+  gateway:
+    image: node:24-bookworm-slim
+    user: node
+    command: ["node", "/shell/start-gateway.js"]
+    environment:
+      WIFREE_SHELL_GATEWAY_HOST: 0.0.0.0
+      WIFREE_SHELL_GATEWAY_PORT: "4181"
+      WIFREE_SHELL_UPSTREAM: http://shared-backend:4180
+      AGENT_DESK_EXCHANGE_KEY: *exchange-key
+    volumes:
+      - ./backend-shell:/shell:ro
+    ports:
+      - "${POOL_BIND:-127.0.0.1}:4181:4181"
+    networks: [pool, edge]
+    depends_on:
+      shared-backend:
+        condition: service_healthy
+    mem_limit: 256m
+    restart: unless-stopped
+
+  monitor:
+    image: node:24-bookworm-slim
+    user: node
+    command: ["node", "/shell/start-monitor.js"]
+    environment:
+      WIFREE_SHELL_MONITOR_HOST: 0.0.0.0
+      WIFREE_SHELL_MONITOR_PORT: "4182"
+      WIFREE_SHELL_UPSTREAM: http://shared-backend:4180
+      WIFREE_SHELL_ADMIN_TOKEN: "${WIFREE_SHELL_ADMIN_TOKEN:-}"
+    volumes:
+      - ./backend-shell:/shell:ro
+    # 监控无只读鉴权，永远只绑回环，远程看走 SSH 隧道
+    ports:
+      - "127.0.0.1:4182:4182"
+    networks: [pool, edge]
+    depends_on:
+      shared-backend:
+        condition: service_healthy
+    mem_limit: 256m
+    restart: unless-stopped
+
+networks:
+  # pool 为内部网：Redis 和共享后台没有对外通道
+  pool:
+    internal: true
+  # edge 只给网关/监控用，承载端口映射
+  edge: {}
+
+volumes:
+  redis-data:
+  exchange-data:

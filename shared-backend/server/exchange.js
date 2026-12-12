@@ -1,10 +1,11 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { exchangeMessageLimit } from '@wifree/shared/exchange.js';
-import { publicationIdPattern } from '@wifree/shared/personal.js';
+import { personalPublications, publicationIdPattern } from '@wifree/shared/personal.js';
 import { tokenPattern } from '@wifree/shared/credentials.js';
 import { exchangeRoutes } from '@wifree/shared/exchange-routes.js';
 import { createRoutedServer } from '@wifree/shared/http.js';
 import { normalizePersonalItem, requirePublication } from '@wifree/shared/personal-item.js';
+import { isUnixMillis, matchesSpacetime, regionCodePattern } from '@wifree/shared/spacetime.js';
 import { taskRoutes } from '@wifree/shared/tasks.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 
@@ -45,6 +46,56 @@ function publisherPublication(task) {
   return Boolean(task.publisher && task.publicationJson);
 }
 
+const matchParameters = ['kind', 'from', 'to', 'lat', 'lng', 'radiusKm', 'region'];
+const publicationParameters = new Set(['q', 'limit', 'cursor', ...matchParameters]);
+
+function queryMillis(query, key) {
+  const value = query.get(key);
+  if (value == null) return null;
+  const number = Number(value);
+  if (!/^-?\d+$/.test(value) || !isUnixMillis(number)) throw new InputError(key + ' 应为有效的 Unix 毫秒整数。');
+  return number;
+}
+
+function queryNumber(query, key, min, max) {
+  const value = query.get(key);
+  if (value == null) return null;
+  const number = Number(value);
+  if (!/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) || !Number.isFinite(number) || number < min || number > max) {
+    throw new InputError(key + ' 应为 ' + min + ' 到 ' + max + ' 之间的数字。');
+  }
+  return number;
+}
+
+function publicationFilter(query) {
+  const seen = new Set();
+  for (const key of query.keys()) {
+    if (!publicationParameters.has(key) || seen.has(key)) throw new InputError('发布查询包含不支持或重复的参数。');
+    seen.add(key);
+  }
+  if (!matchParameters.some((key) => seen.has(key))) return publisherPublication;
+
+  const kind = query.get('kind');
+  if (kind != null && !Object.hasOwn(personalPublications, kind)) throw new InputError('请选择有效的发布类型。');
+  const from = queryMillis(query, 'from');
+  const to = queryMillis(query, 'to');
+  if (from != null && to != null && from > to) throw new InputError('from 不能晚于 to。');
+  const lat = queryNumber(query, 'lat', -90, 90);
+  const lng = queryNumber(query, 'lng', -180, 180);
+  const radiusKm = queryNumber(query, 'radiusKm', 0.1, 500);
+  const distanceParameters = [lat, lng, radiusKm].filter((value) => value != null).length;
+  if (distanceParameters && distanceParameters !== 3) throw new InputError('距离筛选需要同时填写 lat、lng 和 radiusKm。');
+  const region = query.get('region');
+  if (region != null && !regionCodePattern.test(region)) throw new InputError('region 应为 2 到 12 位数字的区域前缀。');
+
+  const filter = { from, to, lat, lng, radiusKm, region };
+  return (task) => {
+    if (!publisherPublication(task)) return false;
+    const publication = JSON.parse(task.publicationJson);
+    return (kind == null || kind === publication.kind) && matchesSpacetime(publication.item?.details?.spacetime, filter);
+  };
+}
+
 function serviceFor(store, tasks, actor) {
   function contact(id) {
     const result = store.contact(id, actor.id);
@@ -57,7 +108,7 @@ function serviceFor(store, tasks, actor) {
       return { enabled: true, self: actor };
     },
     publications(query) {
-      return tasks.list(query, publisherPublication);
+      return tasks.list(query, publicationFilter(query));
     },
     contacts() {
       return store.contacts(actor.id);
@@ -101,9 +152,10 @@ function publish(tasks, body, actor) {
   const { kind, id, item } = jsonObject(body.publication, '发布内容');
   requirePublication(kind);
   const localId = field(id, '条目编号', 64, { required: true });
-  const fields = jsonObject(item, '条目内容');
-  normalizePersonalItem(kind, fields);
-  return tasks.submit(jsonObject(body.input, '任务内容'), { kind, id: localId, item: fields }, actor);
+  const input = jsonObject(item, '条目内容');
+  const { status, ...fields } = normalizePersonalItem(kind, input, { requireSpacetime: true });
+  const publication = { kind, id: localId, item: { ...fields, ...(input.status == null ? {} : { status }) } };
+  return tasks.submit(jsonObject(body.input, '任务内容'), publication, actor);
 }
 
 export function createExchangeServer(store, tasks, key) {

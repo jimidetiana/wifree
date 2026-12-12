@@ -1,0 +1,20 @@
+{
+  "bin": {
+    "wifree-pool-mcp": "./mcp-server.js"
+  },
+  "dependencies": {
+    "@wifree/shared": "1.0.0"
+  },
+  "description": "WiFree 共享池插件：池目录、池对接、信息发布与获取，供任何智能体通过 MCP 或代码调用。",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "exports": {
+    "./core.js": "./core.js",
+    "./mcp-server.js": "./mcp-server.js"
+  },
+  "name": "@wifree/pool-plugin",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0"
+}

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  ArrowRight, Bell, Bot, CalendarClock, Cable, CheckCheck, ChevronRight, Pencil, Play, Plus, Settings2, Trash2,
+  ArrowRight, Bell, Bot, CalendarClock, Cable, CheckCheck, ChevronRight, Pencil, Play, Plus, Trash2,
 } from 'lucide-react';
 import { api } from './api.js';
 import {
@@ -11,7 +11,7 @@ import {
 export function ConnectionsPage({ providers, edit, remove }) {
   return (
     <>
-      <PageHeader title="API 接入" description="配置模型端点，在 Agent 中复用连接。">
+      <PageHeader title="模型连接" description="配置模型端点，供个人 AI 使用。">
         <Button icon={Plus} onClick={() => edit('provider')}>添加连接</Button>
       </PageHeader>
       {providers.length ? (
@@ -48,7 +48,7 @@ export function ConnectionsPage({ providers, edit, remove }) {
 export function AgentsPage({ agents, providers, edit, remove, navigate }) {
   return (
     <>
-      <PageHeader title="Agent" description="为每个 Agent 配置模型与系统提示词。">
+      <PageHeader title="个人 AI" description="配置个人 AI 的模型与系统提示词。">
         <Button icon={Plus} onClick={() => edit('agent')}>新建 Agent</Button>
       </PageHeader>
       {agents.length ? (
@@ -143,7 +143,7 @@ export function SchedulesPage({ state, edit, remove, refresh, flash }) {
   );
 }
 
-export function InboxPage({ state, edit, openRun, refresh, flash }) {
+export function InboxPage({ state, openRun, refresh, flash }) {
   const [reading, setReading] = useState(false);
   async function markRead(id) {
     try {
@@ -160,12 +160,11 @@ export function InboxPage({ state, edit, openRun, refresh, flash }) {
   }
   const deliveryStatus = { sent: 'delivered', pending: 'pending', failed: 'deliveryFailed' };
   return (
-    <>
-      <PageHeader title="消息中心" description={state.unread ? state.unread + ' 条未读消息' : '查看定时任务发送的结果。'}>
-        <Button icon={Settings2} variant="secondary" onClick={() => edit('notifications')}>通知设置</Button>
+    <section className="panel inbox-panel">
+      <div className="panel-heading messages-heading">
+        <div><h2>任务通知</h2><p>{state.unread ? state.unread + ' 条未读通知' : '查看定时任务发送的结果。'}</p></div>
         {state.unread > 0 && <Button icon={CheckCheck} variant="quiet" busy={reading} onClick={markAll}>全部已读</Button>}
-      </PageHeader>
-      <section className="panel inbox-panel">
+      </div>
         {state.notifications.length ? state.notifications.map((notice) => (
           <button className={'inbox-row' + (notice.readAt == null ? ' unread' : '')} key={notice.id} onClick={() => {
             openRun(notice.runId);
@@ -184,11 +183,8 @@ export function InboxPage({ state, edit, openRun, refresh, flash }) {
             <ChevronRight size={17} className="row-chevron" />
           </button>
         )) : (
-          <EmptyState icon={Bell} title="暂无消息" description="开启任务通知后，执行结果会发送到这里。">
-            <Button icon={Settings2} variant="secondary" onClick={() => edit('notifications')}>配置推送渠道</Button>
-          </EmptyState>
+          <EmptyState icon={Bell} title="暂无任务通知" description="可在「设置」中配置推送渠道。" compact />
         )}
-      </section>
-    </>
+    </section>
   );
 }

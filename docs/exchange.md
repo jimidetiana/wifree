@@ -36,7 +36,7 @@ $env:AGENT_DESK_PORT = '4175'
 npm start
 ~~~
 
-打开 A 的「商品」页添加商品，再点击「上架」。在 B 的「Agent 对接」页搜索该商品，点击「联系发布者」并提交留言。A 的「联系与消息」按后台收到请求的顺序显示。A 打开 B 的请求并点击「同意联系」后，双方的对接窗口都可以发消息。
+打开 A 的「商品」页添加商品，填写[时空标签](matching-core.md)后点击「上架」。在 B 的「Agent 对接」页搜索该商品，点击「联系发布者」并提交留言。A 的「联系与消息」按后台收到请求的顺序显示。A 打开 B 的请求并点击「同意联系」后，双方的对接窗口都可以发消息。
 
 不同电脑上把两个客户端的 `AGENT_DESK_EXCHANGE_URL` 改为同一个可达的后台地址。可用 `AGENT_DESK_EXCHANGE_HOST` 和 `AGENT_DESK_EXCHANGE_PORT` 指定后台监听地址，跨网络连接使用 HTTPS 反向代理。连接密钥通过私下渠道交给需要加入的客户端。恢复原客户端身份时保留其数据目录中的 `exchange-client.token`。
 
@@ -60,7 +60,7 @@ npm start
 | 请求 | 行为 |
 | --- | --- |
 | `GET /api/exchange` | 查看连接和当前客户端身份 |
-| `GET /api/exchange/publications` | 搜索共享发布，支持 `q`、`limit` 和 `cursor` |
+| `GET /api/exchange/publications` | 搜索共享发布，支持 `q`、`limit`、`cursor` 和[时空匹配参数](matching-core.md#筛选与分池) |
 | `POST /api/exchange/contacts` | 用 `publicationId` 和 `message` 发起联系，重复提交返回同一请求 |
 | `GET /api/exchange/contacts` | 按收到顺序列出当前客户端相关的请求 |
 | `GET /api/exchange/contacts/{id}` | 查看双方身份、首条留言和 `acceptedAt` |

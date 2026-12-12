@@ -1,32 +1,37 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, Bot, Cable, CalendarClock, ChevronRight, CircleAlert, CircleCheck, Database, Handshake, LayoutGrid, MessageCircle, Orbit, RefreshCw, Search, UserRound,
+  Bell, CircleAlert, CircleCheck, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, UserRound,
 } from 'lucide-react';
 import { api } from './api.js';
-import { Dashboard } from './dashboard.jsx';
 import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './editors.jsx';
-import { ExchangePage } from './exchange.jsx';
+import { useExchangeInbox } from './exchange-inbox.js';
+import { ExchangePage, poolTabs } from './exchange.jsx';
 import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './pages.jsx';
-import { PersonalPage, PersonalShortcuts, personalLinks } from './personal.jsx';
+import { PersonalPage, personalTabs } from './personal.jsx';
 import { PublicationStatusDialog } from './publication.jsx';
-import { Button, IconButton, PageHeader } from './ui.jsx';
+import { Button, SectionTabs, UnreadCount } from './ui.jsx';
 import { ChatPage, RunDialog } from './workspace.jsx';
 
-const workspaceSections = [
-  { id: 'overview', label: '概览', icon: LayoutGrid },
+const sections = [
   { id: 'chat', label: '对话', icon: MessageCircle },
-  { id: 'exchange', label: 'Agent 对接', shortLabel: '对接', icon: Handshake },
-  { id: 'connections', label: 'API 接入', icon: Cable },
-  { id: 'agents', label: 'Agent', icon: Bot },
-  { id: 'schedules', label: '定时任务', icon: CalendarClock },
-  { id: 'inbox', label: '消息中心', icon: Bell },
+  { id: 'personal', label: '我的', icon: UserRound },
+  { id: 'pool', label: '池子', icon: Handshake },
+  { id: 'settings', label: '设置', icon: Settings2 },
 ];
-const personalHome = { id: 'personal', label: '个人管理', shortLabel: '个人', icon: UserRound };
-const sections = [...workspaceSections, personalHome, ...personalLinks];
+const settingsTabs = [
+  { id: 'connections', label: '模型连接' },
+  { id: 'agents', label: '个人 AI' },
+  { id: 'schedules', label: '定时任务' },
+];
+const sectionTabs = { personal: personalTabs, pool: poolTabs, settings: settingsTabs };
+const legacyRoutes = {
+  overview: 'chat', needs: 'personal/needs', skills: 'personal/abilities', services: 'personal/abilities',
+  products: 'personal/products', exchange: 'pool', inbox: 'pool/messages',
+  connections: 'settings/connections', agents: 'settings/agents', schedules: 'settings/schedules',
+};
 const initialState = {
   providers: [], agents: [], schedules: [], runs: [], notifications: [], unread: 0,
   settings: { enabled: false, hasUrl: false, channel: 'generic', chatId: '' },
-  personalCounts: {},
   exchangeEnabled: false,
 };
 const desktopKey = 'agent-desk-browser-notifications';
@@ -36,63 +41,46 @@ const savedMessages = {
 };
 
 function readHash() {
-  const [section, id] = window.location.hash.slice(1).split('/');
-  if (!sections.some((item) => item.id === section)) return { section: 'overview', id: null };
-  if (section === 'agents' && id) return { section: 'chat', id };
-  return { section, id: section === 'chat' ? id || null : null };
+  const [name, detail] = window.location.hash.slice(1).split('/');
+  if (name === 'agents' && detail) return { section: 'chat', id: detail };
+  const [section, tab] = Object.hasOwn(legacyRoutes, name) ? legacyRoutes[name].split('/') : [name, detail];
+  if (Object.hasOwn(sectionTabs, section)) {
+    const tabs = sectionTabs[section];
+    return { section, tab: tabs.find(({ id }) => id === tab)?.id ?? tabs[0].id };
+  }
+  return { section: 'chat', id: section === 'chat' && detail ? detail : null };
 }
 
-function NavigationLink({ item: { id, label, shortLabel, icon: Icon }, section, parentActive = false, className = '' }) {
-  const current = section === id;
-  return (
-    <a className={'nav-item ' + className + (current || parentActive ? ' active' : '')} href={'#' + id}
-      aria-label={shortLabel ? label : undefined} aria-current={current ? 'page' : parentActive ? 'location' : undefined}>
-      <Icon size={19} strokeWidth={1.8} /><span>{shortLabel ?? label}</span>
-    </a>
-  );
-}
-
-function Sidebar({ section, isPersonal }) {
+function Sidebar({ section, unread }) {
   return (
     <aside className="sidebar">
-      <a className="brand" href="#overview" aria-label="Agent Desk 概览">
+      <a className="brand" href="#chat" aria-label="Agent Desk 对话">
         <span className="brand-icon"><Orbit size={25} strokeWidth={1.9} /></span>
         <span>Agent Desk</span>
       </a>
       <nav className="side-navigation" aria-label="工作区">
-        <div className="nav-group">
-          <span className="nav-heading">工作区</span>
-          {workspaceSections.map((item) => <NavigationLink key={item.id} item={item} section={section} />)}
-          <NavigationLink item={personalHome} section={section} parentActive={isPersonal} className="nav-personal-entry" />
-        </div>
-        <div className="nav-group personal-nav">
-          <a href="#personal" className="nav-heading nav-heading-link" aria-current={section === 'personal' ? 'page' : undefined}>个人管理</a>
-          {personalLinks.map((item) => <NavigationLink key={item.id} item={item} section={section} />)}
-        </div>
+        {sections.map(({ id, label, icon: Icon }) => (
+          <a key={id} className={'nav-item' + (section === id ? ' active' : '')} href={'#' + id}
+            aria-current={section === id ? 'page' : undefined}>
+            <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
+            {id === 'pool' && <UnreadCount count={unread} />}
+          </a>
+        ))}
       </nav>
       <div className="sidebar-bottom">
-        <div className="local-card"><Database size={19} /><div><strong>本地存储</strong><small>数据保存在此设备</small></div></div>
+        <div className="local-card"><Database size={18} /><div><strong>本地运行</strong><small>数据在自己手里</small></div></div>
       </div>
     </aside>
   );
 }
 
-function Topbar({ section, agent, connection, unread, navigate }) {
+function Topbar({ section, connection }) {
   const current = sections.find((item) => item.id === section);
   const connectionLabel = { connected: '本地运行', connecting: '正在连接', offline: '服务离线' }[connection];
   return (
     <header className="topbar">
-      <div className="breadcrumbs" aria-label="当前位置">
-        <a href="#overview" className="crumb-home">工作台</a><ChevronRight size={14} />
-        {agent ? <><a href="#chat">对话</a><ChevronRight size={14} /><strong>{agent.name}</strong></> : <strong>{current.label}</strong>}
-      </div>
-      <div className="topbar-actions">
-        <span className={'connection-state ' + connection}><span />{connectionLabel}</span>
-        <span className="topbar-divider" />
-        <IconButton icon={Bell} label={unread ? '消息中心，' + unread + ' 条未读' : '打开消息中心'} className="topbar-bell" onClick={() => navigate('inbox')}>
-          {unread > 0 && <span className="bell-indicator" />}
-        </IconButton>
-      </div>
+      <strong>{current.label}</strong>
+      <span className={'connection-state ' + connection}><span />{connectionLabel}</span>
     </header>
   );
 }
@@ -100,6 +88,7 @@ function Topbar({ section, agent, connection, unread, navigate }) {
 export function App() {
   const [route, setRoute] = useState(readHash);
   const [state, setState] = useState(initialState);
+  const inbox = useExchangeInbox(state.exchangeEnabled);
   const [connection, setConnection] = useState('connecting');
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState(null);
@@ -153,7 +142,7 @@ export function App() {
       const notification = new Notification(newest.title, { body: newest.message, tag: newest.id });
       notification.onclick = () => {
         window.focus();
-        window.location.hash = 'inbox';
+        window.location.hash = 'pool/messages';
         notification.close();
       };
     } catch {
@@ -200,14 +189,14 @@ export function App() {
   async function onSaved(saved) {
     await refresh();
     if (modal.after === 'schedule') {
-      navigate('schedules');
+      navigate('settings/schedules');
       setModal((current) => current === modal ? { kind: 'schedule', selectedAgentId: saved.id } : current);
     } else {
       setModal((current) => current === modal ? null : current);
-      if (modal.kind === 'provider') navigate('connections');
+      if (modal.kind === 'provider') navigate('settings/connections');
       if (modal.kind === 'agent' && !modal.item) navigate('chat/' + saved.id);
-      if (modal.kind === 'schedule') navigate('schedules');
-      if (modal.kind === 'delete' && modal.resource === 'agent' && route.id === modal.item.id) navigate('agents');
+      if (modal.kind === 'schedule') navigate('settings/schedules');
+      if (modal.kind === 'delete' && modal.resource === 'agent' && route.id === modal.item.id) navigate('settings/agents');
     }
     flash(savedMessages[modal.kind]);
   }
@@ -220,41 +209,41 @@ export function App() {
     localStorage.setItem(desktopKey, String(enabled));
   }
 
-  const { section, id } = route;
-  const isPersonal = personalLinks.some((item) => item.id === section);
+  const { section, tab, id } = route;
   const agent = section === 'chat' ? state.agents.find((item) => item.id === id)
     ?? state.agents.find((item) => state.providers.some((provider) => provider.id === item.providerId))
     ?? state.agents[0] : undefined;
   const common = { edit, remove, navigate, refresh, flash, openPublication };
   const editorProps = { item: modal?.item, onClose, onSaved };
   const ToastIcon = toast?.error ? CircleAlert : CircleCheck;
+  const unread = state.unread + inbox.unread;
 
   return (
     <div className="shell">
-      <Sidebar section={section} isPersonal={isPersonal} />
+      <Sidebar section={section} unread={unread} />
       <div className="main-shell">
-        <Topbar {...{ section, agent, connection, navigate }} unread={state.unread} />
+        <Topbar section={section} connection={connection} />
         <main className="content">
           {connection === 'offline' && (
             <div className="offline-banner" role="alert"><CircleAlert size={18} />
               <span>无法连接到本地服务。</span><Button variant="quiet" icon={RefreshCw} onClick={refresh}>重试</Button>
             </div>
           )}
-          {section === 'overview' && <Dashboard state={state} navigate={navigate} edit={edit} openRun={openRun} />}
           {section === 'chat' && <ChatPage agents={state.agents} providers={state.providers} schedules={state.schedules}
             agent={agent} exchangeEnabled={state.exchangeEnabled} {...common} />}
-          {section === 'exchange' && <ExchangePage />}
-          {section === 'connections' && <ConnectionsPage providers={state.providers} {...common} />}
-          {section === 'agents' && <AgentsPage agents={state.agents} providers={state.providers} {...common} />}
-          {section === 'schedules' && <SchedulesPage state={state} {...common} />}
-          {section === 'inbox' && <InboxPage state={state} openRun={openRun} {...common} />}
-          {section === 'personal' && <>
-            <PageHeader title="个人管理">
-              <Button icon={Search} variant="secondary" onClick={() => openPublication()}>查询发布状态</Button>
-            </PageHeader>
-            <PersonalShortcuts counts={state.personalCounts} />
+          {section === 'personal' && <PersonalPage key={tab} tab={tab} {...common} />}
+          {section === 'pool' && <ExchangePage tab={tab} inbox={inbox} unread={unread}>
+            <InboxPage state={state} openRun={openRun} {...common} />
+          </ExchangePage>}
+          {section === 'settings' && <>
+            <div className="section-switcher">
+              <SectionTabs section="settings" label="设置分类" active={tab} tabs={settingsTabs} />
+              <Button icon={Bell} variant="quiet" onClick={() => edit('notifications')}>通知设置</Button>
+            </div>
+            {tab === 'connections' && <ConnectionsPage providers={state.providers} {...common} />}
+            {tab === 'agents' && <AgentsPage agents={state.agents} providers={state.providers} {...common} />}
+            {tab === 'schedules' && <SchedulesPage state={state} {...common} />}
           </>}
-          {isPersonal && <PersonalPage key={section} kind={section} {...common} />}
         </main>
       </div>
       {modal?.kind === 'provider' && <ProviderEditor {...editorProps} />}
