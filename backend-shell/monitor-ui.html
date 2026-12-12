@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WiFree 监控管理</title>
+  <style>
+    :root { font: 16px/1.5 system-ui, sans-serif; color: #172235; background: #f3f5f9; }
+    body { box-sizing: border-box; max-width: 70rem; margin: auto; padding: 1.5rem; }
+    h1 { margin: 0; font-size: 2rem; }
+    h2 { margin: 0 0 .75rem; font-size: 1.15rem; }
+    .muted { color: #455368; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 1rem; }
+    section { background: #fff; border: 1px solid #dce2ec; border-radius: .75rem; padding: 1rem 1.25rem; }
+    .events-card { margin-top: 1rem; }
+    dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .45rem 1rem; margin: 0; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    .badge { display: inline-block; border-radius: 1rem; padding: .15rem .7rem; font-weight: 700; }
+    .badge[data-state="unknown"] { background: #fef3c7; color: #78350f; }
+    .badge[data-state="up"] { background: #dcfce7; color: #14532d; }
+    .badge[data-state="down"] { background: #fee2e2; color: #991b1b; }
+    .controls { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+    input, button { font: inherit; padding: .35rem .65rem; border: 1px solid #8291a9; border-radius: .4rem; }
+    input { display: block; box-sizing: border-box; margin-top: .25rem; max-width: 100%; }
+    button { background: #fff; color: #172235; cursor: pointer; }
+    button:disabled { color: #536175; background: #f3f5f9; cursor: default; }
+    pre, td { overflow-wrap: anywhere; white-space: pre-wrap; }
+    .event-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: .45rem .65rem; border-bottom: 1px solid #e5e9f0; vertical-align: top; }
+    th { background: #f3f5f9; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>WiFree 监控管理</h1>
+    <p id="status-feedback" class="muted" role="status">正在读取后台状态…</p>
+  </header>
+  <main>
+    <div class="grid">
+      <section>
+        <h2>后台健康 <span id="health" class="badge" data-state="unknown">未知</span></h2>
+        <dl>
+          <dt>上游地址</dt><dd id="upstream">—</dd>
+          <dt>监控运行时间</dt><dd id="uptime">—</dd>
+          <dt>最近探活</dt><dd id="last-checked">—</dd>
+          <dt>响应耗时</dt><dd id="latency">—</dd>
+          <dt>连续失败次数</dt><dd id="failures">—</dd>
+          <dt>最近成功</dt><dd id="last-success">—</dd>
+          <dt>最近失败</dt><dd id="last-failure">—</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>自动重启</h2>
+        <dl>
+          <dt>自动重启状态</dt><dd id="paused">—</dd>
+          <dt>重启命令</dt><dd id="command">—</dd>
+          <dt>执行状态</dt><dd id="restart-progress">—</dd>
+          <dt>冷却剩余</dt><dd id="cooldown">—</dd>
+          <dt>窗口内次数 / 上限</dt><dd id="window">—</dd>
+          <dt>熔断</dt><dd id="circuit">—</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>池子统计</h2>
+        <pre id="pools">待接入分池统计</pre>
+      </section>
+      <section>
+        <h2>管理操作</h2>
+        <p id="admin-hint" class="muted">正在读取操作状态…</p>
+        <label for="admin-token">管理令牌</label>
+        <input id="admin-token" type="password" autocomplete="off" disabled>
+        <div class="controls">
+          <button id="restart-button" type="button" disabled>立即重启</button>
+          <button id="pause-button" type="button" disabled>暂停自动重启</button>
+          <button id="resume-button" type="button" disabled>恢复自动重启</button>
+        </div>
+        <p id="action-feedback" role="status"></p>
+      </section>
+    </div>
+    <section class="events-card">
+      <h2>最近事件</h2>
+      <div class="event-scroll">
+        <table>
+          <thead><tr><th scope="col">时间</th><th scope="col">类型</th><th scope="col">详情</th></tr></thead>
+          <tbody id="events"><tr><td colspan="3">暂无事件</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const text = (id, value) => { byId(id).textContent = value; };
+    const tokenInput = byId('admin-token');
+    const tokenKey = 'wifree-monitor-admin-token';
+    const disabledHint = '操作未启用：设置至少 16 字符的 WIFREE_SHELL_ADMIN_TOKEN 后重启监控进程。';
+    const eventLabels = {
+      probe_status: '健康状态变化', restart_started: '开始重启', restart_succeeded: '重启成功',
+      restart_failed: '重启失败', restart_skipped: '跳过重启', circuit_open: '熔断打开',
+      circuit_closed: '熔断恢复', alert_succeeded: '告警已发送', alert_failed: '告警发送失败',
+      auto_restart_paused: '暂停自动重启', auto_restart_resumed: '恢复自动重启',
+    };
+    const restartConflicts = { not_configured: '未配置重启命令。', in_progress: '正在执行重启。', cooldown: '仍在冷却中。' };
+    const actionMessages = { restart: '已开始重启，请查看最近事件了解结果。', pause: '已暂停自动重启。', resume: '已恢复自动重启。' };
+    let currentStatus = null;
+    let statusRequest;
+    let actionPending = false;
+
+    try { tokenInput.value = sessionStorage.getItem(tokenKey) ?? ''; } catch {}
+
+    function updateControls() {
+      tokenInput.disabled = !currentStatus?.adminActionsEnabled || actionPending;
+      const locked = tokenInput.disabled || !tokenInput.value;
+      const restart = currentStatus?.restart;
+      byId('restart-button').disabled = locked || !restart?.configured || currentStatus.restartInProgress || restart.cooldownRemainingMs > 0;
+      byId('pause-button').disabled = locked || currentStatus.autoRestartPaused;
+      byId('resume-button').disabled = locked || !currentStatus.autoRestartPaused;
+    }
+
+    tokenInput.addEventListener('input', () => {
+      try {
+        if (tokenInput.value) sessionStorage.setItem(tokenKey, tokenInput.value);
+        else sessionStorage.removeItem(tokenKey);
+      } catch {}
+      updateControls();
+    });
+
+    function renderHealth(status) {
+      byId('health').dataset.state = status === 'up' || status === 'down' ? status : 'unknown';
+      text('health', status === 'up' ? '正常' : status === 'down' ? '异常' : '未知');
+    }
+
+    function formatTime(value) {
+      return value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—';
+    }
+
+    function formatUptime(milliseconds) {
+      const seconds = Math.floor(milliseconds / 1000);
+      const days = Math.floor(seconds / 86400);
+      const hours = Math.floor(seconds / 3600) % 24;
+      const minutes = Math.floor(seconds / 60) % 60;
+      return `${days ? `${days} 天 ` : ''}${hours} 小时 ${minutes} 分 ${seconds % 60} 秒`;
+    }
+
+    function renderEvents(events) {
+      const entries = [...events].reverse();
+      const rows = entries.map((event) => {
+        const row = document.createElement('tr');
+        const label = Object.hasOwn(eventLabels, event.type) ? eventLabels[event.type] : event.type;
+        for (const value of [formatTime(event.time), label, JSON.stringify(event.details)]) {
+          const cell = document.createElement('td');
+          cell.textContent = value;
+          row.append(cell);
+        }
+        return row;
+      });
+      if (!rows.length) {
+        const row = document.createElement('tr');
+        const cell = document.createElement('td');
+        cell.colSpan = 3;
+        cell.textContent = '暂无事件';
+        row.append(cell);
+        rows.push(row);
+      }
+      byId('events').replaceChildren(...rows);
+    }
+
+    function renderStatus(status) {
+      renderHealth(status.status);
+      text('upstream', status.upstream);
+      text('uptime', formatUptime(status.uptimeMs));
+      text('last-checked', formatTime(status.lastCheckedAt));
+      text('latency', status.lastLatencyMs == null ? '—' : `${status.lastLatencyMs} ms`);
+      text('failures', status.consecutiveFailures);
+      text('last-success', formatTime(status.lastSuccessAt));
+      text('last-failure', formatTime(status.lastFailureAt));
+      text('paused', status.autoRestartPaused ? '已暂停' : '未暂停');
+      text('command', status.restart.configured ? '已配置' : '未配置');
+      text('restart-progress', status.restartInProgress ? '执行中' : '空闲');
+      text('cooldown', `${Math.ceil(status.restart.cooldownRemainingMs / 1000)} 秒`);
+      text('window', `${status.restart.windowCount} / ${status.restart.windowLimit}`);
+      text('circuit', status.restart.circuitOpen ? '已打开' : '未打开');
+      text('pools', status.pools?.total == null ? '待接入分池统计' : JSON.stringify(status.pools, null, 2));
+      text('admin-hint', status.adminActionsEnabled ? '令牌仅保存在当前会话；清空输入框即可移除。' : disabledHint);
+      renderEvents(status.events);
+    }
+
+    async function readStatus() {
+      try {
+        const response = await fetch('/status', { cache: 'no-store', redirect: 'error' });
+        if (!response.ok) throw new Error();
+        const status = await response.json();
+        renderStatus(status);
+        currentStatus = status;
+        text('status-feedback', '每 5 秒刷新 · 时间按浏览器时区显示');
+      } catch {
+        currentStatus = null;
+        renderHealth('unknown');
+        text('status-feedback', '无法读取监控状态，其余信息可能为上次读取结果。');
+        text('admin-hint', '暂时无法确认操作是否启用。');
+      }
+      updateControls();
+    }
+
+    function refreshStatus() {
+      statusRequest ??= readStatus().finally(() => { statusRequest = undefined; });
+      return statusRequest;
+    }
+
+    async function performAction(action) {
+      if (byId(`${action}-button`).disabled) return;
+      if (action === 'restart' && !window.confirm('确定要立即重启共享后台吗？')) return;
+      actionPending = true;
+      updateControls();
+      text('action-feedback', '正在提交操作…');
+      try {
+        const response = await fetch(`/actions/${action}`, {
+          method: 'POST', redirect: 'error', headers: { 'x-admin-token': tokenInput.value },
+        });
+        let message = '操作未成功，请稍后重试。';
+        if (response.ok) message = actionMessages[action];
+        else if (response.status === 401) message = '管理令牌错误，请重新输入。';
+        else if (response.status === 403) message = disabledHint;
+        else if (response.status === 409) {
+          const { reason } = await response.json();
+          if (Object.hasOwn(restartConflicts, reason)) message = restartConflicts[reason];
+        }
+        text('action-feedback', message);
+      } catch {
+        text('action-feedback', '无法确认操作结果，请查看最近事件。');
+      } finally {
+        await statusRequest;
+        await refreshStatus();
+        actionPending = false;
+        updateControls();
+      }
+    }
+
+    for (const action of ['restart', 'pause', 'resume']) {
+      byId(`${action}-button`).addEventListener('click', () => performAction(action));
+    }
+    refreshStatus();
+    setInterval(refreshStatus, 5000);
+  </script>
+</body>
+</html>

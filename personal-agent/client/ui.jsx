@@ -80,6 +80,27 @@ export function PageHeader({ title, description, children }) {
   );
 }
 
+export function UnreadCount({ count }) {
+  return count > 0 && (
+    <span className="unread-count">
+      <span aria-hidden="true">{count > 99 ? '99+' : count}</span>
+      <span className="sr-only">（{count} 条未读）</span>
+    </span>
+  );
+}
+
+export function SectionTabs({ section, label, active, tabs, unreadTab, unread }) {
+  return (
+    <nav className="section-tabs" aria-label={label}>
+      {tabs.map(({ id, label: text }) => (
+        <a key={id} href={'#' + section + '/' + id} aria-current={id === active ? 'page' : undefined}>
+          {text}{id === unreadTab && <UnreadCount count={unread} />}
+        </a>
+      ))}
+    </nav>
+  );
+}
+
 export function EmptyState({ icon, title, description, children, compact = false }) {
   return (
     <div className={'empty-state' + (compact ? ' compact' : '')}>

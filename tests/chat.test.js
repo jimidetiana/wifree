@@ -6,14 +6,19 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { publicationTool } from '@wifree/shared/personal.js';
+import { normalizeSpacetime } from '@wifree/shared/spacetime.js';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createStore } from '../personal-agent/server/store.js';
 import { InputError } from '@wifree/shared/validation.js';
 
 const model = { name: '测试模型', format: 'openai', endpoint: 'http://model.test/v1/chat/completions', model: 'fixture' };
+const spacetime = normalizeSpacetime({
+  startsAt: Date.UTC(2028, 0, 1, 1), endsAt: Date.UTC(2028, 0, 1, 3), timezone: 'Asia/Shanghai',
+  location: { mode: 'onsite', latitude: 30.276451, longitude: 120.123432 },
+}, { required: true });
 const service = {
   title: '家庭网络调试', description: '上门检查 Wi-Fi 掉线问题。', category: '网络',
-  details: { priceCents: 20000, unit: '次' },
+  details: { priceCents: 20000, unit: '次', spacetime },
 };
 const tool = (kind, item) => ({ tool: publicationTool, arguments: { kind, item } });
 
@@ -46,7 +51,9 @@ function fixture(t, responses, provider = model, tasks) {
 
 test('asks for missing service details and turns the next chat message into a reviewable draft', async (t) => {
   const { desk, agent, requests, send } = fixture(t, [
-    { ...tool('services', service), reply: '已帮你发布' },
+    { ...tool('services', {
+      ...service, description: service.description + '时空待确认。', details: { ...service.details, spacetime: null },
+    }), reply: '已帮你发布' },
   ]);
   const first = await send('请帮我发布一个服务');
   assert.deepEqual(first.chatAction, { kind: 'services', draft: null });
@@ -58,17 +65,20 @@ test('asks for missing service details and turns the next chat message into a re
   assert.equal(second.chatAction.kind, 'services');
   assert.equal(second.chatAction.draft.title, service.title);
   assert.equal(second.chatAction.draft.details.priceCents, 20000);
+  assert.equal(second.chatAction.draft.details.spacetime, null);
+  assert.match(second.chatAction.draft.description, /时空待确认/);
   assert.match(second.output, /确认发布/);
   assert.equal(desk.agentRuns(agent.id).at(-1).chatAction.draft.id, second.chatAction.draft.id);
   assert.equal(requests[0].temperature, 0);
   assert.match(requests[0].messages[0].content, /称呼我为用户[\s\S]*Agent Desk[\s\S]*发布服务[\s\S]*上轮在收集服务资料/);
   assert.match(requests[0].messages[0].content, /publish_personal_item/);
+  assert.match(requests[0].messages[0].content, /具体到时刻[\s\S]*不要编造经纬度[\s\S]*待确认/);
   assert.equal(requests[0].messages[1].content, '请帮我发布一个服务');
   assert.deepEqual(desk.listPersonal('services'), []);
 });
 
 test('validates a direct tool request before publishing and keeps the same draft for a redis retry', async (t) => {
-  const skill = { title: '咖啡拉花', description: '练习心形与树叶图案。', status: 'proficient', details: {} };
+  const skill = { title: '咖啡拉花', description: '练习心形与树叶图案。', status: 'proficient', details: { spacetime } };
   const published = [];
   let offline = true;
   const { desk, requests, send } = fixture(t, [tool('skills', { ...skill, details: { priceCents: 200 } }), tool('skills', skill)], model, {
@@ -137,7 +147,7 @@ test('finds already registered hobbies in chat and publishes the saved entry wit
   });
   assert.match((await send('帮我发布爱好')).output, /请告诉我特长或爱好的名称/);
   await send('我已经在工作台登记好了。');
-  const item = desk.savePersonal('skills', { title: '咖啡拉花', description: '练习心形图案。', status: 'proficient' });
+  const item = desk.savePersonal('skills', { title: '咖啡拉花', description: '练习心形图案。', status: 'proficient', details: { spacetime } });
   desk.savePersonal('skills', { title: '摄影', category: '兴趣' });
   const list = await send('已经登记了');
   assert.match(list.output, /2 条已登记/);
@@ -156,7 +166,7 @@ test('finds already registered hobbies in chat and publishes the saved entry wit
   assert.equal(published.chatAction.selectedId, item.id);
   assert.deepEqual(publications, [{
     kind: 'skills', id: item.id,
-    item: { title: item.title, description: '练习心形和树叶图案。', status: 'proficient', category: '', details: {} },
+    item: { title: item.title, description: '练习心形和树叶图案。', status: 'proficient', category: '', details: { spacetime } },
   }]);
   assert.equal(desk.listPersonal('skills').length, 3);
   assert.equal(desk.getPersonal('skills', item.id).publicationTaskId, 'registered-skill-task');
@@ -179,8 +189,8 @@ test('uses an exact name for a direct publication and keeps item selection expli
   assert.equal(publications[0].id, serviceItem.id);
   assert.equal(desk.getPersonal('services', serviceItem.id).status, 'available');
 
-  desk.savePersonal('skills', { title: '摄影', category: '人像' });
-  desk.savePersonal('skills', { title: '摄影', category: '静物' });
+  desk.savePersonal('skills', { title: '摄影', category: '人像', details: { spacetime } });
+  desk.savePersonal('skills', { title: '摄影', category: '静物', details: { spacetime } });
   const choices = await send('直接发布爱好：摄影');
   assert.equal(choices.chatAction.choices.length, 2);
   assert.equal(publications.length, 1);
