@@ -45,3 +45,5 @@ description: 通过 WiFree 共享池插件发布与获取具体需求、能力�
 - **地点**：线上
 
 发布反馈和发布其他条目一样：先 `pool_publish_prepare` 生成摘要，把摘要给用户看，用户确认后再 `pool_publish_confirm` 发送。细节需要在池内进一步沟通时，经用户确认后发起联系。
+
+完整 agent 设定（角色、行为原则、时空规则、反馈、可粘贴片段）见仓库 docs/agent-settings.md。
