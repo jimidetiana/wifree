@@ -112,12 +112,13 @@ test('gateway restricts paths and accepts only methods used by the shared backen
   for (const path of ['/', '/api', '/api/../private', '/api/%2e%2e/private', '//foreign.test/api/tasks']) {
     assert.equal((await gateway.call({ path })).statusCode, 404, path);
   }
-  for (const method of ['PUT', 'PATCH', 'HEAD', 'OPTIONS', 'TRACE']) {
+  for (const method of ['PUT', 'HEAD', 'OPTIONS', 'TRACE']) {
     const response = await gateway.call({ method });
     assert.equal(response.statusCode, 405, method);
-    assert.equal(response.headers.allow, 'GET, POST, DELETE');
+    assert.equal(response.headers.allow, 'GET, POST, PATCH, DELETE');
   }
   assert.equal(gateway.forwarded.length, 0);
+  assert.equal((await gateway.call({ method: 'PATCH', headers: credentials })).statusCode, 200);
   assert.equal((await gateway.call({ method: 'DELETE', headers: credentials })).statusCode, 200);
 });
 

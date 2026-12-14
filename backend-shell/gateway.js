@@ -6,7 +6,7 @@ import { gatewayDefaults, healthPath, parseHttpUrl } from './config.js';
 import { DeadlineError, logJson, replyJson, securityHeaders, withDeadline } from './http.js';
 import { createAuthBan, createRateLimiter } from './limits.js';
 
-const methods = new Set(['GET', 'POST', 'DELETE']);
+const methods = new Set(['GET', 'POST', 'PATCH', 'DELETE']);
 const hopByHop = [
   'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade',
   'proxy-authorization', 'proxy-authenticate', 'proxy-connection', 'host',
