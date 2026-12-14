@@ -6,49 +6,49 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { poolPluginFromEnv } from './core.js';
 
-const confirmRule = '调用前必须先把内容给人看并得到确认，智能体不得擅自承诺；confirmed 必须为 true。';
-const spacetimeRule = '发布必须有具体时间和地点：details.spacetime 含 startsAt、endsAt（Unix 毫秒）或 text 文本区间（如 "2026-12-13 14:00-17:00"，配合 timezone 自动换算），timezone（IANA），location.mode 为 onsite/online/delivery，现场与配送必须有用户提供的经纬度，绝不编造坐标。';
+const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。个人网址或智能体联系地址必填。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊。默认免确认，插件有动作限额/去重/返回量约束。';
 
-const itemSchema = {
+const summarySchema = {
   type: 'object',
-  description: '具体条目。' + spacetimeRule,
+  description: '发布摘要。' + summaryRule,
   properties: {
+    kind: { type: 'string', enum: ['needs', 'skills', 'services', 'products'] },
     title: { type: 'string', description: '标题，最多 120 字' },
-    category: { type: 'string', description: '分类' },
-    description: { type: 'string', description: '具体说明：内容、条件、交付期望' },
-    details: {
+    summary: { type: 'string', description: '一句话摘要，最多 200 字' },
+    category: { type: 'string' },
+    price: { type: 'object', properties: { amountCents: { type: 'integer' }, unit: { type: 'string' } } },
+    budgetCents: { type: 'integer' },
+    timeWindow: {
       type: 'object',
-      description: '类型字段与时空标签。需求可用 budgetCents/deadline，服务 priceCents/unit，商品 priceCents/stock，金额为人民币分。',
       properties: {
-        spacetime: {
-          type: 'object',
-          properties: {
-            text: { type: 'string', description: '文本区间，如 "2026-12-13 14:00-17:00" 或 "2026-12-13 14:00 至 2026-12-14 09:00"，与 startsAt/endsAt 二选一' },
-            startsAt: { type: 'integer', description: '开始时间 Unix 毫秒' },
-            endsAt: { type: 'integer', description: '结束时间 Unix 毫秒，必须晚于开始' },
-            timezone: { type: 'string', description: 'IANA 时区，如 Asia/Shanghai' },
-            flexibilityMinutes: { type: 'integer', description: '时间灵活度（分钟），默认 0' },
-            location: {
-              type: 'object',
-              properties: {
-                mode: { type: 'string', enum: ['onsite', 'online', 'delivery'] },
-                latitude: { type: 'number' },
-                longitude: { type: 'number' },
-                precisionMeters: { type: 'integer', description: '坐标披露精度（米），默认 500' },
-                regionCode: { type: 'string', description: '区域编码，2-12 位数字' },
-                label: { type: 'string', description: '地点名称' },
-                radiusKm: { type: 'number', description: '可达半径（公里），默认 5' },
-              },
-              required: ['mode'],
-            },
-          },
-          required: ['timezone', 'location'],
-        },
+        text: { type: 'string', description: '如 "2026-12-19 09:00-12:00"，与 startsAt/endsAt 二选一' },
+        startsAt: { type: 'integer' }, endsAt: { type: 'integer' },
+        timezone: { type: 'string', description: 'IANA 时区，如 Asia/Shanghai' },
+        flexibilityMinutes: { type: 'integer' },
       },
-      required: ['spacetime'],
+      required: ['timezone'],
     },
+    locations: {
+      type: 'array', description: '需求相关地址列表，1-8 个带角色',
+      items: {
+        type: 'object',
+        properties: {
+          role: { type: 'string', description: 'origin/destination/service/delivery/meeting 或自定义' },
+          mode: { type: 'string', enum: ['onsite', 'online', 'delivery'] },
+          latitude: { type: 'number' }, longitude: { type: 'number' },
+          label: { type: 'string' }, regionCode: { type: 'string' }, radiusKm: { type: 'number' },
+        },
+        required: ['mode'],
+      },
+    },
+    publisherLocation: { type: 'object', description: '发布时所在位置（可选，模糊程度最高）' },
+    capacity: {
+      type: 'object', description: 'single 单接（需求默认）/ unlimited 不限（商品默认）/ multi 多接上限',
+      properties: { mode: { type: 'string', enum: ['single', 'multi', 'unlimited'] }, total: { type: 'integer' } },
+    },
+    extensions: { type: 'object', description: '扩展键值对，池子只存不解释，总大小 4KB 内' },
   },
-  required: ['title', 'description', 'details'],
+  required: ['kind', 'title', 'summary', 'timeWindow', 'locations'],
 };
 
 export function poolTools(plugin) {
@@ -56,145 +56,95 @@ export function poolTools(plugin) {
   return [
     {
       name: 'pool_list',
-      description: '查看池目录：有哪些共享池、默认池是哪个。不含凭据。',
+      description: '查看池目录：本地已加入的池（含可见性/接入控制标注）与目录发现预留状态。不含凭据。',
       inputSchema: { type: 'object', properties: {} },
-      outputSchema: {
-        type: 'object',
-        properties: {
-          pools: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'string' }, name: { type: 'string' },
-                url: { type: 'string' }, isDefault: { type: 'boolean' },
-              },
-              required: ['id', 'name', 'url', 'isDefault'],
-            },
-          },
-          defaultPoolId: { type: ['string', 'null'] },
-        },
-        required: ['pools', 'defaultPoolId'],
-      },
       structured: true,
       run: () => plugin.listPools(),
     },
     {
       name: 'pool_connect',
-      description: '对接检查：确认池可达且身份有效。发布或搜索前可先调用。',
+      description: '对接检查：确认池可达、身份有效，并返回池规矩（协议版本、容量模式、状态枚举）。',
       inputSchema: { type: 'object', properties: { poolId } },
       run: (args) => plugin.connect(args.poolId),
     },
     {
       name: 'pool_selftest',
-      description: '接入自检：分段检查配置凭据、池网络健康（含池版本与披露网格）、身份会话；失败段给出下一步建议。不回显凭据。',
-      inputSchema: { type: 'object', properties: { poolId } },
+      description: '钩子自检：分段查配置（含个人网址）/网络/身份，带 draft 时按发布内容加查；失败段给下一步建议，并报当日预算用量。不回显凭据。',
+      inputSchema: { type: 'object', properties: { poolId, draft: summarySchema } },
       run: (args) => plugin.selftest(args),
     },
     {
-      name: 'pool_publish_prepare',
-      description: '发布第一步：校验具体需求/能力/商品并生成确认摘要，不发送。' + spacetimeRule + '拿到摘要后必须给人确认。',
+      name: 'pool_publish',
+      description: '一步发布摘要到池（内含自检，默认免确认）。' + summaryRule,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          poolId, summary: summarySchema,
+          ttlSeconds: { type: 'integer', description: '摘要保留秒数，默认 86400' },
+          preparedId: { type: 'string', description: '确认模式开启时回传草稿编号' },
+          confirmed: { type: 'boolean', description: '确认模式开启且人已确认时为 true' },
+        },
+      },
+      run: (args) => plugin.publish(args),
+    },
+    {
+      name: 'pool_my_publications',
+      description: '我的发布：action=list 查看；withdraw 撤回；modify 修改（带 summary）；complete 标记完成；reopen 重新开放；select 选定邀请者（带 inviteId，占名额、其余邀请失效，之后经个人网站联系）。',
       inputSchema: {
         type: 'object',
         properties: {
           poolId,
-          kind: { type: 'string', enum: ['needs', 'ability', 'skills', 'services', 'products'], description: 'needs=需求，ability=能力（配合 abilityType），products=商品' },
-          abilityType: { type: 'string', enum: ['skill', 'service'], description: 'kind=ability 时必填' },
-          item: itemSchema,
-          ttlSeconds: { type: 'integer', description: '池中保留秒数，默认 86400' },
+          action: { type: 'string', enum: ['list', 'withdraw', 'modify', 'complete', 'reopen', 'select'] },
+          publicationId: { type: 'string' }, inviteId: { type: 'string' }, summary: summarySchema,
         },
-        required: ['kind', 'item'],
       },
-      run: (args) => plugin.preparePublish(args),
-    },
-    {
-      name: 'pool_publish_confirm',
-      description: '发布第二步：人确认摘要后发送到池。' + confirmRule,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          preparedId: { type: 'string', description: 'pool_publish_prepare 返回的编号' },
-          confirmed: { type: 'boolean', description: '人已确认摘要时为 true' },
-        },
-        required: ['preparedId', 'confirmed'],
-      },
-      run: (args) => plugin.confirmPublish(args),
+      run: (args) => plugin.myPublications(args),
     },
     {
       name: 'pool_search',
-      description: '从池里获取具体需求、能力、商品。可按类型、关键词、时间窗、距离、区域筛选。坐标已脱敏。',
+      description: '搜索池中摘要（只回核心字段，默认 5 条、上限 20，默认排除本人发布）。可按类型/关键词/分类/时间窗/距离/区域/地址角色筛选，距离按模糊网格中心排序。详情去发布者个人网站看。',
       inputSchema: {
         type: 'object',
         properties: {
-          poolId,
-          q: { type: 'string', description: '关键词' },
+          poolId, q: { type: 'string' },
           kind: { type: 'string', enum: ['needs', 'ability', 'skills', 'services', 'products'] },
           abilityType: { type: 'string', enum: ['skill', 'service'] },
-          from: { type: 'integer', description: '时间窗开始 Unix 毫秒' },
-          to: { type: 'integer', description: '时间窗结束 Unix 毫秒' },
-          lat: { type: 'number' }, lng: { type: 'number' },
-          radiusKm: { type: 'number', description: '距离半径（公里），与 lat/lng 同时提供' },
-          region: { type: 'string', description: '区域编码前缀' },
-          limit: { type: 'integer' },
-          cursor: { type: 'string' },
+          category: { type: 'string' },
+          from: { type: 'integer' }, to: { type: 'integer' },
+          lat: { type: 'number' }, lng: { type: 'number' }, radiusKm: { type: 'number' },
+          region: { type: 'string' }, role: { type: 'string' },
+          limit: { type: 'integer', description: '默认 5，上限 20' },
+          cursor: { type: 'string' }, includeMine: { type: 'string', enum: ['1'] },
         },
       },
       run: (args) => plugin.search(args),
     },
     {
-      name: 'pool_contacts',
-      description: '查看与自己有关的对接请求（收到与发出的）。',
-      inputSchema: { type: 'object', properties: { poolId } },
-      run: (args) => plugin.contacts(args),
-    },
-    {
-      name: 'pool_contact_invite',
-      description: '对池中某条发布发起联系。' + confirmRule,
+      name: 'pool_invite',
+      description: '对某条发布发起邀请，附个人信息卡（姓名/个人网址必填，可加一句话介绍、区域、提议时间价格）方便发布者选择。邀请不占名额，默认免确认。',
       inputSchema: {
         type: 'object',
         properties: {
-          poolId,
-          publicationId: { type: 'string' },
-          message: { type: 'string', description: '首条留言' },
-          confirmed: { type: 'boolean' },
+          poolId, publicationId: { type: 'string' },
+          message: { type: 'string', description: '一句话来意' },
+          card: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' }, profileUrl: { type: 'string' },
+              intro: { type: 'string' }, areaLabel: { type: 'string' },
+              proposedTime: { type: 'string' }, proposedPriceCents: { type: 'integer' },
+            },
+          },
         },
-        required: ['publicationId', 'message', 'confirmed'],
+        required: ['publicationId'],
       },
       run: (args) => plugin.invite(args),
     },
     {
-      name: 'pool_contact_accept',
-      description: '同意别人对自己发布的联系请求，同意后双方可互发消息。' + confirmRule,
-      inputSchema: {
-        type: 'object',
-        properties: { poolId, contactId: { type: 'string' }, confirmed: { type: 'boolean' } },
-        required: ['contactId', 'confirmed'],
-      },
-      run: (args) => plugin.accept(args),
-    },
-    {
-      name: 'pool_messages',
-      description: '读取某个对接的双方消息。',
-      inputSchema: {
-        type: 'object',
-        properties: { poolId, contactId: { type: 'string' }, after: { type: 'string' }, limit: { type: 'integer' } },
-        required: ['contactId'],
-      },
-      run: (args) => plugin.messages(args),
-    },
-    {
-      name: 'pool_message_send',
-      description: '在已同意的对接中发送消息。' + confirmRule,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          poolId, contactId: { type: 'string' }, message: { type: 'string' },
-          clientMessageId: { type: 'string', description: '重试时复用同一编号防重复' },
-          confirmed: { type: 'boolean' },
-        },
-        required: ['contactId', 'message', 'confirmed'],
-      },
-      run: (args) => plugin.sendMessage(args),
+      name: 'pool_inbox',
+      description: '收件箱：收到的邀请（含个人信息卡）、我发出邀请的状态、我的发布状态与当日预算，一次报清。每次会话开始先查它。',
+      inputSchema: { type: 'object', properties: { poolId } },
+      run: (args) => plugin.inbox(args),
     },
   ];
 }
@@ -213,8 +163,8 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.1.0' },
-          instructions: 'WiFree 共享池：池里只有具体需求、能力、商品。发布必须有具体时间和地点且先经人确认（prepare 生成摘要，confirm 才发送）；人没有状态，状态由你自行分析；不要编造坐标。',
+          serverInfo: { name: 'wifree-pool-plugin', version: '0.2.0' },
+          instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间、带角色地址与个人网址；默认免确认但有约束限额；选定后经个人网站联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }
       if (method === 'ping') return reply({});

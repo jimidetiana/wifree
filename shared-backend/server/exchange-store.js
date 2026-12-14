@@ -31,6 +31,38 @@ const schema = `
     UNIQUE(contactId, senderId, clientMessageId)
   );
   CREATE INDEX IF NOT EXISTS messages_by_contact ON messages(contactId, sequence);
+  CREATE TABLE IF NOT EXISTS publications_v2 (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    publisherId TEXT NOT NULL,
+    summaryJson TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',
+    capacityMode TEXT NOT NULL,
+    capacityTotal INTEGER,
+    capacityRemaining INTEGER,
+    expiresAt INTEGER NOT NULL,
+    lockExpiresAt INTEGER,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS publications_v2_by_publisher ON publications_v2(publisherId, sequence);
+  CREATE INDEX IF NOT EXISTS publications_v2_by_status ON publications_v2(status, sequence);
+  CREATE TABLE IF NOT EXISTS invites_v2 (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    publicationId TEXT NOT NULL,
+    publisherId TEXT NOT NULL,
+    requesterId TEXT NOT NULL,
+    cardJson TEXT NOT NULL,
+    message TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    reason TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL,
+    UNIQUE(publicationId, requesterId)
+  );
+  CREATE INDEX IF NOT EXISTS invites_v2_by_publisher ON invites_v2(publisherId, sequence);
+  CREATE INDEX IF NOT EXISTS invites_v2_by_requester ON invites_v2(requesterId, sequence);
 `;
 
 function viewContact(row) {
@@ -100,5 +132,149 @@ export function createExchangeStore(filename, clock = Date.now) {
         .get(contactId, senderId, clientMessageId);
       return { created: Boolean(inserted), message: saved };
     },
+    // ---- 池协议 v2：摘要 + 容量闸门（旧 contacts/messages 保留兼容）----
+    v2: (() => {
+      const lockTimeoutMs = 72 * 3600 * 1000;
+      const viewPub = (row) => row && {
+        id: row.id, status: row.status, summary: JSON.parse(row.summaryJson),
+        capacity: { mode: row.capacityMode, total: row.capacityTotal, remaining: row.capacityRemaining },
+        expiresAt: row.expiresAt, lockExpiresAt: row.lockExpiresAt,
+        createdAt: row.createdAt, updatedAt: row.updatedAt, publisherId: row.publisherId,
+      };
+      const viewInvite = (row) => row && {
+        id: row.id, publicationId: row.publicationId, status: row.status, reason: row.reason,
+        card: JSON.parse(row.cardJson), message: row.message,
+        createdAt: row.createdAt, updatedAt: row.updatedAt,
+      };
+      // 惰性 sweep：过期摘要、锁定超时释放名额。
+      function sweep() {
+        const now = clock();
+        db.prepare("UPDATE publications_v2 SET status='expired', updatedAt=? WHERE status IN ('open','locked') AND expiresAt<=?")
+          .run(now, now);
+        const timedOut = db.prepare(
+          "SELECT id, capacityTotal FROM publications_v2 WHERE status='locked' AND lockExpiresAt IS NOT NULL AND lockExpiresAt<=? AND expiresAt>?")
+          .all(now, now);
+        for (const pub of timedOut) {
+          db.prepare("UPDATE invites_v2 SET status='expired', reason='lock_timeout', updatedAt=? WHERE publicationId=? AND status='selected'")
+            .run(now, pub.id);
+          db.prepare("UPDATE publications_v2 SET status='open', capacityRemaining=?, lockExpiresAt=NULL, updatedAt=? WHERE id=?")
+            .run(pub.capacityTotal, now, pub.id);
+        }
+      }
+      const getPub = (id) => db.prepare('SELECT * FROM publications_v2 WHERE id=?').get(id);
+      return {
+        sweep,
+        publish(publisherId, summary, ttlSeconds) {
+          sweep();
+          const now = clock();
+          const row = db.prepare(`INSERT INTO publications_v2
+            (id, publisherId, summaryJson, status, capacityMode, capacityTotal, capacityRemaining, expiresAt, createdAt, updatedAt)
+            VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?) RETURNING *`)
+            .get(randomUUID(), publisherId, JSON.stringify(summary), summary.capacity.mode,
+              summary.capacity.total, summary.capacity.total, now + ttlSeconds * 1000, now, now);
+          return viewPub(row);
+        },
+        listOpen() {
+          sweep();
+          return db.prepare("SELECT * FROM publications_v2 WHERE status='open' ORDER BY sequence DESC")
+            .all().map(viewPub);
+        },
+        mine(publisherId) {
+          sweep();
+          return db.prepare('SELECT * FROM publications_v2 WHERE publisherId=? ORDER BY sequence DESC')
+            .all(publisherId).map(viewPub);
+        },
+        get(id) { sweep(); return viewPub(getPub(id)); },
+        // 修改/撤回/改状态/选定邀请者：action 由路由层校验后传入。
+        update(id, publisherId, action, payload = {}) {
+          sweep();
+          const now = clock();
+          const tx = db.prepare('BEGIN IMMEDIATE');
+          tx.run();
+          try {
+            const pub = getPub(id);
+            if (!pub || pub.publisherId !== publisherId) { db.exec('ROLLBACK'); return { error: 'not_found' }; }
+            if (action === 'modify') {
+              if (pub.status !== 'open') { db.exec('ROLLBACK'); return { error: 'not_open' }; }
+              const s = payload.summary;
+              db.prepare(`UPDATE publications_v2 SET summaryJson=?, capacityMode=?, capacityTotal=?,
+                capacityRemaining=?, updatedAt=? WHERE id=?`)
+                .run(JSON.stringify(s), s.capacity.mode, s.capacity.total, s.capacity.total, now, id);
+            } else if (action === 'withdraw') {
+              db.prepare("UPDATE publications_v2 SET status='withdrawn', updatedAt=? WHERE id=?").run(now, id);
+              db.prepare("UPDATE invites_v2 SET status='expired', reason='withdrawn', updatedAt=? WHERE publicationId=? AND status='pending'")
+                .run(now, id);
+            } else if (action === 'complete') {
+              db.prepare("UPDATE publications_v2 SET status='completed', lockExpiresAt=NULL, updatedAt=? WHERE id=?").run(now, id);
+              db.prepare("UPDATE invites_v2 SET status='expired', reason='completed', updatedAt=? WHERE publicationId=? AND status='pending'")
+                .run(now, id);
+            } else if (action === 'reopen') {
+              if (!['locked', 'withdrawn'].includes(pub.status) || pub.expiresAt <= now) {
+                db.exec('ROLLBACK'); return { error: 'not_reopenable' };
+              }
+              db.prepare("UPDATE publications_v2 SET status='open', capacityRemaining=?, lockExpiresAt=NULL, updatedAt=? WHERE id=?")
+                .run(pub.capacityTotal, now, id);
+            } else if (action === 'select') {
+              if (pub.status !== 'open') { db.exec('ROLLBACK'); return { error: 'not_open' }; }
+              const invite = db.prepare('SELECT * FROM invites_v2 WHERE id=? AND publicationId=? AND status=?')
+                .get(payload.inviteId, id, 'pending');
+              if (!invite) { db.exec('ROLLBACK'); return { error: 'invite_not_pending' }; }
+              let remaining = pub.capacityRemaining;
+              if (pub.capacityMode !== 'unlimited') {
+                if (remaining == null || remaining <= 0) { db.exec('ROLLBACK'); return { error: 'no_capacity' }; }
+                remaining -= 1;
+              }
+              db.prepare("UPDATE invites_v2 SET status='selected', updatedAt=? WHERE id=?").run(now, invite.id);
+              const locked = pub.capacityMode !== 'unlimited' && remaining === 0;
+              if (locked) {
+                db.prepare("UPDATE invites_v2 SET status='expired', reason='taken', updatedAt=? WHERE publicationId=? AND status='pending'")
+                  .run(now, id);
+              }
+              db.prepare('UPDATE publications_v2 SET status=?, capacityRemaining=?, lockExpiresAt=?, updatedAt=? WHERE id=?')
+                .run(locked ? 'locked' : 'open', remaining, locked ? now + lockTimeoutMs : null, now, id);
+            } else { db.exec('ROLLBACK'); return { error: 'bad_action' }; }
+            db.exec('COMMIT');
+            return { publication: viewPub(getPub(id)) };
+          } catch (error) {
+            try { db.exec('ROLLBACK'); } catch { /* 已回滚 */ }
+            throw error;
+          }
+        },
+        invite(publicationId, requesterId, card, message) {
+          sweep();
+          const now = clock();
+          const pub = getPub(publicationId);
+          if (!pub || pub.status !== 'open') return { error: 'not_open' };
+          if (pub.publisherId === requesterId) return { error: 'self' };
+          const existing = db.prepare('SELECT * FROM invites_v2 WHERE publicationId=? AND requesterId=?')
+            .get(publicationId, requesterId);
+          if (existing) return { created: false, invite: viewInvite(existing) };
+          const pending = db.prepare("SELECT COUNT(*) AS n FROM invites_v2 WHERE publicationId=? AND status='pending'")
+            .get(publicationId).n;
+          if (pending >= 5) return { error: 'invite_full' };
+          const row = db.prepare(`INSERT INTO invites_v2
+            (id, publicationId, publisherId, requesterId, cardJson, message, status, createdAt, updatedAt)
+            VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`)
+            .get(randomUUID(), publicationId, pub.publisherId, requesterId, JSON.stringify(card), message, now, now);
+          return { created: true, invite: viewInvite(row) };
+        },
+        inbox(actorId) {
+          sweep();
+          const received = db.prepare('SELECT * FROM invites_v2 WHERE publisherId=? ORDER BY sequence DESC LIMIT 50')
+            .all(actorId).map(viewInvite);
+          const sent = db.prepare('SELECT * FROM invites_v2 WHERE requesterId=? ORDER BY sequence DESC LIMIT 50')
+            .all(actorId).map(viewInvite);
+          const mine = this.mine(actorId);
+          return {
+            receivedInvites: received, sentInvites: sent, myPublications: mine,
+            counts: {
+              pendingReceived: received.filter((i) => i.status === 'pending').length,
+              selectedSent: sent.filter((i) => i.status === 'selected').length,
+              openMine: mine.filter((p) => p.status === 'open').length,
+            },
+          };
+        },
+      };
+    })(),
   };
 }

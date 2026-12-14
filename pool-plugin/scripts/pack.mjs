@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = resolve(here, '..');
 const repoDir = resolve(pluginDir, '..');
 const outDir = resolve(process.argv[2] || join(repoDir, '..', 'dist', 'wifree-pool-plugin'));
-const vendorModules = ['credentials.js', 'personal.js', 'personal-item.js', 'spacetime.js', 'validation.js'];
+const vendorModules = ['credentials.js', 'personal.js', 'personal-item.js', 'spacetime.js', 'validation.js', 'pool-summary.js'];
 
 rmSync(outDir, { recursive: true, force: true });
 mkdirSync(join(outDir, 'vendor'), { recursive: true });
@@ -30,7 +30,7 @@ const pkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8'));
 // 可直接 npm publish 的包：无 scope 包名避免组织权限；mcpName 供官方 MCP 注册表验证所有权。
 writeFileSync(join(outDir, 'package.json'), JSON.stringify({
   name: 'wifree-pool-plugin',
-  version: '0.1.0',
+  version: '0.2.0',
   description: pkg.description,
   type: 'module',
   license: 'MIT',
@@ -57,6 +57,7 @@ writeFileSync(join(outDir, 'mcp-config.example.json'), JSON.stringify({
         WIFREE_EXCHANGE_KEY: '<池的交换密钥，64 位小写十六进制>',
         WIFREE_CLIENT_TOKEN: '<你的个人令牌，64 位小写十六进制，自己生成并保管>',
         WIFREE_CLIENT_NAME: '我的智能体',
+        WIFREE_PROFILE_URL: 'https://example.com/me',
       },
     },
   },

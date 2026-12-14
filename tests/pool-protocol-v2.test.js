@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import test from 'node:test';
+import { createPoolPlugin } from '../pool-plugin/core.js';
+import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
+import { createExchangeServer } from '../shared-backend/server/exchange.js';
+import { Tasks } from '@wifree/shared/tasks.js';
+import { jsonRequest } from './helpers/json-request.js';
+
+const token = () => randomBytes(32).toString('hex');
+const future = Date.now() + 7 * 24 * 3600_000;
+
+function setup(t, clock) {
+  const key = token();
+  const store = createExchangeStore(':memory:', clock);
+  const tasks = new Tasks({
+    async ping() {},
+    async update() { throw new Error('legacy submit not used in v2 test'); },
+    async find() { return { task: undefined, now: Date.now() }; },
+    async list() { return { tasks: [], now: Date.now() }; },
+  });
+  const request = jsonRequest(createExchangeServer(store, tasks, key));
+  t.after(() => store.close());
+  const make = (name) => createPoolPlugin({
+    pools: [{ id: 'main', name: '主池', url: 'http://pool.test', visibility: 'public', access: 'open' }],
+    credentials: {
+      exchangeKey: key, clientToken: token(), clientName: name,
+      profileUrl: 'https://example.com/' + encodeURIComponent(name),
+    },
+    request,
+  });
+  return { store, make };
+}
+
+const needSummary = {
+  kind: 'needs', title: '找人修空调', summary: '西湖区两台空调清洗加检修，详情见个人网站。',
+  category: '家政', budgetCents: 30000,
+  timeWindow: { startsAt: future, endsAt: future + 4 * 3600_000, timezone: 'Asia/Shanghai' },
+  locations: [{ role: 'service', mode: 'onsite', latitude: 30.2596, longitude: 120.1303, label: '西湖区', regionCode: '330106' }],
+  extensions: { units: 2, brand: '某品牌' },
+};
+
+test('v2 full chain: publish summary, search, invite with card, select locks, complete', async (t) => {
+  const { make } = setup(t);
+  const a = make('发布者A');
+  const b = make('师傅B');
+  const c = make('师傅C');
+
+  const published = await a.publish({ summary: needSummary });
+  assert.equal(published.status, 'open');
+  assert.equal(published.summary.capacity.mode, 'single');
+  assert.ok(!JSON.stringify(published).includes('30.2596'), 'summary must not carry precise coordinates');
+  assert.equal(published.summary.extensions.units, 2);
+
+  // 本人搜索默认排除自己；别人能搜到摘要
+  assert.equal((await a.search({ q: '空调' })).items.length, 0);
+  const found = await b.search({ q: '空调', lat: 30.26, lng: 120.13, radiusKm: 10 });
+  assert.equal(found.items.length, 1);
+  assert.equal(found.items[0].summary.publisher.profileUrl, 'https://example.com/%E5%8F%91%E5%B8%83%E8%80%85A');
+  assert.ok(found.items[0].distanceKm != null);
+
+  // 邀请附个人信息卡，不占名额；重复邀请去重
+  const invB = await b.invite({ publicationId: published.publicationId, message: '明天可上门', card: { intro: '十年空调维修' } });
+  const invC = await c.invite({ publicationId: published.publicationId, message: '我也可以', card: { intro: '家电维修' } });
+  const again = await b.invite({ publicationId: published.publicationId, message: '再问一次' });
+  assert.equal(again.created, false);
+  assert.equal(again.invite.id, invB.invite.id);
+  assert.equal((await b.search({ q: '空调' })).items.length, 1, 'invite must not lock');
+
+  // 收件箱：发布者看到两张个人信息卡
+  const inbox = await a.inbox();
+  assert.equal(inbox.counts.pendingReceived, 2);
+  assert.ok(inbox.receivedInvites.some((i) => i.card.intro === '十年空调维修'));
+
+  // 选定 B：占名额锁定，C 的邀请失效，搜索不再出现
+  const selected = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: invB.invite.id });
+  assert.equal(selected.publication.status, 'locked');
+  assert.equal(selected.publication.capacity.remaining, 0);
+  assert.equal((await b.search({ q: '空调' })).items.length, 0);
+  const cInbox = await c.inbox();
+  assert.equal(cInbox.sentInvites[0].status, 'expired');
+  assert.equal(cInbox.sentInvites[0].reason, 'taken');
+
+  // 完成后状态落定
+  const completed = await a.myPublications({ action: 'complete', publicationId: published.publicationId });
+  assert.equal(completed.publication.status, 'completed');
+  const mine = await a.myPublications({ action: 'list' });
+  assert.equal(mine.items[0].status, 'completed');
+});
+
+test('v2 modify, withdraw, unlimited capacity and invite cap', async (t) => {
+  const { make } = setup(t);
+  const a = make('卖家A');
+  const product = {
+    kind: 'products', title: '自家茶叶', summary: '明前龙井小包装，详情与库存见个人网站。',
+    category: '食品', price: { amountCents: 8800, unit: '盒' },
+    timeWindow: { startsAt: future, endsAt: future + 30 * 24 * 3600_000, timezone: 'Asia/Shanghai' },
+    locations: [{ role: 'delivery', mode: 'delivery', latitude: 30.2596, longitude: 120.1303, label: '杭州发货', regionCode: '330100' }],
+  };
+  const published = await a.publish({ summary: product });
+  assert.equal(published.summary.capacity.mode, 'unlimited');
+  const modified = await a.myPublications({
+    action: 'modify', publicationId: published.publicationId,
+    summary: { ...product, title: '自家茶叶（新茶）' },
+  });
+  assert.equal(modified.publication.summary.title, '自家茶叶（新茶）');
+
+  // 不限容量：选定一个邀请后仍开放
+  const b = make('买家B');
+  const inv = await b.invite({ publicationId: published.publicationId, message: '想买两盒' });
+  const selected = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: inv.invite.id });
+  assert.equal(selected.publication.status, 'open');
+
+  // 待处理邀请上限 5
+  for (let i = 0; i < 5; i++) {
+    await make('买家' + i).invite({ publicationId: published.publicationId, message: '咨询' });
+  }
+  await assert.rejects(make('买家X').invite({ publicationId: published.publicationId, message: '咨询' }), /待处理邀请已满/);
+
+  const withdrawn = await a.myPublications({ action: 'withdraw', publicationId: published.publicationId });
+  assert.equal(withdrawn.publication.status, 'withdrawn');
+  assert.equal((await b.search({ q: '茶叶' })).items.length, 0);
+});
+
+test('v2 lock timeout releases capacity back to open', async (t) => {
+  let now = Date.now();
+  const { make } = setup(t, () => now);
+  const a = make('发布者A');
+  const b = make('接取者B');
+  const published = await a.publish({ summary: needSummary, ttlSeconds: 7 * 24 * 3600 });
+  const inv = await b.invite({ publicationId: published.publicationId, message: '我来' });
+  const selected = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: inv.invite.id });
+  assert.equal(selected.publication.status, 'locked');
+  now += 73 * 3600_000; // 超过 72 小时锁定超时
+  const mine = await a.myPublications({ action: 'list' });
+  assert.equal(mine.items[0].status, 'open');
+  assert.equal(mine.items[0].capacity.remaining, 1);
+  const bInbox = await b.inbox();
+  assert.equal(bInbox.sentInvites[0].reason, 'lock_timeout');
+});
+
+test('v2 search default page is 5 and connect returns pool rules', async (t) => {
+  const { make } = setup(t);
+  const a = make('发布者A');
+  for (let i = 0; i < 7; i++) {
+    await a.publish({ summary: { ...needSummary, title: '需求条目' + i } });
+  }
+  const b = make('搜索者B');
+  const page = await b.search({ kind: 'needs' });
+  assert.equal(page.items.length, 5);
+  assert.equal(page.hasMore, true);
+  const rest = await b.search({ kind: 'needs', cursor: page.nextCursor });
+  assert.equal(rest.items.length, 2);
+  const connected = await b.connect();
+  assert.equal(connected.rules.protocolVersion, 2);
+  assert.ok(connected.rules.capacityModes.includes('single'));
+});

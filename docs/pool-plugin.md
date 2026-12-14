@@ -4,16 +4,16 @@
 
 ## 分层
 
-- **核心** `pool-plugin/core.js`（`@wifree/pool-plugin`，零第三方依赖）：池目录（多池配置、默认池）、池对接（健康与身份）、发布两步（prepare 生成确认摘要不发送，confirm 经人确认后发送）、搜索（类型/关键词/时间窗/距离/区域）、联系与消息。复用 `shared` 的时空与条目校验。
-- **MCP 服务** `pool-plugin/mcp-server.js`：stdio JSON-RPC 2.0 手写协议，工具 `pool_list`、`pool_connect`、`pool_publish_prepare`、`pool_publish_confirm`、`pool_search`、`pool_contacts`、`pool_contact_invite`、`pool_contact_accept`、`pool_messages`、`pool_message_send`。凭据走环境变量，stdout 只输出协议消息。
-- **技能说明** `pool-plugin/SKILL.md`：告诉宿主智能体何时用、怎么问清时间地点、发布前确认、隐私边界。
+- **核心** `pool-plugin/core.js`（`@wifree/pool-plugin`，零第三方依赖）：池目录（可见性/接入控制标注、目录发现预留）、池对接（健康/身份/池规矩）、一步发布摘要（内含 selftest 钩子、免确认+约束）、搜索摘要、邀请附个人信息卡、收件箱、我的发布管理。协议见 docs/pool-protocol-v2.md。
+- **MCP 服务** `pool-plugin/mcp-server.js`：stdio JSON-RPC 2.0，8 个工具 pool_list/pool_connect/pool_selftest/pool_publish/pool_my_publications/pool_search/pool_invite/pool_inbox。凭据走环境变量，stdout 只输出协议消息。
+- **技能说明** `pool-plugin/SKILL.md`：摘要原则、问清时间地点、免确认与约束、隐私边界、意见反馈。
 - **平台嵌入**：`personal-agent/server/exchange-client.js` 改为调用插件核心的 `createPoolClient`，导出签名与行为不变，工作站池子页与对话发布流程不受影响。
 
 ## 边界
 
 - 池里只有具体需求、能力、商品；人没有状态，状态由个人 AI 分析，插件不接受状态维护。
 - 发布缺具体时间或地点直接拒绝；现场/配送缺经纬度拒绝，绝不编造坐标。精确坐标只进后端匹配，摘要、错误、日志中不出现；搜索结果由后端脱敏。
-- 承诺类动作（发布、发起联系、同意、发消息）要求 `confirmed: true`，宿主必须先让人确认。
+- 发布/邀请/选定/状态变更默认免确认，插件约束四道兜底；WIFREE_REQUIRE_CONFIRM=1 开启确认模式。池子不存消息，选定后经个人网站联系。
 - 凭据由调用方注入或环境变量读取，核心不落盘、不打印；错误信息会 scrub 凭据。
 - 插件不改变共享后台接口语义与数据结构；后端仍是同一套 exchange/publications 与 contacts 接口。
 

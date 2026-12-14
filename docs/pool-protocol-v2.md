@@ -1,0 +1,158 @@
+# WiFree 池协议 v2 规格（第一版）
+
+状态：已与用户逐功能核对定版（2026-12-13 至 2026-12-14），本文件是开发依据。
+协议版本字段：`protocolVersion: 2`（摘要、邀请卡、池规矩均携带）。
+
+## 1. 定位
+
+共享池是**摘要索引 + 撮合闸门**：只存摘要、只管名额与状态。
+不存详情、不存消息、不做通讯。详情在个人网站/个人端；具体需求的
+对接、协商、履约由双方个人端自行负责。池里只有具体需求、能力、商品。
+
+链路：发布摘要 → 被搜索发现 → 邀请（附个人信息卡）→ 发布者选定
+（改发布状态、占名额）→ 双方经个人网站/智能体地址直接联系 →
+发布者回池改状态（已完成/撤回）。
+
+## 2. 摘要字段（两层）
+
+核心字段定死，池子校验、搜索与匹配只用核心层：
+
+| 字段 | 说明 |
+|---|---|
+| protocolVersion | 固定 2 |
+| kind | needs / skills / services / products（ability+abilityType 为插件侧别名） |
+| title | ≤120 字 |
+| summary | 一句话摘要 ≤200 字（详情不进池） |
+| category | ≤60 字，可空 |
+| price | 可选 {amountCents, unit} 或 budgetCents，互助类可无 |
+| timeWindow | startsAt/endsAt（Unix 毫秒）或 text 文本区间 + timezone（IANA）；结束必须在未来 |
+| locations | 见第 3 节 |
+| publisher | {name, profileUrl} 发布者名与个人网址/智能体联系地址，**必填** |
+| capacity | 见第 4 节 |
+| expiresAt | 摘要过期时间（ttlSeconds 换算，默认 24 小时） |
+
+扩展字段放开：`extensions` 为发布者自带键值对（总大小限 4KB、键 ≤40 字、
+值只允许字符串/数字/布尔），池子只存不解释、搜索不查，联系后个人端读。
+
+个人网址校验：http/https URL 格式必填校验；可达性探活与归属验证
+（防冒充）为预留，见第 9 节。没有网站的人由工作站一键生成展示页
+（工作站现有展示能力衔接，本轮不大改前端）；装工作站即有站。
+
+## 3. 地点模型
+
+- `publisherLocation`：发布时发布者所在位置（可选，就近匹配，模糊程度最高）。
+- `locations`：需求相关地址列表，1..8 个，每个带 `role`：
+  origin（出发）/ destination（到达）/ service（服务）/ delivery（发货）/
+  meeting（集合）为定死词表，允许自定义角色名（≤20 字，半开放）。
+- 每个地址：mode（onsite/online/delivery）、label、regionCode、radiusKm、
+  latitude/longitude（现场/配送必填，绝不编造）。
+- 至少一个地址，或明示线上（mode=online 且无坐标）。
+- 每地址独立模糊：精确坐标不进摘要存储与返回，池中只存 ≥500 米网格中心；
+  插件发送前先模糊，后端再防御性模糊。精确地址联系后个人端交换。
+- 距离计算与排序在后端，用模糊网格中心（防多点三角定位）。
+
+## 4. 容量与状态（后台是闸门，个人端是脑子）
+
+容量模式 `capacity.mode`：
+- `single` 单接（需求默认）：名额 1，选定即锁定。
+- `unlimited` 不限（商品/长期能力默认）：不扣名额。
+- `multi` 多接有上限：字段预留（capacity.total），本轮后端通用实现，
+  插件默认不引导使用。
+
+状态：`open` 开放 / `locked` 已锁定 / `completed` 已完成 /
+`withdrawn` 已撤回 / `expired` 已过期。搜索默认只回 open。
+
+规则：
+- **接受（选定）才占名额，邀请不锁定。**
+- 后台原子扣减名额：并发选定只有一个成功；同人对同一发布只能占一个名额，
+  重复邀请去重返回已有邀请。
+- 选定后名额扣完 → 状态 locked，其余待处理邀请自动失效（status=expired，
+  原因 taken）；名额未扣完（multi/unlimited）保持 open。
+- 锁定超时释放：locked 且 lockExpiresAt（默认选定后 72 小时）已过 →
+  名额释放、状态回 open、被选邀请标 expired（原因 lock_timeout）。
+  读写路径惰性 sweep 实现，不另起定时服务。
+- 发布者可撤回、修改（open 时）、改状态（completed/withdrawn/reopen）。
+- 个人端负责：接不接（按主人规则）、日历冲突（日历不进池）、库存、
+  协商、履约、完成确认。自动接受规则放个人工作站，插件只执行不存规则。
+
+邀请：附邀请者个人信息卡（name、profileUrl 必填、一句话介绍、区域标签、
+来意 message、提议时间/价格可选），只给该发布发布者看，不进公开区。
+每条发布同时待处理邀请上限默认 5，满了新邀请返回 409。
+
+## 5. 免确认与约束
+
+发布、邀请、选定、状态变更**默认免确认**。确认是用户设置项
+（WIFREE_REQUIRE_CONFIRM=1 开启，默认关）：开启后 pool_publish 先回
+摘要草稿、带 confirmed:true 再发（内部路径，不暴露独立确认工具）。
+
+约束四道（插件层硬限制，用户可调，智能体绕不过）：
+1. 动作限额：发布/邀请/选定/状态变更日上限与每分钟频次（默认发布 20/日、
+   邀请 30/日、写动作合计 100/日），超限拒绝并报恢复时间。
+2. 去重冷却：相同标题+时间窗重复发布拦截；同条件搜索短时重复走冷却提示。
+3. 返回量控制：搜索默认 5 条摘要、上限 20，只回核心字段。
+4. 预算可见/只读暂停：pool_selftest 与 pool_inbox 返回当日用量；
+   WIFREE_READ_ONLY=1 时写动作全拒（只读模式）。
+
+## 6. selftest 钩子
+
+pool_selftest 与 pool_connect 区分：connect 管「能不能连、我是谁、池规矩」；
+selftest 管「哪一段坏了、怎么修」，且是可拓展钩子——检查项随发布内容/
+类型变化（商品查价格、线下需求查坐标、网址查格式等），新类型/新池规矩
+往钩子里加，不动发布主流程。发布内含自检子环节（同一套检查），
+一件事只查一次，不在 connect/selftest/publish 重复实现。
+
+## 7. 工具集（8 个）
+
+| 工具 | 作用 |
+|---|---|
+| pool_list | 本地已加入池 + 目录发现接口预留（visibility/access 标注；目录服务本轮不建） |
+| pool_connect | 连接+身份+池规矩（协议版本、容量模式、状态枚举、限额提示） |
+| pool_selftest | 钩子自检，可带待发布内容跑内容相关检查 |
+| pool_publish | 一步发布（内含自检）；确认模式开启时两步 |
+| pool_my_publications | 我的发布：list / withdraw / modify / status / select（选定邀请者） |
+| pool_search | 只回摘要，默认 5 条，距离后端排序，排除本人（或标 isMine） |
+| pool_invite | 邀请附个人信息卡，不占名额 |
+| pool_inbox | 新邀请 + 我发出邀请的状态变化 + 我的发布状态，一次报清 |
+
+砍掉：pool_publish_confirm（仅可选确认内部路径）、pool_contact_accept、
+pool_messages、pool_message_send、pool_contacts（并入 inbox）。
+选定邀请者 = 改发布状态，其余邀请失效；之后双方经个人网站联系。
+
+后端接口（v2，旧接口保留兼容）：
+- POST /api/exchange/v2/publications 发布摘要
+- GET /api/exchange/v2/publications 搜索摘要（q/kind/category/from/to/lat/lng/radiusKm/region/limit/cursor/includeMine）
+- GET /api/exchange/v2/my-publications 我的发布
+- PATCH /api/exchange/v2/publications/:id 修改/撤回/改状态/选定（action 字段）
+- POST /api/exchange/v2/invites 邀请
+- GET /api/exchange/v2/inbox 收件箱
+- GET /api/exchange/v2/rules 池规矩（connect 用）
+
+## 8. 私有池
+
+可见性与接入控制分离：
+- 可见性 visibility：public（进目录、审核上架）/ unlisted（不进目录，
+  知地址可连）/ private（不进目录不探活不留痕）。
+- 接入控制 access：open（交换密钥）/ invite（邀请制）/ organization（组织制）。
+- 目录只含公开池；私有池不注册、不出现在目录接口；交换密钥分池；
+  成员身份在池内由池主管理；数据不出池，可部署内网。
+本轮落地：插件配置层区分 visibility/access 并在 pool_list 标注；
+目录发现只留配置与接口约定（WIFREE_DIRECTORY_URL 预留，返回空目录+说明）。
+邀请制/组织制成员管理、目录服务与审核流程为预留（第 9 节）。
+
+## 9. 预留（明确未实现，不假装完成）
+
+- 目录服务本体（注册、审核三档、探活、发现拉取）与池注册机制。
+- 私有池邀请制/组织制成员管理。
+- 个人网址可达探活与归属验证。
+- 匹配订阅（保存搜索）、续期一键延长、跨池搜索、远程 MCP。
+- 完成记录双边保管与信誉。
+- 工作站一键生成展示页的前端入口（本轮只文档衔接）。
+
+## 10. 兼容
+
+- 旧数据可读：旧发布/联系/消息接口与数据保留，工作站旧路径不受影响；
+  新插件只走 v2。旧摘要无网址/容量时按 unlimited/open 兼容展示（搜索 v2
+  只查 v2 摘要，旧条目仍可经旧接口读）。
+- 协议版本字段 protocolVersion=2；后端 health/rules 报告支持版本。
+- SKILL.md、README、agent 设定文档同步：通用任意 MCP 智能体、
+  不提插件维护、保留意见反馈途径（池内发反馈需求）。

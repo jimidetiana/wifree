@@ -8,6 +8,7 @@ import { normalizePersonalItem, requirePublication } from '@wifree/shared/person
 import { haversineKm, isUnixMillis, matchesSpacetime, regionCodePattern } from '@wifree/shared/spacetime.js';
 import { taskRoutes } from '@wifree/shared/tasks.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
+import { normalizeContactCard, normalizeSummary, poolRules } from '@wifree/shared/pool-summary.js';
 
 function peerAuthorization(key) {
   if (!tokenPattern.test(key)) throw new Error('共享需求后台密钥应为 64 位小写十六进制字符。');
@@ -169,13 +170,112 @@ function publish(tasks, body, actor) {
   return tasks.submit(jsonObject(body.input, '任务内容'), publication, actor);
 }
 
+// ---- 池协议 v2：摘要索引 + 撮合闸门 ----
+function v2Search(store, query, actor) {
+  const allowed = new Set(['q', 'kind', 'category', 'from', 'to', 'lat', 'lng', 'radiusKm', 'region', 'limit', 'cursor', 'includeMine', 'role']);
+  for (const key of query.keys()) if (!allowed.has(key)) throw new InputError('搜索包含不支持的参数：' + key);
+  const limitRaw = query.get('limit') ?? '5';
+  if (!/^[1-9]\d?$/.test(limitRaw) || Number(limitRaw) > 20) throw new InputError('每页条数应为 1 到 20，默认 5。');
+  const limit = Number(limitRaw);
+  const q = field(query.get('q'), '关键词', 200).toLowerCase();
+  const kind = query.get('kind');
+  const category = query.get('category');
+  const region = query.get('region');
+  if (region && !regionCodePattern.test(region)) throw new InputError('region 应为 2 到 12 位数字的区域前缀。');
+  const from = queryMillis(query, 'from');
+  const to = queryMillis(query, 'to');
+  const lat = queryNumber(query, 'lat', -90, 90);
+  const lng = queryNumber(query, 'lng', -180, 180);
+  const radiusKm = queryNumber(query, 'radiusKm', 0.1, 500);
+  if ((lat == null) !== (lng == null)) throw new InputError('lat 与 lng 需要同时填写。');
+  const role = query.get('role');
+  const includeMine = query.get('includeMine') === '1';
+  let items = store.v2.listOpen().map((pub) => {
+    const s = pub.summary;
+    const locs = role ? s.locations.filter((l) => l.role === role) : s.locations;
+    let distanceKm = null;
+    if (lat != null) {
+      const dists = locs.filter((l) => l.latitude != null)
+        .map((l) => haversineKm(lat, lng, l.latitude, l.longitude));
+      if (dists.length) distanceKm = Math.round(Math.min(...dists) * 10) / 10;
+    }
+    return { ...pub, isMine: pub.publisherId === actor.id, distanceKm };
+  }).filter((pub) => {
+    const s = pub.summary;
+    if (!includeMine && pub.isMine) return false;
+    if (kind && s.kind !== kind) return false;
+    if (category && s.category !== category) return false;
+    if (q && !(s.title + ' ' + s.summary + ' ' + s.category).toLowerCase().includes(q)) return false;
+    if (from != null && s.timeWindow.endsAt < from) return false;
+    if (to != null && s.timeWindow.startsAt > to) return false;
+    if (region && !s.locations.some((l) => l.regionCode?.startsWith(region))) return false;
+    if (lat != null && (pub.distanceKm == null || (radiusKm != null && pub.distanceKm > radiusKm))) return false;
+    return true;
+  });
+  if (lat != null) items.sort((a, b) => a.distanceKm - b.distanceKm || b.createdAt - a.createdAt);
+  const cursor = query.get('cursor');
+  if (cursor) {
+    const idx = items.findIndex((i) => i.id === cursor);
+    if (idx >= 0) items = items.slice(idx + 1);
+  }
+  const page = items.slice(0, limit).map(({ publisherId, ...rest }) => rest);
+  return { items: page, hasMore: items.length > limit, nextCursor: items.length > limit ? page.at(-1)?.id ?? null : null };
+}
+
+const v2Errors = {
+  not_found: ['发布不存在或不属于你。', 404],
+  not_open: ['发布不在开放状态。', 409],
+  invite_not_pending: ['邀请不存在或已失效。', 409],
+  no_capacity: ['名额已满。', 409],
+  not_reopenable: ['当前状态不能重新开放。', 409],
+  bad_action: ['不支持的操作。', 400],
+  self: ['不能邀请自己的发布。', 409],
+  invite_full: ['该发布待处理邀请已满（5 个），请稍后再试。', 409],
+};
+
 export function createExchangeServer(store, tasks, key) {
   const authenticate = peerAuthorization(key);
+  const v2 = (method, pattern, action, status = 200) => [method, pattern, action, status, authenticate];
   return createRoutedServer([
     ...taskRoutes({ service: tasks, authenticate }),
     ...exchangeRoutes((actor) => serviceFor(store, tasks, actor), authenticate),
     ['POST', /^\/api\/exchange\/publications$/, (_, body, { actor }) => publish(tasks, body, actor),
       (result) => result.created ? 201 : 200, authenticate],
     ['GET', /^\/api\/exchange\/publications\/([a-f0-9]{64})\/status$/, (id) => tasks.publicationStatus(id), 200, authenticate],
+    v2('GET', /^\/api\/exchange\/v2\/rules$/, () => poolRules()),
+    v2('POST', /^\/api\/exchange\/v2\/publications$/, (_, body, { actor }) => {
+      const summary = normalizeSummary(body.summary ?? body);
+      const ttl = body.ttlSeconds ?? 24 * 3600;
+      if (!Number.isSafeInteger(ttl) || ttl <= 0 || ttl > 30 * 24 * 3600) throw new InputError('保留时间应为 1 秒到 30 天的整数秒。');
+      const { publisherId, ...pub } = store.v2.publish(actor.id, summary, ttl);
+      return { created: true, publication: pub };
+    }, 201),
+    v2('GET', /^\/api\/exchange\/v2\/publications$/, (_, _b, { query, actor }) => v2Search(store, query, actor)),
+    v2('GET', /^\/api\/exchange\/v2\/my-publications$/, (_, _b, { actor }) => ({
+      items: store.v2.mine(actor.id).map(({ publisherId, ...rest }) => rest),
+    })),
+    v2('PATCH', /^\/api\/exchange\/v2\/publications\/([0-9a-f-]{36})$/, (id, body, { actor }) => {
+      const action = field(body.action, '操作', 20, { required: true });
+      const payload = {};
+      if (action === 'modify') payload.summary = normalizeSummary(body.summary ?? body);
+      if (action === 'select') payload.inviteId = field(body.inviteId, '邀请编号', 64, { required: true });
+      const result = store.v2.update(id, actor.id, action, payload);
+      if (result.error) throw new InputError(...v2Errors[result.error]);
+      const { publisherId, ...pub } = result.publication;
+      return { publication: pub };
+    }),
+    v2('POST', /^\/api\/exchange\/v2\/invites$/, (_, body, { actor }) => {
+      const publicationId = field(body.publicationId, '发布编号', 64, { required: true });
+      const card = normalizeContactCard(body.card);
+      const message = field(body.message, '来意', 500);
+      const result = store.v2.invite(publicationId, actor.id, card, message);
+      if (result.error) throw new InputError(...(v2Errors[result.error] ?? ['邀请失败。', 409]));
+      return result;
+    }, (result) => result.created ? 201 : 200),
+    v2('GET', /^\/api\/exchange\/v2\/inbox$/, (_, _b, { actor }) => {
+      const inbox = store.v2.inbox(actor.id);
+      inbox.myPublications = inbox.myPublications.map(({ publisherId, ...rest }) => rest);
+      return inbox;
+    }),
   ]);
 }
