@@ -30,7 +30,7 @@ const pkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8'));
 // 可直接 npm publish 的包：无 scope 包名避免组织权限；mcpName 供官方 MCP 注册表验证所有权。
 writeFileSync(join(outDir, 'package.json'), JSON.stringify({
   name: 'wifree-pool-plugin',
-  version: '0.2.0',
+  version: '0.2.1',
   description: pkg.description,
   type: 'module',
   license: 'MIT',

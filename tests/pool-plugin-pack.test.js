@@ -66,3 +66,32 @@ test('README 中 MCP 配置 JSON 可解析且字段一致', () => {
     assert.ok(key in env, key);
   }
 });
+
+test('通过 bin 符号链接启动 MCP 服务（npx 路径）', async () => {
+  const { symlinkSync } = await import('node:fs');
+  const tmp = mkdtempSync(join(tmpdir(), 'wifree-bin-link-'));
+  try {
+    const link = join(tmp, 'wifree-pool-mcp');
+    symlinkSync(join(repo, 'pool-plugin/mcp-server.js'), link);
+    const replies = await new Promise((resolve, reject) => {
+      const child = spawn(link, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+      let buf = '';
+      const out = [];
+      const timer = setTimeout(() => { child.kill(); reject(new Error('符号链接启动无响应')); }, 10000);
+      child.stdout.on('data', (d) => {
+        buf += d;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i); buf = buf.slice(i + 1);
+          if (line.trim()) out.push(JSON.parse(line));
+        }
+        if (out.length >= 1) { clearTimeout(timer); child.kill(); resolve(out); }
+      });
+      child.on('error', (e) => { clearTimeout(timer); reject(e); });
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }) + '\n');
+    });
+    assert.equal(replies[0].result.serverInfo.name, 'wifree-pool-plugin');
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

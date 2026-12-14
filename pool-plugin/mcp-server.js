@@ -3,6 +3,7 @@
 // 任何支持 MCP 的智能体（Trae、WorkBuddy、dsh 等）配置后即可使用。
 // stdout 只输出协议消息；凭据从环境变量读取，不进日志。
 import { createInterface } from 'node:readline';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { poolPluginFromEnv } from './core.js';
 
@@ -163,7 +164,7 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.2.0' },
+          serverInfo: { name: 'wifree-pool-plugin', version: '0.2.1' },
           instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间、带角色地址与个人网址；默认免确认但有约束限额；选定后经个人网站联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }
@@ -224,7 +225,16 @@ export async function runStdioServer(env = process.env) {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+
+if (isMainModule()) {
   runStdioServer().catch((error) => {
     console.error('池插件 MCP 服务退出：' + error.message);
     process.exitCode = 1;
