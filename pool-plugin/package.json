@@ -1,6 +1,7 @@
 {
   "bin": {
-    "wifree-pool-mcp": "./mcp-server.js"
+    "wifree-pool-mcp": "./mcp-server.js",
+    "wifree-pool-watch": "./watch.js"
   },
   "dependencies": {
     "@wifree/shared": "1.0.0"
@@ -11,7 +12,8 @@
   },
   "exports": {
     "./core.js": "./core.js",
-    "./mcp-server.js": "./mcp-server.js"
+    "./mcp-server.js": "./mcp-server.js",
+    "./watch.js": "./watch.js"
   },
   "name": "@wifree/pool-plugin",
   "private": true,

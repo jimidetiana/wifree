@@ -10,7 +10,17 @@ export const capacityModes = ['single', 'multi', 'unlimited'];
 export const publicationStatuses = ['open', 'locked', 'completed', 'withdrawn', 'expired'];
 export const summaryLimits = { title: 120, summary: 200, category: 60, locations: 8, extensionsBytes: 4096 };
 
-function profileUrl(value, label = '个人网址或智能体联系地址') {
+// 个人网址门槛（用户定版）：发布可选（没网站也能发布，靠后台轮询守护收提醒），
+// 邀请必填（个人信息卡需要可联系入口）。填了就校验格式。
+function profileUrl(value, { required = false } = {}) {
+  const label = '个人网址或智能体联系地址';
+  if (value == null || value === '') {
+    if (required) {
+      throw new InputError('邀请必须附个人网址或智能体联系地址（个人信息卡需要可联系入口）；发布则不强制。' +
+        '请设置 WIFREE_PROFILE_URL 后重试。');
+    }
+    return null;
+  }
   const text = field(value, label, 500, { required: true });
   return httpUrl(text, label).toString();
 }
@@ -148,7 +158,7 @@ export function normalizeContactCard(input) {
   return {
     protocolVersion: poolProtocolVersion,
     name: field(card.name, '姓名或名称', 60, { required: true }),
-    profileUrl: profileUrl(card.profileUrl),
+    profileUrl: profileUrl(card.profileUrl, { required: true }),
     intro: field(card.intro, '一句话介绍', 200),
     areaLabel: field(card.areaLabel, '所在区域', 80),
     proposedTime: field(card.proposedTime, '提议时间', 80),
@@ -165,7 +175,8 @@ export function poolRules() {
     publicationStatuses,
     locationRoles,
     summaryLimits,
-    profileUrlRequired: true,
+    profileUrlRequiredForPublish: false,
+    profileUrlRequiredForInvite: true,
     pendingInviteLimit: 5,
     searchDefaultLimit: 5,
     searchMaxLimit: 20,

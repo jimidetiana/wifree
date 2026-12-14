@@ -293,10 +293,11 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         const hasCredentials = Boolean(entry.key && entry.token);
         const hasProfile = Boolean(entry.profileUrl);
         stages.push({
-          name: 'config', ok: hasCredentials && hasProfile,
-          detail: '池「' + entry.name + '」' + entry.url + '；预算 ' + JSON.stringify(budget().used) + '/' + limits.writePerDay,
+          name: 'config', ok: hasCredentials,
+          detail: '池「' + entry.name + '」' + entry.url + '；预算 ' + JSON.stringify(budget().used) + '/' + limits.writePerDay +
+            (hasProfile ? '' : '；未设个人网址（可发布，邀请需补）'),
           ...(!hasCredentials ? { hint: '缺少凭据：填好 WIFREE_EXCHANGE_KEY 与 WIFREE_CLIENT_TOKEN 后重启宿主再重跑。' }
-            : !hasProfile ? { hint: '缺少个人网址：设置 WIFREE_PROFILE_URL（个人网站或智能体联系地址，入池必填）。' } : {}),
+            : !hasProfile ? { hint: '未设 WIFREE_PROFILE_URL：发布不受影响（提醒靠后台轮询守护 wifree-pool-watch）；邀请别人前需补个人网址或智能体联系地址。' } : {}),
         });
         if (!hasCredentials) return { ok: false, stages, budget: budget() };
       } catch (error) {

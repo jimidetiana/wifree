@@ -21,11 +21,11 @@ function setup(t, clock) {
   });
   const request = jsonRequest(createExchangeServer(store, tasks, key));
   t.after(() => store.close());
-  const make = (name) => createPoolPlugin({
+  const make = (name, profileUrl) => createPoolPlugin({
     pools: [{ id: 'main', name: '主池', url: 'http://pool.test', visibility: 'public', access: 'open' }],
     credentials: {
       exchangeKey: key, clientToken: token(), clientName: name,
-      profileUrl: 'https://example.com/' + encodeURIComponent(name),
+      profileUrl: profileUrl === undefined ? 'https://example.com/' + encodeURIComponent(name) : profileUrl,
     },
     request,
   });
@@ -154,4 +154,21 @@ test('v2 search default page is 5 and connect returns pool rules', async (t) => 
   const connected = await b.connect();
   assert.equal(connected.rules.protocolVersion, 2);
   assert.ok(connected.rules.capacityModes.includes('single'));
+});
+
+test('v2 profileUrl: no-website user can publish but cannot invite', async (t) => {
+  const { make } = setup(t);
+  const noSite = make('无网站用户', null);
+  const published = await noSite.publish({ summary: { ...needSummary, title: '无网站也能发布' } });
+  assert.equal(published.status, 'open');
+  assert.equal(published.summary.publisher.profileUrl, null);
+  const withSite = make('有网站师傅');
+  const target = await withSite.publish({ summary: { ...needSummary, title: '有网站发布' } });
+  await assert.rejects(
+    () => noSite.invite({ publicationId: target.publicationId, message: '我想接' }),
+    /邀请必须附个人网址/);
+  const ok = await withSite.invite({ publicationId: published.publicationId, message: '我来接' });
+  assert.equal(ok.created, true);
+  const selftest = await noSite.selftest();
+  assert.equal(selftest.stages.find((s) => s.name === 'config').ok, true);
 });

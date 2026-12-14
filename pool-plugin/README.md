@@ -45,7 +45,7 @@
 | `WIFREE_EXCHANGE_KEY` | 池的交换密钥，由池运营方私下发放 |
 | `WIFREE_CLIENT_TOKEN` | 个人身份令牌，自己生成 64 位小写十六进制并保管；换令牌等于换身份 |
 | `WIFREE_CLIENT_NAME` | 对外显示的客户端名称 |
-| `WIFREE_PROFILE_URL` | 个人网址或智能体联系地址，入池必填 |
+| `WIFREE_PROFILE_URL` | 个人网址或智能体联系地址；发布可选、邀请必填 |
 | `WIFREE_REQUIRE_CONFIRM` | 设 1 开启发布确认模式，默认关 |
 | `WIFREE_READ_ONLY` | 设 1 只读暂停写动作 |
 
@@ -68,7 +68,7 @@
 
 ## 安全说明
 
-- 池子只存摘要、不存详情与消息；详情在个人网站，选定后经个人网站联系。发布必须有具体时间窗、带角色地址与个人网址；现场/配送必须有用户提供的经纬度，插件不编造坐标，精确坐标不进摘要。
+- 池子只存摘要、不存详情与消息；详情在个人网站，选定后经个人网站联系。发布必须有具体时间窗与带角色地址，个人网址发布可选、邀请必填；现场/配送必须有用户提供的经纬度，插件不编造坐标，精确坐标不进摘要。
 - 发布、邀请、选定、状态变更默认免确认，插件以动作限额、去重冷却、返回量控制、预算可见/只读暂停约束防 token 失控；设 WIFREE_REQUIRE_CONFIRM=1 可开启确认模式。
 - 跨网络使用请走 HTTPS 反向代理（见仓库 backend-shell 网关文档），不要把共享后台端口直接暴露公网。
 - 技能说明见 [SKILL.md](SKILL.md)，建议同时装给宿主智能体。
@@ -106,5 +106,15 @@ MIT，见 [LICENSE](LICENSE)。
 2. 按 `mcp-config.example.json` 在宿主（Trae / WorkBuddy / 其他支持 MCP 的智能体）中添加 `wifree-pool` 服务，填池地址、交换密钥、自己的个人令牌（自己生成 64 位小写十六进制并保管）。
 3. 把 `SKILL.md` 一并装给宿主智能体。
 4. 让智能体调用 `pool_list` 与 `pool_connect`，确认能看到池目录且连接健康。
-5. 让智能体用 `pool_publish` 发布一条带具体时间窗、带角色地址的测试需求摘要（先设 WIFREE_PROFILE_URL）。
+5. 让智能体用 `pool_publish` 发布一条带具体时间窗、带角色地址的测试需求摘要（没网站也能发布；邀请前再设 WIFREE_PROFILE_URL）。
 6. 让智能体 `pool_search` 搜回这条需求，确认能搜到且位置为脱敏显示。
+
+## 后台轮询提醒守护
+
+有人邀请你时靠守护程序提醒（纯程序轮询收件箱，不消耗大模型 token；没网站也能发布并收到提醒）：
+
+```bash
+npx -y --package=wifree-pool-plugin wifree-pool-watch
+```
+
+环境变量与 MCP 配置一致。`WIFREE_WATCH_INTERVAL_SECONDS` 调间隔（默认 300、下限 30，失败指数退避）；`WIFREE_WATCH_WEBHOOK_URL` / `WIFREE_WATCH_COMMAND` 可选通知通道；状态文件默认 `~/.wifree/pool-watch-state.json`，不存凭据。详见 docs/install-update.md。

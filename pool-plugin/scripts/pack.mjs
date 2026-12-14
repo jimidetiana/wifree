@@ -21,6 +21,8 @@ core = core.replaceAll('@wifree/shared/', './vendor/');
 writeFileSync(join(outDir, 'core.js'), core);
 cpSync(join(pluginDir, 'mcp-server.js'), join(outDir, 'mcp-server.js'));
 chmodSync(join(outDir, 'mcp-server.js'), 0o755);
+cpSync(join(pluginDir, 'watch.js'), join(outDir, 'watch.js'));
+chmodSync(join(outDir, 'watch.js'), 0o755);
 cpSync(join(pluginDir, 'README.md'), join(outDir, 'README.md'));
 cpSync(join(pluginDir, 'SKILL.md'), join(outDir, 'SKILL.md'));
 cpSync(join(pluginDir, 'LICENSE'), join(outDir, 'LICENSE'));
@@ -30,7 +32,7 @@ const pkg = JSON.parse(readFileSync(join(pluginDir, 'package.json'), 'utf8'));
 // 可直接 npm publish 的包：无 scope 包名避免组织权限；mcpName 供官方 MCP 注册表验证所有权。
 writeFileSync(join(outDir, 'package.json'), JSON.stringify({
   name: 'wifree-pool-plugin',
-  version: '0.2.1',
+  version: '0.2.2',
   description: pkg.description,
   type: 'module',
   license: 'MIT',
@@ -40,9 +42,9 @@ writeFileSync(join(outDir, 'package.json'), JSON.stringify({
   repository: { type: 'git', url: 'git+https://github.com/jimidetiana/wifree.git' },
   bugs: { url: 'https://github.com/jimidetiana/wifree/issues' },
   engines: pkg.engines,
-  bin: { 'wifree-pool-mcp': './mcp-server.js' },
-  exports: { './core.js': './core.js', './mcp-server.js': './mcp-server.js' },
-  files: ['core.js', 'mcp-server.js', 'vendor/', 'README.md', 'SKILL.md', 'LICENSE', 'server.json', 'mcp-config.example.json'],
+  bin: { 'wifree-pool-mcp': './mcp-server.js', 'wifree-pool-watch': './watch.js' },
+  exports: { './core.js': './core.js', './mcp-server.js': './mcp-server.js', './watch.js': './watch.js' },
+  files: ['core.js', 'mcp-server.js', 'watch.js', 'vendor/', 'README.md', 'SKILL.md', 'LICENSE', 'server.json', 'mcp-config.example.json'],
   publishConfig: { access: 'public' },
 }, null, 2) + '\n');
 
@@ -63,7 +65,7 @@ writeFileSync(join(outDir, 'mcp-config.example.json'), JSON.stringify({
   },
 }, null, 2) + '\n');
 
-const manifest = ['core.js', 'mcp-server.js', 'package.json', 'README.md', 'SKILL.md',
+const manifest = ['core.js', 'mcp-server.js', 'watch.js', 'package.json', 'README.md', 'SKILL.md',
   'mcp-config.example.json', 'LICENSE', 'server.json', ...vendorModules.map((n) => 'vendor/' + n)];
 writeFileSync(join(outDir, 'MANIFEST.txt'), manifest.join('\n') + '\n');
 console.log('分发包已生成：' + outDir);

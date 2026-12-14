@@ -59,13 +59,22 @@ test('publish is one step, no confirmation by default, coordinates fuzzed before
   assert.equal(calls.length, 1);
 });
 
-test('publish requires profile URL, concrete time and places', async () => {
+test('publish does not require profile URL but invite does; time and places required', async () => {
+  const sent = [];
   const noProfile = createPoolPlugin({
     pools: [{ id: 'main', name: '主池', url: 'http://127.0.0.1:4180' }],
     credentials: { exchangeKey: key, clientToken: token, clientName: '无站者' },
-    request: async () => { throw new Error('should not send'); },
+    request: async (url, init) => {
+      sent.push({ url: String(url), body: JSON.parse(init.body) });
+      return new Response(JSON.stringify({
+        created: true, publication: { id: 'pub-noprofile', status: 'open', summary: {} },
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+    },
   });
-  await assert.rejects(noProfile.publish({ summary }), /个人网址/);
+  const published = await noProfile.publish({ summary });
+  assert.equal(published.publicationId, 'pub-noprofile');
+  assert.equal(sent[0].body.summary.publisher.profileUrl, null);
+  await assert.rejects(noProfile.invite({ publicationId: 'pub-x' }), /邀请必须附个人网址/);
   const { plugin, calls } = mockPlugin();
   await assert.rejects(plugin.publish({ summary: { ...summary, locations: [] } }), /地址/);
   await assert.rejects(plugin.publish({
@@ -140,7 +149,7 @@ test('MCP exposes exactly the 8 v2 tools', async () => {
   const { plugin } = mockPlugin(() => ({ items: [{ title: '具体需求' }] }));
   const handle = createMcpHandler(plugin);
   const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } });
-  assert.equal(init.result.serverInfo.version, '0.2.1');
+  assert.equal(init.result.serverInfo.version, '0.2.2');
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(list.result.tools.map((t) => t.name), [
     'pool_list', 'pool_connect', 'pool_selftest', 'pool_publish',

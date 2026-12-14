@@ -7,7 +7,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { poolPluginFromEnv } from './core.js';
 
-const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。个人网址或智能体联系地址必填。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊。默认免确认，插件有动作限额/去重/返回量约束。';
+const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。个人网址发布可选、邀请必填。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊。默认免确认，插件有动作限额/去重/返回量约束。';
 
 const summarySchema = {
   type: 'object',
@@ -164,8 +164,8 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.2.1' },
-          instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间、带角色地址与个人网址；默认免确认但有约束限额；选定后经个人网站联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
+          serverInfo: { name: 'wifree-pool-plugin', version: '0.2.2' },
+          instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，个人网址发布可选、邀请必填；默认免确认但有约束限额；选定后经个人网站联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }
       if (method === 'ping') return reply({});
