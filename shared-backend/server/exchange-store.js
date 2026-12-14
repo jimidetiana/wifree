@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { sanitizeCard, sanitizeSummary } from '@wifree/shared/pool-summary.js';
 
 const schema = `
   PRAGMA journal_mode = WAL;
@@ -135,15 +136,15 @@ export function createExchangeStore(filename, clock = Date.now) {
     // ---- 池协议 v2：摘要 + 容量闸门（旧 contacts/messages 保留兼容）----
     v2: (() => {
       const lockTimeoutMs = 72 * 3600 * 1000;
-      const viewPub = (row) => row && {
-        id: row.id, status: row.status, summary: JSON.parse(row.summaryJson),
+      const viewPub = (row, revealContacts = false) => row && {
+        id: row.id, status: row.status, summary: sanitizeSummary(JSON.parse(row.summaryJson), revealContacts),
         capacity: { mode: row.capacityMode, total: row.capacityTotal, remaining: row.capacityRemaining },
         expiresAt: row.expiresAt, lockExpiresAt: row.lockExpiresAt,
         createdAt: row.createdAt, updatedAt: row.updatedAt, publisherId: row.publisherId,
       };
-      const viewInvite = (row) => row && {
+      const viewInvite = (row, revealContacts = false) => row && {
         id: row.id, publicationId: row.publicationId, status: row.status, reason: row.reason,
-        card: JSON.parse(row.cardJson), message: row.message,
+        card: sanitizeCard(JSON.parse(row.cardJson), revealContacts), message: row.message,
         createdAt: row.createdAt, updatedAt: row.updatedAt,
       };
       // 惰性 sweep：过期摘要、锁定超时释放名额。
@@ -172,17 +173,17 @@ export function createExchangeStore(filename, clock = Date.now) {
             VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?) RETURNING *`)
             .get(randomUUID(), publisherId, JSON.stringify(summary), summary.capacity.mode,
               summary.capacity.total, summary.capacity.total, now + ttlSeconds * 1000, now, now);
-          return viewPub(row);
+          return viewPub(row, true);
         },
         listOpen() {
           sweep();
           return db.prepare("SELECT * FROM publications_v2 WHERE status='open' ORDER BY sequence DESC")
-            .all().map(viewPub);
+            .all().map((row) => viewPub(row));
         },
         mine(publisherId) {
           sweep();
           return db.prepare('SELECT * FROM publications_v2 WHERE publisherId=? ORDER BY sequence DESC')
-            .all(publisherId).map(viewPub);
+            .all(publisherId).map((row) => viewPub(row, true));
         },
         get(id) { sweep(); return viewPub(getPub(id)); },
         // 修改/撤回/改状态/选定邀请者：action 由路由层校验后传入。
@@ -233,8 +234,13 @@ export function createExchangeStore(filename, clock = Date.now) {
               db.prepare('UPDATE publications_v2 SET status=?, capacityRemaining=?, lockExpiresAt=?, updatedAt=? WHERE id=?')
                 .run(locked ? 'locked' : 'open', remaining, locked ? now + lockTimeoutMs : null, now, id);
             } else { db.exec('ROLLBACK'); return { error: 'bad_action' }; }
+            let selectedInvite = null;
+            if (action === 'select') {
+              const row = db.prepare('SELECT * FROM invites_v2 WHERE id=?').get(payload.inviteId);
+              selectedInvite = viewInvite(row, true);
+            }
             db.exec('COMMIT');
-            return { publication: viewPub(getPub(id)) };
+            return { publication: viewPub(getPub(id), true), ...(selectedInvite ? { selectedInvite } : {}) };
           } catch (error) {
             try { db.exec('ROLLBACK'); } catch { /* 已回滚 */ }
             throw error;
@@ -248,7 +254,7 @@ export function createExchangeStore(filename, clock = Date.now) {
           if (pub.publisherId === requesterId) return { error: 'self' };
           const existing = db.prepare('SELECT * FROM invites_v2 WHERE publicationId=? AND requesterId=?')
             .get(publicationId, requesterId);
-          if (existing) return { created: false, invite: viewInvite(existing) };
+          if (existing) return { created: false, invite: viewInvite(existing, true) };
           const pending = db.prepare("SELECT COUNT(*) AS n FROM invites_v2 WHERE publicationId=? AND status='pending'")
             .get(publicationId).n;
           if (pending >= 5) return { error: 'invite_full' };
@@ -256,14 +262,28 @@ export function createExchangeStore(filename, clock = Date.now) {
             (id, publicationId, publisherId, requesterId, cardJson, message, status, createdAt, updatedAt)
             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`)
             .get(randomUUID(), publicationId, pub.publisherId, requesterId, JSON.stringify(card), message, now, now);
-          return { created: true, invite: viewInvite(row) };
+          return { created: true, invite: viewInvite(row, true) };
         },
         inbox(actorId) {
           sweep();
           const received = db.prepare('SELECT * FROM invites_v2 WHERE publisherId=? ORDER BY sequence DESC LIMIT 50')
-            .all(actorId).map(viewInvite);
+            .all(actorId).map((row) => viewInvite(row, row.status === 'selected'));
           const sent = db.prepare('SELECT * FROM invites_v2 WHERE requesterId=? ORDER BY sequence DESC LIMIT 50')
-            .all(actorId).map(viewInvite);
+            .all(actorId).map((row) => {
+              const invite = viewInvite(row, true);
+              if (row.status === 'selected') {
+                const pub = getPub(row.publicationId);
+                if (pub) {
+                  const summary = JSON.parse(pub.summaryJson);
+                  invite.counterpart = {
+                    name: summary.publisher?.name,
+                    contacts: summary.publisher?.contacts ?? [],
+                    contactTypes: summary.publisher?.contactTypes ?? [],
+                  };
+                }
+              }
+              return invite;
+            });
           const mine = this.mine(actorId);
           return {
             receivedInvites: received, sentInvites: sent, myPublications: mine,

@@ -166,7 +166,7 @@ test('v2 profileUrl: no-website user can publish but cannot invite', async (t) =
   const target = await withSite.publish({ summary: { ...needSummary, title: '有网站发布' } });
   await assert.rejects(
     () => noSite.invite({ publicationId: target.publicationId, message: '我想接' }),
-    /邀请必须附个人网址/);
+    /邀请必须附至少一种联系方式/);
   const ok = await withSite.invite({ publicationId: published.publicationId, message: '我来接' });
   assert.equal(ok.created, true);
   const selftest = await noSite.selftest();

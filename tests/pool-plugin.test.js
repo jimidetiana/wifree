@@ -74,7 +74,7 @@ test('publish does not require profile URL but invite does; time and places requ
   const published = await noProfile.publish({ summary });
   assert.equal(published.publicationId, 'pub-noprofile');
   assert.equal(sent[0].body.summary.publisher.profileUrl, null);
-  await assert.rejects(noProfile.invite({ publicationId: 'pub-x' }), /邀请必须附个人网址/);
+  await assert.rejects(noProfile.invite({ publicationId: 'pub-x' }), /邀请必须附至少一种联系方式/);
   const { plugin, calls } = mockPlugin();
   await assert.rejects(plugin.publish({ summary: { ...summary, locations: [] } }), /地址/);
   await assert.rejects(plugin.publish({
@@ -145,15 +145,15 @@ test('errors never leak credentials; missing config is readable', async () => {
   await assert.rejects(empty.search({}), /尚未配置共享池/);
 });
 
-test('MCP exposes exactly the 8 v2 tools', async () => {
+test('MCP exposes exactly the 9 v2 tools', async () => {
   const { plugin } = mockPlugin(() => ({ items: [{ title: '具体需求' }] }));
   const handle = createMcpHandler(plugin);
   const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } });
-  assert.equal(init.result.serverInfo.version, '0.2.2');
+  assert.equal(init.result.serverInfo.version, '0.3.0');
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(list.result.tools.map((t) => t.name), [
     'pool_list', 'pool_connect', 'pool_selftest', 'pool_publish',
-    'pool_my_publications', 'pool_search', 'pool_invite', 'pool_inbox',
+    'pool_my_publications', 'pool_search', 'pool_invite', 'pool_agent_message', 'pool_inbox',
   ]);
   const call = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'pool_search', arguments: { kind: 'needs' } } });
   assert.match(call.result.content[0].text, /具体需求/);

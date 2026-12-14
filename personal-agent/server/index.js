@@ -52,7 +52,10 @@ async function main() {
   const store = createStore(database, loadKey(join(dataDir, 'credentials.key'), database));
   const tasks = { service: exchange?.tasks ?? new Tasks(createRedisTaskStore(redis, token)), token };
   const desk = new Desk(store, { tasks: tasks.service, exchange });
-  const server = createHttpServer(desk, { dist, middleware: vite?.middlewares, tasks, exchange });
+  const server = createHttpServer(desk, {
+    dist, middleware: vite?.middlewares, tasks, exchange,
+    agentEndpoint: { enabled: process.env.AGENT_DESK_AGENT_ENDPOINT === '1' },
+  });
   server.on('error', async (error) => {
     console.error(error.code === 'EADDRINUSE' ? '本地端口已被占用。' : '无法启动本地服务。');
     await vite?.close();

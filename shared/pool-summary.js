@@ -12,17 +12,70 @@ export const summaryLimits = { title: 120, summary: 200, category: 60, locations
 
 // 个人网址门槛（用户定版）：发布可选（没网站也能发布，靠后台轮询守护收提醒），
 // 邀请必填（个人信息卡需要可联系入口）。填了就校验格式。
-function profileUrl(value, { required = false } = {}) {
-  const label = '个人网址或智能体联系地址';
-  if (value == null || value === '') {
-    if (required) {
-      throw new InputError('邀请必须附个人网址或智能体联系地址（个人信息卡需要可联系入口）；发布则不强制。' +
-        '请设置 WIFREE_PROFILE_URL 后重试。');
+function profileUrl(value) {
+  if (value == null || value === '') return null;
+  return httpUrl(field(value, '个人网址', 500, { required: true }), '个人网址').toString();
+}
+
+export const contactTypes = ['email', 'website', 'agent'];
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// 联系方式三档：邮箱（最轻）/ 个人网站（展示）/ 智能体地址（全自动）。
+// 摘要与待处理邀请只公开类型；原文选定后才互换（见 sanitize*）。
+export function normalizeContacts(input, { profileUrl: legacyUrl, email, agentUrl, agentPublicKey } = {}) {
+  const raw = [];
+  if (Array.isArray(input)) raw.push(...input);
+  else if (input != null) throw new InputError('联系方式 contacts 应为数组。');
+  if (email) raw.push({ type: 'email', value: email });
+  if (legacyUrl) raw.push({ type: 'website', value: legacyUrl });
+  if (agentUrl) raw.push({ type: 'agent', value: agentUrl, publicKey: agentPublicKey });
+  const byType = new Map();
+  for (const item of raw) {
+    const contact = jsonObject(item, '联系方式');
+    if (!contactTypes.includes(contact.type)) throw new InputError('联系方式类型应为 email、website 或 agent。');
+    let value;
+    if (contact.type === 'email') {
+      value = field(contact.value, '联系邮箱', 200, { required: true });
+      if (!emailPattern.test(value)) throw new InputError('联系邮箱格式无效。');
+    } else {
+      value = httpUrl(field(contact.value, '联系地址', 500, { required: true }), '联系地址').toString();
     }
-    return null;
+    const normalized = { type: contact.type, value };
+    if (contact.type === 'agent' && contact.publicKey) {
+      normalized.publicKey = field(contact.publicKey, '智能体公钥', 200, { required: true });
+    }
+    byType.set(contact.type, normalized);
   }
-  const text = field(value, label, 500, { required: true });
-  return httpUrl(text, label).toString();
+  return [...byType.values()];
+}
+
+export function contactTypesOf(contacts = []) {
+  return contacts.map((c) => c.type);
+}
+
+// 公开视图：只标联系方式类型，不公开邮箱/智能体地址原文；网站本为展示页可公开。
+export function sanitizeContacts(contacts = [], reveal = false) {
+  if (reveal) return contacts;
+  return contacts.filter((c) => c.type === 'website');
+}
+
+export function sanitizeSummary(summary, revealContacts = false) {
+  if (!summary?.publisher) return summary;
+  const contacts = summary.publisher.contacts ?? normalizeContacts(null, { profileUrl: summary.publisher.profileUrl });
+  return {
+    ...summary,
+    publisher: {
+      ...summary.publisher,
+      contacts: sanitizeContacts(contacts, revealContacts),
+      contactTypes: contactTypesOf(contacts),
+    },
+  };
+}
+
+export function sanitizeCard(card, revealContacts = false) {
+  if (!card) return card;
+  const contacts = card.contacts ?? normalizeContacts(null, { profileUrl: card.profileUrl });
+  return { ...card, contacts: sanitizeContacts(contacts, revealContacts), contactTypes: contactTypesOf(contacts) };
 }
 
 function optionalInt(value, label, min, max) {
@@ -143,10 +196,19 @@ export function normalizeSummary(input, { now = Date.now() } = {}) {
     publisherLocation: body.publisherLocation == null ? null
       : normalizeSummaryLocation({ precisionMeters: 5000, ...jsonObject(body.publisherLocation, '发布者地址') }),
     locations,
-    publisher: {
-      name: field(publisher.name, '发布者名称', 60, { required: true }),
-      profileUrl: profileUrl(publisher.profileUrl),
-    },
+    publisher: (() => {
+      const url = profileUrl(publisher.profileUrl);
+      const contacts = normalizeContacts(publisher.contacts, {
+        profileUrl: url, email: publisher.email,
+        agentUrl: publisher.agentUrl, agentPublicKey: publisher.agentPublicKey,
+      });
+      return {
+        name: field(publisher.name, '发布者名称', 60, { required: true }),
+        profileUrl: url,
+        contacts,
+        contactTypes: contactTypesOf(contacts),
+      };
+    })(),
     capacity: normalizeCapacity(body.capacity, kind),
     extensions: normalizeExtensions(body.extensions),
   };
@@ -155,10 +217,20 @@ export function normalizeSummary(input, { now = Date.now() } = {}) {
 // 邀请个人信息卡：只给被邀请发布的发布者看。
 export function normalizeContactCard(input) {
   const card = jsonObject(input, '个人信息卡');
+  const url = profileUrl(card.profileUrl);
+  const contacts = normalizeContacts(card.contacts, {
+    profileUrl: url, email: card.email, agentUrl: card.agentUrl, agentPublicKey: card.agentPublicKey,
+  });
+  if (!contacts.length) {
+    throw new InputError('邀请必须附至少一种联系方式（邮箱、个人网站或智能体地址任一，邮箱即可）；发布则不强制。' +
+      '请设置 WIFREE_CONTACT_EMAIL 或 WIFREE_PROFILE_URL 后重试。');
+  }
   return {
     protocolVersion: poolProtocolVersion,
     name: field(card.name, '姓名或名称', 60, { required: true }),
-    profileUrl: profileUrl(card.profileUrl, { required: true }),
+    profileUrl: url,
+    contacts,
+    contactTypes: contactTypesOf(contacts),
     intro: field(card.intro, '一句话介绍', 200),
     areaLabel: field(card.areaLabel, '所在区域', 80),
     proposedTime: field(card.proposedTime, '提议时间', 80),
@@ -169,14 +241,16 @@ export function normalizeContactCard(input) {
 export function poolRules() {
   return {
     protocolVersion: poolProtocolVersion,
-    positioning: '摘要索引+撮合闸门：池子只存摘要、不存详情与消息；选定后经个人网站/智能体地址直接联系。',
+    positioning: '摘要索引+撮合闸门：池子只存摘要、不存详情与消息；联系方式三档（邮箱/个人网站/智能体地址），摘要只标类型，选定后互换原文直接联系。',
     kinds: summaryKinds,
     capacityModes,
     publicationStatuses,
     locationRoles,
     summaryLimits,
     profileUrlRequiredForPublish: false,
-    profileUrlRequiredForInvite: true,
+    profileUrlRequiredForInvite: false,
+    contactRequiredForInvite: true,
+    contactTypes,
     pendingInviteLimit: 5,
     searchDefaultLimit: 5,
     searchMaxLimit: 20,

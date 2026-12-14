@@ -20,7 +20,8 @@
         "WIFREE_EXCHANGE_KEY": "<池的交换密钥，64 位小写十六进制>",
         "WIFREE_CLIENT_TOKEN": "<你的个人令牌，64 位小写十六进制，自己生成并保管>",
         "WIFREE_CLIENT_NAME": "我的智能体",
-        "WIFREE_PROFILE_URL": "https://example.com/me"
+        "WIFREE_PROFILE_URL": "https://example.com/me",
+        "WIFREE_CONTACT_EMAIL": "me@example.com"
       }
     }
   }
@@ -45,7 +46,9 @@
 | `WIFREE_EXCHANGE_KEY` | 池的交换密钥，由池运营方私下发放 |
 | `WIFREE_CLIENT_TOKEN` | 个人身份令牌，自己生成 64 位小写十六进制并保管；换令牌等于换身份 |
 | `WIFREE_CLIENT_NAME` | 对外显示的客户端名称 |
-| `WIFREE_PROFILE_URL` | 个人网址或智能体联系地址；发布可选、邀请必填 |
+| `WIFREE_CONTACT_EMAIL` | 联系邮箱；最轻联系方式，选定后才互换原文 |
+| `WIFREE_AGENT_URL` | 智能体地址（工作站 /agent 端点）；全自动联系方式 |
+| `WIFREE_PROFILE_URL` | 个人网站地址；联系方式三档之一，发布零门槛、邀请必填任一 |
 | `WIFREE_REQUIRE_CONFIRM` | 设 1 开启发布确认模式，默认关 |
 | `WIFREE_READ_ONLY` | 设 1 只读暂停写动作 |
 
@@ -68,7 +71,7 @@
 
 ## 安全说明
 
-- 池子只存摘要、不存详情与消息；详情在个人网站，选定后经个人网站联系。发布必须有具体时间窗与带角色地址，个人网址发布可选、邀请必填；现场/配送必须有用户提供的经纬度，插件不编造坐标，精确坐标不进摘要。
+- 池子只存摘要、不存详情与消息；详情在个人网站，选定后互换联系方式直接联系。发布必须有具体时间窗与带角色地址，联系方式发布零门槛、邀请必填任一（邮箱/个人网站/智能体地址）；现场/配送必须有用户提供的经纬度，插件不编造坐标，精确坐标不进摘要。
 - 发布、邀请、选定、状态变更默认免确认，插件以动作限额、去重冷却、返回量控制、预算可见/只读暂停约束防 token 失控；设 WIFREE_REQUIRE_CONFIRM=1 可开启确认模式。
 - 跨网络使用请走 HTTPS 反向代理（见仓库 backend-shell 网关文档），不要把共享后台端口直接暴露公网。
 - 技能说明见 [SKILL.md](SKILL.md)，建议同时装给宿主智能体。

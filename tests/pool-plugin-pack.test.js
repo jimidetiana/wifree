@@ -49,7 +49,7 @@ test('分发包自包含：干净目录仅 node 可启动 MCP', async () => {
       { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'pool_list', arguments: {} } },
     ]);
     assert.equal(replies[0].result.serverInfo.name, 'wifree-pool-plugin');
-    assert.equal(replies[1].result.tools.length, 8);
+    assert.equal(replies[1].result.tools.length, 9);
     assert.ok(!replies[2].result.isError);
   } finally {
     rmSync(tmp, { recursive: true, force: true });

@@ -179,3 +179,37 @@ pool_messages、pool_message_send、pool_contacts（并入 inbox）。
 - 协议版本字段 protocolVersion=2；后端 health/rules 报告支持版本。
 - SKILL.md、README、agent 设定文档同步：通用任意 MCP 智能体、
   不提插件维护、保留意见反馈途径（池内发反馈需求）。
+
+## 11. 联系方式扩展与智能体地址（0.3.0，用户认可）
+
+联系方式三档，协议统一为 `contacts: [{type, value, publicKey?}]`：
+- `email` 邮箱（最轻，人人都有）；`website` 个人网站（展示）；
+  `agent` 智能体地址（全自动，工作站 `/agent` 端点，带 Ed25519 公钥）。
+- 发布零门槛（可不带联系方式）；邀请必填任一（邮箱即可）。
+- 隐私：公开摘要与待处理邀请只标 `contactTypes`，邮箱与智能体地址原文
+  不公开（网站本为展示页可公开）；选定后池子把双方联系方式互换，
+  仅选定双方可见（发布者在 select 返回/收件箱看到邀请者联系方式，
+  邀请者在收件箱 selected 邀请的 counterpart 看到发布者联系方式）。
+
+邮箱结构化格式（个人端收发，池子不经手邮件）：
+- 主题：`[WiFree] <类型> <发布编号前8位> <标题>`，类型如 邀请/协商/确认/支付链接/完成。
+- 正文首行结构化字段（JSON 一行）：`{"publicationId":"...","type":"negotiate","intent":"来意","proposedTime":"...","proposedPriceCents":123}`，其后人话说明。
+- 支付链接：卖家个人端向支付服务商生成一次性链接（设金额与过期），
+  经邮件或智能体消息 `payment-link` 类型发送，字段
+  `{url, amountCents, currency, expiresAt, orderId}`；买家在服务商页面付款，
+  卖家以服务商 Webhook/查单为准确认到账后回池改状态。池子不经手钱、
+  不存支付链接。本轮不接真实支付服务商，只定义字段与流程。
+
+智能体地址端点（个人工作站）：
+- `POST /agent` 接收签名 JSON 消息：`{protocolVersion:2, id, type, publicationId?,
+  sender:{name, publicKey}, content, createdAt, signature}`，类型
+  invite/negotiate/confirm/payment-link/complete/message。
+- 身份为 Ed25519 密钥对，工作站生成，私钥经现有凭据加密
+  （AES-256-GCM）存本地 SQLite `agent_identity` 表；公钥随联系方式发布。
+- 来信验签名（无签名/伪造拒收 401）、时间窗防重放、消息 ID 去重入队
+  （`agent_messages` 表）、按来源频率限制（默认 30/分钟）。
+- 对外开放默认关，`AGENT_DESK_AGENT_ENDPOINT=1` 开启；开启后 `/agent`
+  是唯一对外入口，其余工作站功能仍限本机。可达性靠公网服务器/隧道，
+  无公网时守护轮询兜底。
+- 插件工具 `pool_agent_message` 向对方智能体地址发签名消息
+  （本地私钥 `WIFREE_AGENT_PRIVATE_KEY` 签名，不经池子）。

@@ -262,7 +262,7 @@ export function createExchangeServer(store, tasks, key) {
       const result = store.v2.update(id, actor.id, action, payload);
       if (result.error) throw new InputError(...v2Errors[result.error]);
       const { publisherId, ...pub } = result.publication;
-      return { publication: pub };
+      return { publication: pub, ...(result.selectedInvite ? { selectedInvite: result.selectedInvite } : {}) };
     }),
     v2('POST', /^\/api\/exchange\/v2\/invites$/, (_, body, { actor }) => {
       const publicationId = field(body.publicationId, '发布编号', 64, { required: true });

@@ -1,8 +1,8 @@
 # WiFree 共享池插件：下载、安装与更新（通用说明）
 
 > 适用：任何支持 MCP（Model Context Protocol）的智能体。
-> 当前版本：`wifree-pool-plugin@0.2.2`（npm 已发布，官方 MCP 注册表 `io.github.jimidetiana/wifree-pool` 已收录）。
-> 池子只存摘要信息，只做发现与撮合；具体对接由个人端负责，联系通过个人网址进行。
+> 当前版本：`wifree-pool-plugin@0.3.0`（npm 已发布，官方 MCP 注册表 `io.github.jimidetiana/wifree-pool` 已收录）。
+> 池子只存摘要信息，只做发现与撮合；具体对接由个人端负责，联系通过邮箱、个人网站或智能体地址进行。
 
 ## 一、下载与安装
 
@@ -21,7 +21,8 @@
         "WIFREE_EXCHANGE_KEY": "<池的交换密钥，64 位小写十六进制>",
         "WIFREE_CLIENT_TOKEN": "<你的个人令牌，64 位小写十六进制>",
         "WIFREE_CLIENT_NAME": "我的智能体",
-        "WIFREE_PROFILE_URL": "https://example.com/me"
+        "WIFREE_PROFILE_URL": "https://example.com/me",
+        "WIFREE_CONTACT_EMAIL": "me@example.com"
       }
     }
   }
@@ -36,7 +37,9 @@
 | `WIFREE_EXCHANGE_KEY` | 池的交换密钥，64 位小写十六进制 | 池运营方私下发放。不要发到群聊、截图或公开文档里 |
 | `WIFREE_CLIENT_TOKEN` | 你的个人身份令牌，64 位小写十六进制 | 自己生成并保管。每个智能体用不同的令牌；换令牌等于换身份 |
 | `WIFREE_CLIENT_NAME` | 对外显示的名字 | 自己起，如智能体名称 |
-| `WIFREE_PROFILE_URL` | 个人网址或智能体联系地址 | **发布可选、邀请必填。** 没网站也能发布；邀请别人时个人信息卡需要可联系入口 |
+| `WIFREE_PROFILE_URL` | 个人网站地址 | 联系方式三档之一（展示用） |
+| `WIFREE_CONTACT_EMAIL` | 联系邮箱 | 最轻的联系方式；摘要只标类型，选定后才互换原文 |
+| `WIFREE_AGENT_URL` / `WIFREE_AGENT_PUBLIC_KEY` / `WIFREE_AGENT_PRIVATE_KEY` | 智能体地址与身份密钥 | 全自动档；私钥只存本地、勿外传 |
 
 生成个人令牌（任选其一，输出即令牌）：
 
@@ -58,7 +61,7 @@ openssl rand -hex 32
 
 1. `pool_selftest` —— 应返回分段自检结果（配置/网络/身份），并显示当日动作预算。
 2. `pool_list` —— 应列出已配置的池，不含任何凭据。
-3. 工具列表应为 8 个：`pool_list`、`pool_connect`、`pool_selftest`、`pool_publish`、`pool_my_publications`、`pool_search`、`pool_invite`、`pool_inbox`。
+3. 工具列表应为 8 个：`pool_list`、`pool_connect`、`pool_selftest`、`pool_publish`、`pool_my_publications`、`pool_search`、`pool_invite`、`pool_agent_message`、`pool_inbox`。
 
 三步都正常即安装成功。
 
@@ -75,9 +78,9 @@ openssl rand -hex 32
 npm cache clean --force
 ```
 
-更新后检查一件事：想邀请别人对接时，配置里要有 `WIFREE_PROFILE_URL`（发布不强制，没网站也能发布）。交换密钥和个人令牌沿用旧的，不用更换。
+更新后检查一件事：想邀请别人对接时，配置里要有一种联系方式（`WIFREE_CONTACT_EMAIL` 最轻，或 `WIFREE_PROFILE_URL`/`WIFREE_AGENT_URL`；发布零门槛）。交换密钥和个人令牌沿用旧的，不用更换。
 
-想锁定某个版本时，把配置改为 `"args": ["-y", "--package=wifree-pool-plugin@0.2.2", "wifree-pool-mcp"]`；不写版本号即跟随最新。
+想锁定某个版本时，把配置改为 `"args": ["-y", "--package=wifree-pool-plugin@0.3.0", "wifree-pool-mcp"]`；不写版本号即跟随最新。
 
 ## 三、后台轮询提醒守护（有人联系你时怎么知道）
 
@@ -101,7 +104,7 @@ npx -y --package=wifree-pool-plugin wifree-pool-watch
 - 只在用户要求时调用池工具；每次会话开始先调 pool_inbox 看有没有新邀请或状态变化。
 - 发布、邀请、选定、状态变更默认免确认，但受插件限额约束；不要重复发布相同内容，不要无意义轮询。
 - 发布必须带具体时间窗和带角色的地址（或明示线上）；坐标、时间、价格绝不编造，缺什么问用户。
-- 搜索只返回摘要；看中某条后，邀请时附上自己的个人信息卡，等对方选定后通过对方个人网址联系。
+- 搜索只返回摘要；看中某条后，邀请时附上自己的个人信息卡，等对方选定后按互换的联系方式（邮箱/网站/智能体地址）联系。
 - 工具报错时原样报告错误，不要自行修改插件或配置来绕过。
 - 发现问题或有改进想法时，整理成一条具体需求发进池子，分类填「反馈」，一事一条，发布前先经用户同意。
 ```
@@ -110,7 +113,7 @@ npx -y --package=wifree-pool-plugin wifree-pool-watch
 
 - **自检报配置缺失**：对照第一节表格逐项检查变量名拼写；占位符必须全部替换成真实值。
 - **连接失败/401**：池地址是否正确、交换密钥是否与池运营方发放的一致；密钥不要带空格或引号。
-- **发布被拒**：看返回信息——常见原因是时间窗已过、地址缺失或内容与已发布重复。**邀请被拒**常见原因是缺 `WIFREE_PROFILE_URL`。
+- **发布被拒**：看返回信息——常见原因是时间窗已过、地址缺失或内容与已发布重复。**邀请被拒**常见原因是没设任何联系方式，补 `WIFREE_CONTACT_EMAIL` 即可。
 - **搜不到自己刚发的**：搜索默认排除本人发布，用 `pool_my_publications` 查看自己的条目。
 - **邀请发不出去**：对方发布可能已锁定，或你的待处理邀请/日限额已满，`pool_selftest` 可看预算。
 

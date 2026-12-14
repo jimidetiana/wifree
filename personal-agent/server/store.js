@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { InputError } from '@wifree/shared/validation.js';
+import { generateAgentIdentity } from '@wifree/shared/agent-message.js';
 
 const schema = `
   PRAGMA foreign_keys = ON;
@@ -85,6 +86,25 @@ const schema = `
     updatedAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS personal_items_by_kind ON personal_items(kind, updatedAt DESC);
+  CREATE TABLE IF NOT EXISTS agent_identity (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    publicKey TEXT NOT NULL,
+    privateKey TEXT NOT NULL,
+    createdAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agent_messages (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL,
+    publicationId TEXT,
+    senderName TEXT NOT NULL,
+    senderPublicKey TEXT NOT NULL,
+    content TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    receivedAt INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued'
+  );
+  CREATE INDEX IF NOT EXISTS agent_messages_by_status ON agent_messages(status, sequence);
 `;
 
 function privateStorage(key) {
@@ -391,6 +411,29 @@ export function createStore(filename, key) {
       return row
         ? { ...row, enabled: Boolean(row.enabled), url: secrets.decrypt(row.url) }
         : { channel: 'generic', enabled: false, url: '', chatId: '' };
+    },
+    // 智能体身份：Ed25519 密钥对，私钥经现有凭据加密（AES-256-GCM）保管。
+    agentIdentity() {
+      let row = db.prepare('SELECT * FROM agent_identity WHERE id = 1').get();
+      if (!row) {
+        const identity = generateAgentIdentity();
+        db.prepare('INSERT INTO agent_identity (id, publicKey, privateKey, createdAt) VALUES (1, ?, ?, ?)')
+          .run(identity.publicKey, secrets.encrypt(identity.privateKey), Date.now());
+        row = db.prepare('SELECT * FROM agent_identity WHERE id = 1').get();
+      }
+      return { publicKey: row.publicKey, privateKey: secrets.decrypt(row.privateKey), createdAt: row.createdAt };
+    },
+    insertAgentMessage(message, receivedAt = Date.now()) {
+      const inserted = db.prepare(`
+        INSERT INTO agent_messages (id, type, publicationId, senderName, senderPublicKey, content, createdAt, receivedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING sequence
+      `).get(message.id, message.type, message.publicationId ?? null, message.sender.name,
+        message.sender.publicKey, JSON.stringify(message.content), message.createdAt, receivedAt);
+      return { created: Boolean(inserted), duplicate: !inserted };
+    },
+    agentMessages(status = 'queued', limit = 100) {
+      return db.prepare('SELECT * FROM agent_messages WHERE status = ? ORDER BY sequence LIMIT ?')
+        .all(status, limit).map((row) => ({ ...row, content: JSON.parse(row.content) }));
     },
     saveSettings({ channel, enabled, url, chatId }) {
       db.prepare(`

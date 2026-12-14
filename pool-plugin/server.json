@@ -33,8 +33,20 @@
         },
         {
           "name": "WIFREE_PROFILE_URL",
-          "description": "个人网址或智能体联系地址（入池必填）",
-          "isRequired": true,
+          "description": "个人网站地址（联系方式三档之一；发布零门槛、邀请必填任一）",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "WIFREE_CONTACT_EMAIL",
+          "description": "联系邮箱（最轻联系方式，选定后才互换原文）",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "WIFREE_AGENT_URL",
+          "description": "智能体地址（工作站 /agent 端点）",
+          "isRequired": false,
           "isSecret": false
         }
       ],
@@ -45,7 +57,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.2.2"
+      "version": "0.3.0"
     }
   ],
   "repository": {
@@ -54,6 +66,6 @@
     "url": "https://github.com/jimidetiana/wifree"
   },
   "title": "WiFree 共享池",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "websiteUrl": "https://github.com/jimidetiana/wifree"
 }

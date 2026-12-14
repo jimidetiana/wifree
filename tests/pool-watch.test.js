@@ -140,7 +140,7 @@ test('profileUrl: publish optional, invite required', () => {
   assert.equal(summary.publisher.profileUrl, null);
   assert.throws(
     () => normalizeContactCard({ name: '无网站用户' }),
-    /邀请必须附个人网址/);
+    /邀请必须附至少一种联系方式/);
   const card = normalizeContactCard({ name: '师傅B', profileUrl: 'https://example.com/b' });
   assert.equal(card.profileUrl, 'https://example.com/b');
   assert.throws(

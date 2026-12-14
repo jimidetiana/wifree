@@ -7,7 +7,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { poolPluginFromEnv } from './core.js';
 
-const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。个人网址发布可选、邀请必填。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊。默认免确认，插件有动作限额/去重/返回量约束。';
+const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一，摘要只标类型选定后互换原文。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊。默认免确认，插件有动作限额/去重/返回量约束。';
 
 const summarySchema = {
   type: 'object',
@@ -48,6 +48,15 @@ const summarySchema = {
       properties: { mode: { type: 'string', enum: ['single', 'multi', 'unlimited'] }, total: { type: 'integer' } },
     },
     extensions: { type: 'object', description: '扩展键值对，池子只存不解释，总大小 4KB 内' },
+    publisher: {
+      type: 'object', description: '发布者与联系方式（可选；邮箱/智能体地址原文不公开，选定后互换）',
+      properties: {
+        name: { type: 'string' }, profileUrl: { type: 'string' },
+        contacts: { type: 'array', items: { type: 'object', properties: {
+          type: { type: 'string', enum: ['email', 'website', 'agent'] },
+          value: { type: 'string' }, publicKey: { type: 'string' } } } },
+      },
+    },
   },
   required: ['kind', 'title', 'summary', 'timeWindow', 'locations'],
 };
@@ -90,7 +99,7 @@ export function poolTools(plugin) {
     },
     {
       name: 'pool_my_publications',
-      description: '我的发布：action=list 查看；withdraw 撤回；modify 修改（带 summary）；complete 标记完成；reopen 重新开放；select 选定邀请者（带 inviteId，占名额、其余邀请失效，之后经个人网站联系）。',
+      description: '我的发布：action=list 查看；withdraw 撤回；modify 修改（带 summary）；complete 标记完成；reopen 重新开放；select 选定邀请者（带 inviteId，占名额、其余邀请失效，之后互换联系方式直接联系）。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -122,7 +131,7 @@ export function poolTools(plugin) {
     },
     {
       name: 'pool_invite',
-      description: '对某条发布发起邀请，附个人信息卡（姓名/个人网址必填，可加一句话介绍、区域、提议时间价格）方便发布者选择。邀请不占名额，默认免确认。',
+      description: '对某条发布发起邀请，附个人信息卡（姓名必填，联系方式邮箱/个人网站/智能体地址必填任一，可加一句话介绍、区域、提议时间价格）。联系方式原文选定后互换。邀请不占名额，默认免确认。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -131,7 +140,11 @@ export function poolTools(plugin) {
           card: {
             type: 'object',
             properties: {
-              name: { type: 'string' }, profileUrl: { type: 'string' },
+              name: { type: 'string' }, profileUrl: { type: 'string' }, email: { type: 'string' },
+              agentUrl: { type: 'string' }, agentPublicKey: { type: 'string' },
+              contacts: { type: 'array', items: { type: 'object', properties: {
+                type: { type: 'string', enum: ['email', 'website', 'agent'] },
+                value: { type: 'string' }, publicKey: { type: 'string' } } } },
               intro: { type: 'string' }, areaLabel: { type: 'string' },
               proposedTime: { type: 'string' }, proposedPriceCents: { type: 'integer' },
             },
@@ -140,6 +153,21 @@ export function poolTools(plugin) {
         required: ['publicationId'],
       },
       run: (args) => plugin.invite(args),
+    },
+    {
+      name: 'pool_agent_message',
+      description: '向对方智能体地址发送 Ed25519 签名 JSON 消息（选定后直连，不经池子）。需配置 WIFREE_AGENT_PRIVATE_KEY 本地私钥；对方工作站 /agent 端点验签名后入队。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          poolId, agentUrl: { type: 'string', description: '对方智能体地址（选定后互换得到）' },
+          type: { type: 'string', enum: ['invite', 'negotiate', 'confirm', 'payment-link', 'complete', 'message'] },
+          publicationId: { type: 'string' },
+          content: { description: '字符串或结构化对象，如支付链接字段' },
+        },
+        required: ['agentUrl', 'content'],
+      },
+      run: (args) => plugin.agentMessage(args),
     },
     {
       name: 'pool_inbox',
@@ -164,8 +192,8 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.2.2' },
-          instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，个人网址发布可选、邀请必填；默认免确认但有约束限额；选定后经个人网站联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
+          serverInfo: { name: 'wifree-pool-plugin', version: '0.3.0' },
+          instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一，摘要只标类型选定后互换原文；默认免确认但有约束限额；选定后互换联系方式经邮箱/网站/智能体地址联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }
       if (method === 'ping') return reply({});

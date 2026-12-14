@@ -7,6 +7,7 @@ import { exchangeRoutes } from '@wifree/shared/exchange-routes.js';
 import { publishPersonal } from './publications.js';
 import { taskRoutes } from '@wifree/shared/tasks.js';
 import { InputError } from '@wifree/shared/validation.js';
+import { verifyAgentMessage } from '@wifree/shared/agent-message.js';
 
 function apiRoutes(desk, tasks) {
   const personalCollection = /^\/api\/personal\/([\w-]+)$/;
@@ -103,15 +104,45 @@ function localUrl(request) {
   return url;
 }
 
-export function createHttpServer(desk, { dist, middleware, tasks, exchange } = {}) {
+export function createHttpServer(desk, { dist, middleware, tasks, exchange, agentEndpoint = {} } = {}) {
   const routes = apiRoutes(desk, tasks?.service);
+  // 智能体地址端点：默认关，配置开启后对外只接受签名协议消息。
+  const agentEnabled = Boolean(agentEndpoint.enabled);
+  const agentRateLimit = agentEndpoint.rateLimitPerMinute ?? 30;
+  const agentHits = new Map();
+  if (agentEnabled) {
+    routes.push(['POST', /^\/agent$/, (_, body, { request }) => {
+      const now = Date.now();
+      const ip = request?.socket?.remoteAddress ?? 'unknown';
+      const key = ip + '|' + String(body?.sender?.publicKey ?? '').slice(0, 64);
+      const hits = (agentHits.get(key) ?? []).filter((t) => now - t < 60_000);
+      if (hits.length >= agentRateLimit) throw new InputError('智能体消息太频繁，请稍后再试。', 429);
+      hits.push(now);
+      agentHits.set(key, hits);
+      const message = verifyAgentMessage(body);
+      const result = desk.store.insertAgentMessage(message, now);
+      return { ok: true, queued: result.created, duplicate: result.duplicate, messageId: message.id };
+    }, 202]);
+    routes.push(['GET', /^\/agent$/, () => ({
+      ok: true, protocolVersion: 2, endpoint: '/agent',
+      publicKey: desk.store.agentIdentity().publicKey,
+      accepts: 'POST 签名 JSON 消息（invite/negotiate/confirm/payment-link/complete/message）',
+    })]);
+  }
   if (tasks) routes.push(...taskRoutes(tasks));
   if (exchange) routes.push(...exchangeRoutes(() => exchange));
   else routes.push(['GET', /^\/api\/exchange$/, () => ({ enabled: false })]);
   return createRoutedServer(routes, {
-    locate: localUrl,
-    page: (request, response, pathname) => middleware
-      ? middleware(request, response)
-      : serveStatic(dist, pathname, request, response),
+    locate: (request) => {
+      const pathname = new URL(request.url, 'http://localhost').pathname;
+      // /agent 是唯一对外入口（开启时），其余路径仍限本机。
+      if (agentEnabled && pathname === '/agent') return new URL(request.url, 'http://agent.local');
+      return localUrl(request);
+    },
+    page: (request, response, pathname) => pathname === '/agent'
+      ? Promise.reject(new InputError('接口不存在。', 404))
+      : middleware
+        ? middleware(request, response)
+        : serveStatic(dist, pathname, request, response),
   });
 }

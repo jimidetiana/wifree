@@ -5,7 +5,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { tokenPattern } from '@wifree/shared/credentials.js';
 import { requirePublication } from '@wifree/shared/personal-item.js';
-import { normalizeContactCard, normalizeSummary } from '@wifree/shared/pool-summary.js';
+import { normalizeContactCard, normalizeContacts, normalizeSummary } from '@wifree/shared/pool-summary.js';
+import { signAgentMessage } from '@wifree/shared/agent-message.js';
 import { field, httpUrl, InputError, jsonObject } from '@wifree/shared/validation.js';
 
 export const poolKinds = ['needs', 'skills', 'services', 'products'];
@@ -173,6 +174,10 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       token: pool.token ?? credentials.clientToken,
       clientName: pool.clientName ?? credentials.clientName ?? 'WiFree 池插件',
       profileUrl: pool.profileUrl ?? credentials.profileUrl,
+      contactEmail: pool.contactEmail ?? credentials.contactEmail,
+      agentUrl: pool.agentUrl ?? credentials.agentUrl,
+      agentPublicKey: pool.agentPublicKey ?? credentials.agentPublicKey,
+      agentPrivateKey: pool.agentPrivateKey ?? credentials.agentPrivateKey,
       visibility, access,
     });
   }
@@ -245,7 +250,13 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
     usage.minuteWindow.push(Date.now());
   }
   function profileOf(entry) {
-    return { name: entry.clientName, profileUrl: entry.profileUrl };
+    return {
+      name: entry.clientName, profileUrl: entry.profileUrl,
+      contacts: normalizeContacts(null, {
+        profileUrl: entry.profileUrl, email: entry.contactEmail,
+        agentUrl: entry.agentUrl, agentPublicKey: entry.agentPublicKey,
+      }),
+    };
   }
   function contentChecks(summary) {
     const stages = [];
@@ -291,13 +302,13 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       try {
         entry = poolEntry(poolId);
         const hasCredentials = Boolean(entry.key && entry.token);
-        const hasProfile = Boolean(entry.profileUrl);
+        const hasProfile = Boolean(entry.profileUrl || entry.contactEmail || entry.agentUrl);
         stages.push({
           name: 'config', ok: hasCredentials,
           detail: '池「' + entry.name + '」' + entry.url + '；预算 ' + JSON.stringify(budget().used) + '/' + limits.writePerDay +
-            (hasProfile ? '' : '；未设个人网址（可发布，邀请需补）'),
+            (hasProfile ? '' : '；未设联系方式（可发布，邀请需补邮箱/网址/智能体地址任一）'),
           ...(!hasCredentials ? { hint: '缺少凭据：填好 WIFREE_EXCHANGE_KEY 与 WIFREE_CLIENT_TOKEN 后重启宿主再重跑。' }
-            : !hasProfile ? { hint: '未设 WIFREE_PROFILE_URL：发布不受影响（提醒靠后台轮询守护 wifree-pool-watch）；邀请别人前需补个人网址或智能体联系地址。' } : {}),
+            : !hasProfile ? { hint: '未设联系方式：发布不受影响（提醒靠后台轮询守护 wifree-pool-watch）；邀请别人前补 WIFREE_CONTACT_EMAIL（最轻）或 WIFREE_PROFILE_URL 或 WIFREE_AGENT_URL 任一。' } : {}),
         });
         if (!hasCredentials) return { ok: false, stages, budget: budget() };
       } catch (error) {
@@ -397,14 +408,41 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       guardWrite('invite');
       const entry = poolEntry(args.poolId);
       const card = normalizeContactCard({
-        name: entry.clientName, profileUrl: entry.profileUrl, ...(args.card ?? {}),
+        name: entry.clientName, profileUrl: entry.profileUrl,
+        contacts: profileOf(entry).contacts, ...(args.card ?? {}),
       });
       const result = await client(args.poolId).v2.invite({
         publicationId: field(args.publicationId, '发布编号', 64, { required: true }),
         card, message: field(args.message, '来意', 500),
       });
       countWrite('invite');
-      return { ...result, note: '邀请不占名额；发布者选定后经个人网站联系。', budget: budget() };
+      return { ...result, note: '邀请不占名额；联系方式原文选定后互换，之后经邮箱/个人网站/智能体地址直接联系。', budget: budget() };
+    },
+    // 向对方智能体地址发签名消息（选定后直连，不经池子）。需本地私钥签名。
+    async agentMessage(args = {}) {
+      guardWrite('manage');
+      const entry = poolEntry(args.poolId);
+      const privateKey = args.privateKey ?? entry.agentPrivateKey;
+      if (!privateKey) {
+        throw new InputError('发送智能体消息需要本地身份私钥：设置 WIFREE_AGENT_PRIVATE_KEY（工作站生成，勿外传）后重试。', 503);
+      }
+      const target = httpUrl(field(args.agentUrl, '智能体地址', 500, { required: true }), '智能体地址');
+      if (target.pathname === '/' || target.pathname === '') target.pathname = '/agent';
+      const message = signAgentMessage({
+        type: args.type ?? 'message', publicationId: args.publicationId,
+        content: args.content ?? '', senderName: entry.clientName, privateKey,
+      });
+      let response;
+      try {
+        response = await request(target, {
+          method: 'POST', signal: AbortSignal.timeout(5000), redirect: 'error',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(message),
+        });
+      } catch { throw new InputError('无法连接到对方智能体地址。', 503); }
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new InputError(payload?.error || '对方智能体拒收消息。', response.status);
+      countWrite('manage');
+      return { delivered: true, messageId: message.id, receipt: payload, budget: budget() };
     },
     async inbox({ poolId } = {}) {
       const result = await client(poolId).v2.inbox();
@@ -421,6 +459,10 @@ export function poolPluginFromEnv(env = process.env, request = fetch) {
     clientToken: env.WIFREE_CLIENT_TOKEN,
     clientName: env.WIFREE_CLIENT_NAME,
     profileUrl: env.WIFREE_PROFILE_URL,
+    contactEmail: env.WIFREE_CONTACT_EMAIL,
+    agentUrl: env.WIFREE_AGENT_URL,
+    agentPublicKey: env.WIFREE_AGENT_PUBLIC_KEY,
+    agentPrivateKey: env.WIFREE_AGENT_PRIVATE_KEY,
   };
   let pools = [];
   if (env.WIFREE_POOLS_JSON) {

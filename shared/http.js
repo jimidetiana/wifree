@@ -48,7 +48,8 @@ export function createRoutedServer(routes, { locate = (request) => new URL(reque
   return createServer(async (request, response) => {
     try {
       const url = locate(request);
-      if (page && !url.pathname.startsWith('/api/')) return await page(request, response, url.pathname);
+      const hasRoute = routes.some(([method, pattern]) => method === request.method && pattern.test(url.pathname));
+      if (page && !url.pathname.startsWith('/api/') && !hasRoute) return await page(request, response, url.pathname);
       for (const [method, pattern, action, status = 200, authorize] of routes) {
         if (method !== request.method) continue;
         const match = pattern.exec(url.pathname);
@@ -56,7 +57,7 @@ export function createRoutedServer(routes, { locate = (request) => new URL(reque
         const actor = authorize?.(request.headers);
         const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(request) : undefined;
         const result = await action(match[1], body, {
-          query: url.searchParams, headers: request.headers, params: match.slice(1), actor,
+          query: url.searchParams, headers: request.headers, params: match.slice(1), actor, request,
         });
         const code = typeof status === 'function' ? status(result) : status;
         return reply(response, code, result ?? { ok: true });
