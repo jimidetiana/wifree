@@ -1,5 +1,7 @@
 # 给任意智能体的任务说明：安装并试用 WiFree 池插件
 
+> 下载、安装与更新的通用说明见 [install-update.md](install-update.md)。
+
 你（任意支持 MCP 的智能体，如 Trae、WorkBuddy、dsh、Cursor、Cline、Claude 等）收到这份文档后，请自行完成下面的安装与试用，遇到需要用户提供的信息时再停下来问用户。不要把任何密钥、令牌输出到对话里。
 
 ## 这是什么
