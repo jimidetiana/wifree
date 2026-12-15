@@ -8,8 +8,9 @@ import { publishPersonal } from './publications.js';
 import { taskRoutes } from '@wifree/shared/tasks.js';
 import { InputError } from '@wifree/shared/validation.js';
 import { verifyAgentMessage } from '@wifree/shared/agent-message.js';
+import { defaultOutboxPath, readOutbox } from './outbox.js';
 
-function apiRoutes(desk, tasks) {
+function apiRoutes(desk, tasks, { outboxPath = defaultOutboxPath() } = {}) {
   const personalCollection = /^\/api\/personal\/([\w-]+)$/;
   const personalItem = /^\/api\/personal\/([\w-]+)\/([\w-]+)$/;
   const publicationStatus = (result) => result.created ? 201 : 200;
@@ -20,6 +21,12 @@ function apiRoutes(desk, tasks) {
     ['POST', personalCollection, (kind, body) => desk.savePersonal(kind, body), 201],
     ['PUT', personalItem, (kind, body, { params }) => desk.savePersonal(kind, body, params[1])],
     ['DELETE', personalItem, (kind, _, { params }) => desk.deletePersonal(kind, params[1])],
+    // 本地已解决标记：只改本地存储，不发布、不调用池子。
+    ['PATCH', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/solved$/, (kind, body, { params }) => (
+      desk.setPersonalSolved(kind, params[1], body?.solved)
+    )],
+    // 一键展示页：返回可直接预览/下载的静态 HTML 文本，不落盘、不对公网暴露。
+    ['GET', /^\/api\/showcase$/, (_, __, { query }) => desk.showcase(query?.get('contact'))],
     ['POST', /^\/api\/publications$/, (_, body) => publishPersonal(desk, tasks, body), publicationStatus],
     ['GET', /^\/api\/publications\/([^/]+)$/, (id) => desk.publicationStatus(id)],
     ['POST', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/publish$/, (kind, body, { params }) => publishPersonal(desk, tasks, {
@@ -45,6 +52,19 @@ function apiRoutes(desk, tasks) {
     ['POST', /^\/api\/notifications\/read$/, (_, body) => desk.readNotifications(body)],
     ['PUT', /^\/api\/settings\/notifications$/, (_, body) => desk.saveSettings(body)],
     ['POST', /^\/api\/settings\/notifications\/test$/, () => desk.testNotification()],
+    // 智能体收件箱本机 API：与对外的 /agent 分开，仍走 localUrl 本机校验。
+    ['GET', /^\/api\/agent-endpoint$/, (_, __, { request }) => desk.agentEndpointInfo(request)],
+    ['PUT', /^\/api\/agent-endpoint$/, (_, body, { request }) => desk.saveAgentEndpoint(body, request)],
+    ['GET', /^\/api\/agent-inbox$/, () => desk.agentInbox()],
+    ['POST', /^\/api\/agent-inbox\/([\w-]+)\/read$/, (id) => desk.readAgentMessage(id)],
+    // 池对账只读视图 + 邮箱发件队列只读查看；路径由服务端配置，请求参数不能指定。
+    ['GET', /^\/api\/pool-reconcile$/, () => desk.poolReconcile()],
+    ['GET', /^\/api\/pool-outbox$/, () => readOutbox(outboxPath)],
+    // 店铺模块（我的页内，可开关）：本机 API，不对外暴露。
+    ['GET', /^\/api\/shop$/, () => desk.shop()],
+    ['PUT', /^\/api\/shop$/, (_, body) => desk.saveShop(body)],
+    ['GET', /^\/api\/shop\/page$/, () => desk.shopPage()],
+    ['POST', /^\/api\/shop\/copy$/, (_, body) => desk.shopCopy(body)],
   ];
 }
 
@@ -104,39 +124,50 @@ function localUrl(request) {
   return url;
 }
 
-export function createHttpServer(desk, { dist, middleware, tasks, exchange, agentEndpoint = {} } = {}) {
-  const routes = apiRoutes(desk, tasks?.service);
+export function createHttpServer(desk, {
+  dist, middleware, tasks, exchange, agentEndpoint = {}, outboxPath = defaultOutboxPath(),
+} = {}) {
+  const routes = apiRoutes(desk, tasks?.service, { outboxPath });
   // 智能体地址端点：默认关，配置开启后对外只接受签名协议消息。
-  const agentEnabled = Boolean(agentEndpoint.enabled);
+  // enabled 可以是函数，读取本地设置后即时生效；环境变量在 Desk 中强制优先。
+  const agentEnabled = typeof agentEndpoint.enabled === 'function'
+    ? agentEndpoint.enabled
+    : () => Boolean(agentEndpoint.enabled);
   const agentRateLimit = agentEndpoint.rateLimitPerMinute ?? 30;
   const agentHits = new Map();
-  if (agentEnabled) {
-    routes.push(['POST', /^\/agent$/, (_, body, { request }) => {
-      const now = Date.now();
-      const ip = request?.socket?.remoteAddress ?? 'unknown';
-      const key = ip + '|' + String(body?.sender?.publicKey ?? '').slice(0, 64);
-      const hits = (agentHits.get(key) ?? []).filter((t) => now - t < 60_000);
-      if (hits.length >= agentRateLimit) throw new InputError('智能体消息太频繁，请稍后再试。', 429);
-      hits.push(now);
-      agentHits.set(key, hits);
-      const message = verifyAgentMessage(body);
-      const result = desk.store.insertAgentMessage(message, now);
-      return { ok: true, queued: result.created, duplicate: result.duplicate, messageId: message.id };
-    }, 202]);
-    routes.push(['GET', /^\/agent$/, () => ({
+  // 路由始终注册，处理时再检查开关；关闭时行为与「接口不存在」一致。
+  routes.push(['POST', /^\/agent$/, (_, body, { request }) => {
+    if (!agentEnabled()) throw new InputError('智能体端点未开启。', 404);
+    const now = Date.now();
+    const ip = request?.socket?.remoteAddress ?? 'unknown';
+    const key = ip + '|' + String(body?.sender?.publicKey ?? '').slice(0, 64);
+    const hits = (agentHits.get(key) ?? []).filter((t) => now - t < 60_000);
+    if (hits.length >= agentRateLimit) throw new InputError('智能体消息太频繁，请稍后再试。', 429);
+    hits.push(now);
+    agentHits.set(key, hits);
+    const message = verifyAgentMessage(body);
+    const result = desk.store.insertAgentMessage(message, now);
+    return { ok: true, queued: result.created, duplicate: result.duplicate, messageId: message.id };
+  }, 202]);
+  routes.push(['GET', /^\/agent$/, () => {
+    if (!agentEnabled()) throw new InputError('智能体端点未开启。', 404);
+    return {
       ok: true, protocolVersion: 2, endpoint: '/agent',
       publicKey: desk.store.agentIdentity().publicKey,
       accepts: 'POST 签名 JSON 消息（invite/negotiate/confirm/payment-link/complete/message）',
-    })]);
-  }
+    };
+  }]);
   if (tasks) routes.push(...taskRoutes(tasks));
   if (exchange) routes.push(...exchangeRoutes(() => exchange));
   else routes.push(['GET', /^\/api\/exchange$/, () => ({ enabled: false })]);
   return createRoutedServer(routes, {
     locate: (request) => {
       const pathname = new URL(request.url, 'http://localhost').pathname;
-      // /agent 是唯一对外入口（开启时），其余路径仍限本机。
-      if (agentEnabled && pathname === '/agent') return new URL(request.url, 'http://agent.local');
+      // /agent 是唯一对外入口（开启时），其余路径仍限本机；关闭时按接口不存在处理。
+      if (pathname === '/agent') {
+        if (agentEnabled()) return new URL(request.url, 'http://agent.local');
+        throw new InputError('接口不存在。', 404);
+      }
       return localUrl(request);
     },
     page: (request, response, pathname) => pathname === '/agent'

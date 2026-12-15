@@ -41,11 +41,13 @@ export function normalizeAgentMessage(input, { now = Date.now(), maxSkewMs = 10 
   if (!Number.isSafeInteger(createdAt) || Math.abs(now - createdAt) > maxSkewMs) {
     throw new InputError('智能体消息时间无效或已过期，请重新发送。', 401);
   }
+  const publicationId = field(body.publicationId, '发布编号', 64);
   return {
     protocolVersion: 2,
     id: field(body.id, '消息编号', 64, { required: true }),
     type: body.type,
-    publicationId: field(body.publicationId, '发布编号', 64),
+    // 可选字段：缺省时不要补空字符串，否则签名规范化会与发送方不一致。
+    ...(publicationId ? { publicationId } : {}),
     sender: {
       name: field(sender.name, '发送方名称', 60, { required: true }),
       publicKey: field(sender.publicKey, '发送方公钥', 200, { required: true }),

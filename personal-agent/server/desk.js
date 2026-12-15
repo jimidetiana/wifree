@@ -10,10 +10,14 @@ import { checkPersonalPublications, publishPersonal, statusAfterPublicationExpir
 import { nextOccurrence, normalizeTiming } from './timing.js';
 import { normalizeWebhook, sendWebhook } from './webhook.js';
 import { field, InputError } from '@wifree/shared/validation.js';
+import { buildShowcaseHtml, showcaseFilename } from './showcase.js';
+import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './reconcile.js';
+import { buildShopHtml, copySuggestion, normalizeShop, parseShop, shopFilename } from './shop.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
 const publicationCheckIntervalMs = 30_000;
+const personalKinds = ['needs', 'skills', 'services', 'products'];
 
 function requiredItem(item, label) {
   if (!item) throw new InputError(label + '不存在。', 404);
@@ -34,12 +38,14 @@ export class Desk {
   #publicationCheck;
   #nextPublicationCheckAt = 0;
 
-  constructor(store, { clock = Date.now, request = fetch, tasks, exchange } = {}) {
+  constructor(store, { clock = Date.now, request = fetch, tasks, exchange, desiredStatePath, env = process.env } = {}) {
     this.store = store;
     this.clock = clock;
     this.request = request;
     this.tasks = tasks;
     this.exchange = exchange;
+    this.desiredStatePath = desiredStatePath ?? defaultDesiredStatePath(env);
+    this.env = env;
   }
 
   state() {
@@ -76,6 +82,114 @@ export class Desk {
   deletePersonal(kind, id) {
     requirePersonalModule(kind);
     requiredItem(this.store.deletePersonal(kind, id), '记录');
+  }
+
+  // 本地已解决标记：只写本地 solved 列，不进入发布摘要，也不调用池子。
+  setPersonalSolved(kind, id, solved) {
+    requirePersonalModule(kind);
+    if (typeof solved !== 'boolean') throw new InputError('请选择已解决或未解决。');
+    return requiredItem(this.store.setPersonalSolved(kind, id, solved), '记录');
+  }
+
+  allPersonalItems() {
+    return personalKinds.flatMap((kind) => this.store.personalItems(kind));
+  }
+
+  // 一键展示页：只生成静态 HTML 文本，不写文件、不对外暴露。
+  showcase(contact) {
+    const value = field(contact, '联系方式', 200);
+    const items = this.allPersonalItems();
+    return {
+      html: buildShowcaseHtml({ items, contact: value }),
+      filename: showcaseFilename(),
+      counts: Object.fromEntries(personalKinds.map((kind) => [kind, items.filter((item) => item.kind === kind).length])),
+    };
+  }
+
+  // 店铺：「我的」之下的可开关模块；资料存 app_settings.shop，不新增表。
+  shop() {
+    return parseShop(this.store.appSetting('shop'));
+  }
+
+  saveShop(input) {
+    const shop = normalizeShop(input ?? {});
+    this.store.saveAppSetting('shop', JSON.stringify(shop));
+    return shop;
+  }
+
+  shopPage() {
+    const shop = this.shop();
+    if (!shop.enabled) throw new InputError('店铺未开启，先完成开店向导。', 409);
+    const items = this.allPersonalItems();
+    return { shop, html: buildShopHtml({ shop, items }), filename: shopFilename(shop) };
+  }
+
+  shopCopy(input) {
+    return copySuggestion(input ?? {});
+  }
+
+  agentEndpointEnabled() {
+    if (this.env.AGENT_DESK_AGENT_ENDPOINT === '1') return true;
+    return this.store.appSetting('agentEndpoint') === '1';
+  }
+
+  agentEndpointInfo(request) {
+    const forced = this.env.AGENT_DESK_AGENT_ENDPOINT === '1';
+    const port = request?.socket?.localPort;
+    return {
+      enabled: this.agentEndpointEnabled(),
+      forced,
+      immediate: true,
+      protocolVersion: 2,
+      address: port ? 'http://127.0.0.1:' + port + '/agent' : '/agent',
+      publicKey: this.store.agentIdentity().publicKey,
+    };
+  }
+
+  saveAgentEndpoint(input, request) {
+    if (typeof input?.enabled !== 'boolean') throw new InputError('请选择开启或关闭智能体端点。');
+    if (this.env.AGENT_DESK_AGENT_ENDPOINT === '1') {
+      throw new InputError('环境变量 AGENT_DESK_AGENT_ENDPOINT=1 已强制开启，不能在界面关闭。', 409);
+    }
+    this.store.saveAppSetting('agentEndpoint', input.enabled ? '1' : '0');
+    return this.agentEndpointInfo(request);
+  }
+
+  agentInbox() {
+    return {
+      enabled: this.agentEndpointEnabled(),
+      unread: this.store.unreadAgentMessages(),
+      publicKey: this.store.agentIdentity().publicKey,
+      messages: this.store.agentMessages({ limit: 100 }),
+    };
+  }
+
+  readAgentMessage(id) {
+    const message = this.store.markAgentMessageRead(
+      field(id, '消息编号', 64, { required: true }), this.clock(),
+    );
+    if (!message) throw new InputError('智能体消息不存在。', 404);
+    return { message, unread: this.store.unreadAgentMessages() };
+  }
+
+  // 只读对账视图：未连接共享后台时明确返回 connected=false，不假装比对。
+  async poolReconcile() {
+    const desiredStatePath = this.desiredStatePath;
+    const desired = loadDesiredState(desiredStatePath);
+    const localItems = this.allPersonalItems();
+    if (!this.exchange) {
+      return { connected: false, desiredStatePath, entries: [], unregistered: 0 };
+    }
+    try {
+      const result = await this.exchange.v2.myPublications();
+      const mine = Array.isArray(result?.items) ? result.items : [];
+      return { connected: true, desiredStatePath, ...buildReconcileView({ desired, mine, localItems }) };
+    } catch (error) {
+      return {
+        connected: true, desiredStatePath, entries: [], unregistered: 0,
+        error: error instanceof InputError ? error.message : '无法读取池中发布状态。',
+      };
+    }
   }
 
   publicationStatus(id) {

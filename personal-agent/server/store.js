@@ -72,6 +72,11 @@ const schema = `
     url TEXT NOT NULL,
     chatId TEXT NOT NULL
   );
+  -- 个人端本地应用设置（键值对）：智能体端点开关等。与通知设置分开，避免混用。
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS personal_items (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
@@ -80,6 +85,8 @@ const schema = `
     description TEXT NOT NULL,
     status TEXT NOT NULL,
     details TEXT NOT NULL,
+    -- 已解决/未解决是个人端本地判断，不进入发布摘要与池子。
+    solved INTEGER NOT NULL DEFAULT 0,
     publicationTaskId TEXT,
     lastPublicationId TEXT,
     createdAt INTEGER NOT NULL,
@@ -102,9 +109,11 @@ const schema = `
     content TEXT NOT NULL,
     createdAt INTEGER NOT NULL,
     receivedAt INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'queued'
+    -- 收件箱状态：unread/read；旧库的 queued 在读取时按未读处理。
+    status TEXT NOT NULL DEFAULT 'unread',
+    -- 已读时间（Unix 毫秒），NULL 表示未读。
+    readAt INTEGER
   );
-  CREATE INDEX IF NOT EXISTS agent_messages_by_status ON agent_messages(status, sequence);
 `;
 
 function privateStorage(key) {
@@ -132,10 +141,12 @@ function asSchedule(row) {
 
 function asPersonalItem(row) {
   if (!row) return row;
-  const { details, publicationTaskId, lastPublicationId, ...item } = row;
+  const { details, publicationTaskId, lastPublicationId, solved, ...item } = row;
   const latestId = publicationTaskId ?? lastPublicationId;
   return {
     ...item, details: JSON.parse(details),
+    // 兼容旧客户端：未解决时不输出该字段，已解决时才带上 solved=true。
+    ...(solved ? { solved: true } : {}),
     ...(publicationTaskId ? { publicationTaskId } : {}),
     ...(latestId ? { lastPublicationId: latestId } : {}),
   };
@@ -173,6 +184,21 @@ export function createStore(filename, key) {
     if (!personalColumns.some(({ name }) => name === 'lastPublicationId')) {
       db.exec('ALTER TABLE personal_items ADD COLUMN lastPublicationId TEXT');
     }
+    // 存储变更：已解决标记新增列，旧库用 ALTER TABLE 兼容，不重写、不删除旧数据。
+    if (!personalColumns.some(({ name }) => name === 'solved')) {
+      db.exec('ALTER TABLE personal_items ADD COLUMN solved INTEGER NOT NULL DEFAULT 0');
+    }
+    // 存储变更：智能体收件箱新增 readAt 列；status 列旧库可能已存在，缺失时补上。
+    const agentColumns = db.prepare('PRAGMA table_info(agent_messages)').all();
+    if (!agentColumns.some(({ name }) => name === 'status')) {
+      db.exec("ALTER TABLE agent_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'unread'");
+    }
+    if (!agentColumns.some(({ name }) => name === 'readAt')) {
+      db.exec('ALTER TABLE agent_messages ADD COLUMN readAt INTEGER');
+    }
+    // 索引等列补齐后再建，避免旧库缺列时 schema 阶段直接失败。
+    db.exec('CREATE INDEX IF NOT EXISTS agent_messages_by_status ON agent_messages(status, sequence)');
+    db.exec('CREATE INDEX IF NOT EXISTS agent_messages_by_received ON agent_messages(receivedAt)');
   });
 
   function pauseAgentSchedules(agentId) {
@@ -218,6 +244,12 @@ export function createStore(filename, key) {
         UPDATE personal_items SET title = ?, category = ?, description = ?, status = ?, details = ?, updatedAt = ?
         WHERE kind = ? AND id = ? RETURNING *
       `).get(title, category, description, status, JSON.stringify(details), updatedAt, kind, id));
+    },
+    // 本地已解决标记：只改 solved 列，不动 updatedAt，避免干扰进行中的发布比对。
+    setPersonalSolved(kind, id, solved) {
+      return asPersonalItem(db.prepare(
+        'UPDATE personal_items SET solved = ? WHERE kind = ? AND id = ? RETURNING *',
+      ).get(Number(Boolean(solved)), kind, id));
     },
     deletePersonal(kind, id) {
       return db.prepare('DELETE FROM personal_items WHERE kind = ? AND id = ?').run(kind, id).changes;
@@ -425,15 +457,62 @@ export function createStore(filename, key) {
     },
     insertAgentMessage(message, receivedAt = Date.now()) {
       const inserted = db.prepare(`
-        INSERT INTO agent_messages (id, type, publicationId, senderName, senderPublicKey, content, createdAt, receivedAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING sequence
+        INSERT INTO agent_messages (id, type, publicationId, senderName, senderPublicKey, content, createdAt, receivedAt, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread') ON CONFLICT(id) DO NOTHING RETURNING sequence
       `).get(message.id, message.type, message.publicationId ?? null, message.sender.name,
         message.sender.publicKey, JSON.stringify(message.content), message.createdAt, receivedAt);
       return { created: Boolean(inserted), duplicate: !inserted };
     },
-    agentMessages(status = 'queued', limit = 100) {
-      return db.prepare('SELECT * FROM agent_messages WHERE status = ? ORDER BY sequence LIMIT ?')
-        .all(status, limit).map((row) => ({ ...row, content: JSON.parse(row.content) }));
+    // 保留旧调用形态：agentMessages() 取全部；agentMessages('queued') 按状态过滤。
+    agentMessages(statusOrOptions = null, maybeLimit) {
+      let status = null;
+      let limit = 100;
+      if (typeof statusOrOptions === 'string') {
+        status = statusOrOptions;
+        if (Number.isInteger(maybeLimit) && maybeLimit > 0) limit = maybeLimit;
+      } else if (typeof statusOrOptions === 'number') {
+        limit = statusOrOptions;
+      } else if (statusOrOptions && typeof statusOrOptions === 'object') {
+        if (typeof statusOrOptions.status === 'string') status = statusOrOptions.status;
+        if (Number.isInteger(statusOrOptions.limit) && statusOrOptions.limit > 0) limit = statusOrOptions.limit;
+      }
+      const rows = status
+        ? db.prepare('SELECT * FROM agent_messages WHERE status = ? ORDER BY sequence DESC LIMIT ?').all(status, limit)
+        : db.prepare('SELECT * FROM agent_messages ORDER BY sequence DESC LIMIT ?').all(limit);
+      return rows.map((row) => ({
+        ...row,
+        content: JSON.parse(row.content),
+        read: row.readAt != null,
+        status: row.readAt != null ? 'read' : row.status === 'read' ? 'read' : 'unread',
+      }));
+    },
+    agentMessage(id) {
+      const row = db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id);
+      return row && {
+        ...row,
+        content: JSON.parse(row.content),
+        read: row.readAt != null,
+        status: row.readAt != null ? 'read' : row.status === 'read' ? 'read' : 'unread',
+      };
+    },
+    unreadAgentMessages() {
+      return db.prepare("SELECT count(*) AS total FROM agent_messages WHERE readAt IS NULL AND status <> 'read'").get().total;
+    },
+    markAgentMessageRead(id, now) {
+      const row = db.prepare(`
+        UPDATE agent_messages SET status = 'read', readAt = coalesce(readAt, ?)
+        WHERE id = ? RETURNING *
+      `).get(now, id);
+      return row && { ...row, content: JSON.parse(row.content), read: true, status: 'read' };
+    },
+    appSetting(key) {
+      return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;
+    },
+    saveAppSetting(key, value) {
+      db.prepare(`
+        INSERT INTO app_settings (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run(key, String(value));
     },
     saveSettings({ channel, enabled, url, chatId }) {
       db.prepare(`

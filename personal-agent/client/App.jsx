@@ -3,6 +3,7 @@ import {
   Bell, CircleAlert, CircleCheck, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, UserRound,
 } from 'lucide-react';
 import { api } from './api.js';
+import { AgentInboxPage } from './agent-inbox.jsx';
 import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './editors.jsx';
 import { useExchangeInbox } from './exchange-inbox.js';
 import { ExchangePage, poolTabs } from './exchange.jsx';
@@ -22,6 +23,7 @@ const settingsTabs = [
   { id: 'connections', label: '模型连接' },
   { id: 'agents', label: '个人 AI' },
   { id: 'schedules', label: '定时任务' },
+  { id: 'agent', label: '智能体收件箱' },
 ];
 const sectionTabs = { personal: personalTabs, pool: poolTabs, settings: settingsTabs };
 const legacyRoutes = {
@@ -243,6 +245,7 @@ export function App() {
             {tab === 'connections' && <ConnectionsPage providers={state.providers} {...common} />}
             {tab === 'agents' && <AgentsPage agents={state.agents} providers={state.providers} {...common} />}
             {tab === 'schedules' && <SchedulesPage state={state} {...common} />}
+            {tab === 'agent' && <AgentInboxPage {...common} />}
           </>}
         </main>
       </div>

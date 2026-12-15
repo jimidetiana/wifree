@@ -1,6 +1,6 @@
-import { cloneElement, useEffect, useId, useRef } from 'react';
+import { cloneElement, useEffect, useId, useRef, useState } from 'react';
 import {
-  AlertCircle, Bot, Check, ChevronRight, CodeXml, Link2, LoaderCircle, PlugZap, Sparkles, X,
+  AlertCircle, Bot, Check, ChevronRight, CodeXml, Copy, Link2, LoaderCircle, PlugZap, Sparkles, X,
 } from 'lucide-react';
 
 export const formats = {
@@ -189,4 +189,42 @@ export function Modal({ title, description, onClose, children, wide = false }) {
 
 export function RowButton({ children, ...props }) {
   return <button type="button" className="activity-row" {...props}>{children}<ChevronRight className="row-chevron" size={16} /></button>;
+}
+
+export function CopyButton({ value, label = '复制', copiedLabel = '已复制', className = '' }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  async function copy() {
+    const text = String(value ?? '');
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('clipboard unavailable');
+      }
+    } catch {
+      // 非安全上下文或权限被拒时退回旧的选中复制方式。
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    setCopied(true);
+  }
+
+  return (
+    <Button variant="quiet" icon={Copy} className={'copy-button ' + className} onClick={copy}>
+      {copied ? copiedLabel : label}
+    </Button>
+  );
 }

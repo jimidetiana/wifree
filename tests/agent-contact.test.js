@@ -83,6 +83,13 @@ test('agent message sign/verify and forgery rejection', () => {
   assert.equal(verifyAgentMessage(message).sender.publicKey, identity.publicKey);
   assert.throws(() => verifyAgentMessage({ ...message, content: { url: 'https://evil.example.com' } }), /签名/);
   assert.throws(() => verifyAgentMessage({ ...message, signature: '' }), /签名/);
+
+  // publicationId 是可选字段：不带它时签名/验签也必须一致。
+  const general = signAgentMessage({
+    type: 'message', senderName: '普通人', content: '你好', privateKey: identity.privateKey,
+  });
+  assert.equal(general.publicationId, undefined);
+  assert.equal(verifyAgentMessage(general).content, '你好');
 });
 
 function workstation(t, { enabled = true, rateLimitPerMinute } = {}) {

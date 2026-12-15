@@ -5,11 +5,13 @@ import { formatCents, personalModules } from '@wifree/shared/personal.js';
 import { formatSpacetimeWindow, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
 import { api } from './api.js';
 import { EditorFooter, useAction } from './editors.jsx';
+import { PoolStatusPanel } from './reconcile.jsx';
 import { Badge, Button, dateLabel, EmptyState, Field, Modal, Notice, PageHeader, SectionTabs, UnreadCount } from './ui.jsx';
 
 export const poolTabs = [
   { id: 'publications', label: '共享条目' },
   { id: 'messages', label: '对接消息' },
+  { id: 'reconcile', label: '对账与发件' },
 ];
 
 function publicationQuery(form) {
@@ -310,6 +312,7 @@ export function ExchangePage({ tab, inbox, unread, children }) {
   const [invitation, setInvitation] = useState(null);
   const [selected, setSelected] = useState(null);
   const shared = tab === 'publications';
+  const reconcileTab = tab === 'reconcile';
 
   return (
     <>
@@ -319,14 +322,15 @@ export function ExchangePage({ tab, inbox, unread, children }) {
       </div>
       <div className="pool-content">
         {error && <Notice message={error} />}
-        {!self && !error && (enabled ? <p className="muted" role="status">正在连接共享后台…</p> : (
+        {!self && !error && !reconcileTab && (enabled ? <p className="muted" role="status">正在连接共享后台…</p> : (
           <section className="panel">
             <EmptyState icon={Handshake} title="尚未连接共享后台"
               description="为客户端配置同一个后台地址后，即可查找发布和接收联系请求。" compact={!shared} />
           </section>
         ))}
+        {reconcileTab && <PoolStatusPanel />}
         {self && shared && <PublicationsPanel self={self} contacts={contacts} invite={setInvitation} openContact={setSelected} />}
-        {self && !shared && (
+        {self && !shared && !reconcileTab && (
           <section className="panel exchange-panel">
             <div className="panel-heading"><h2>联系与消息</h2></div>
             {!contacts.length && <EmptyState icon={Mail} title="暂无联系请求" compact />}
@@ -344,7 +348,7 @@ export function ExchangePage({ tab, inbox, unread, children }) {
             })}
           </section>
         )}
-        {!shared && children}
+        {!shared && !reconcileTab && children}
       </div>
       {self && invitation && <InviteDialog publication={invitation} onClose={() => setInvitation(null)} onInvited={(contact) => {
         update(contact);

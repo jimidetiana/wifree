@@ -8,6 +8,8 @@ import { createExchangeClient } from './exchange-client.js';
 import { createHttpServer } from './http.js';
 import { createRedisTaskStore, createTaskRedis } from '@wifree/shared/redis-tasks.js';
 import { createStore } from './store.js';
+import { defaultOutboxPath } from './outbox.js';
+import { defaultDesiredStatePath } from './reconcile.js';
 import { Tasks } from '@wifree/shared/tasks.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -51,10 +53,12 @@ async function main() {
   const database = join(dataDir, 'agent-desk.sqlite');
   const store = createStore(database, loadKey(join(dataDir, 'credentials.key'), database));
   const tasks = { service: exchange?.tasks ?? new Tasks(createRedisTaskStore(redis, token)), token };
-  const desk = new Desk(store, { tasks: tasks.service, exchange });
+  const desk = new Desk(store, { tasks: tasks.service, exchange, desiredStatePath: defaultDesiredStatePath() });
   const server = createHttpServer(desk, {
     dist, middleware: vite?.middlewares, tasks, exchange,
-    agentEndpoint: { enabled: process.env.AGENT_DESK_AGENT_ENDPOINT === '1' },
+    outboxPath: defaultOutboxPath(),
+    // 端点开关持久化在本机设置里，界面保存后即时生效；环境变量强制开启。
+    agentEndpoint: { enabled: () => desk.agentEndpointEnabled() },
   });
   server.on('error', async (error) => {
     console.error(error.code === 'EADDRINUSE' ? '本地端口已被占用。' : '无法启动本地服务。');

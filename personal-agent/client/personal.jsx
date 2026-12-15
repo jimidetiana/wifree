@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Award, ChevronRight, ClipboardList, HandHelping, Package, Pencil, Plus, RefreshCw, Search, Send, Trash2 } from 'lucide-react';
+import {
+  Award, ChevronRight, Circle, CircleCheck, ClipboardList, HandHelping, Package, Pencil, Plus,
+  RefreshCw, Search, Send, Trash2,
+} from 'lucide-react';
 import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications, publicationMessage } from '@wifree/shared/personal.js';
 import { formatSpacetimeWindow, spacetimeLocationLabel, spacetimeModes } from '@wifree/shared/spacetime.js';
 import { api, save } from './api.js';
 import { DeleteEditor, EditorFooter, useAction } from './editors.jsx';
 import { spacetimeForm, spacetimeFromForm } from './spacetime.js';
+import { ShowcasePanel } from './showcase.jsx';
+import { ShopPanel } from './shop.jsx';
 import { Badge, Button, EmptyState, Field, Mark, Modal, Notice, PageHeader, SectionTabs } from './ui.jsx';
 
 const views = {
@@ -218,7 +223,7 @@ function PublishPersonalDialog({ kind, item, onClose, onPublished }) {
   );
 }
 
-function PersonalCard({ item, onEdit, onDelete, onPublish, openPublication }) {
+function PersonalCard({ item, onEdit, onDelete, onPublish, onToggleSolved, solving, openPublication }) {
   const { kind, details } = item;
   const { icon, tone, label } = views[kind];
   const category = [kind === 'skills' || kind === 'services' ? label : '', item.category].filter(Boolean).join(' · ');
@@ -233,7 +238,10 @@ function PersonalCard({ item, onEdit, onDelete, onPublish, openPublication }) {
       <div className="item-card-heading personal-card-heading">
         <Mark icon={icon} tone={tone} />
         <div><h2>{item.title}</h2>{category && <p>{category}</p>}</div>
-        <Badge label={published ? '已发布' : '未发布'} tone={published ? 'green' : 'neutral'} />
+        <div className="personal-card-status">
+          <Badge label={item.solved ? '已解决' : '未解决'} tone={item.solved ? 'green' : 'neutral'} />
+          <Badge label={published ? '已发布' : '未发布'} tone={published ? 'green' : 'neutral'} />
+        </div>
       </div>
       {(timeWindow || place || price != null) && (
         <dl className="item-data personal-card-data">
@@ -246,6 +254,9 @@ function PersonalCard({ item, onEdit, onDelete, onPublish, openPublication }) {
       )}
       <div className="item-card-footer personal-card-footer">
         <div className="personal-actions">
+          <Button icon={item.solved ? Circle : CircleCheck} variant="quiet" busy={solving}
+            aria-label={(item.solved ? '恢复未解决 ' : '标记已解决 ') + item.title}
+            onClick={onToggleSolved}>{item.solved ? '恢复未解决' : '标记已解决'}</Button>
           <Button icon={Send} variant="quiet" aria-label={publishLabel + ' ' + item.title} onClick={onPublish}>{publishLabel}</Button>
           {publicationId && <Button icon={Search} variant="quiet" onClick={() => openPublication(publicationId)}>查询状态</Button>}
           <Button icon={Pencil} variant="secondary" aria-label={'编辑 ' + item.title} onClick={onEdit}>编辑</Button>
@@ -264,6 +275,7 @@ export function PersonalPage({ tab, refresh, flash, openPublication }) {
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState('');
   const [dialog, setDialog] = useState(null);
+  const [solvingId, setSolvingId] = useState(null);
   const listVersion = useRef(0);
 
   useEffect(() => {
@@ -307,6 +319,23 @@ export function PersonalPage({ tab, refresh, flash, openPublication }) {
     flash(message);
   }
 
+  async function toggleSolved(item) {
+    setSolvingId(item.id);
+    try {
+      const updated = await api('personal/' + item.kind + '/' + item.id + '/solved', {
+        method: 'PATCH', body: { solved: !item.solved },
+      });
+      setItems((current) => current.map((entry) => (
+        entry.kind === item.kind && entry.id === item.id ? updated : entry
+      )));
+      flash(updated.solved ? '已标记为已解决（仅本地，不会发布到池子）。' : '已恢复为未解决。');
+    } catch (failure) {
+      flash(failure.message, true);
+    } finally {
+      setSolvingId(null);
+    }
+  }
+
   return (
     <>
       <PageHeader title="我的" description="管理自己的需求、能力和商品。">
@@ -338,7 +367,8 @@ export function PersonalPage({ tab, refresh, flash, openPublication }) {
       {!loading && !error && (visible.length ? (
         <div className="item-grid personal-item-grid">
           {visible.map((item) => <PersonalCard key={item.kind + '/' + item.id} item={item}
-            openPublication={openPublication}
+            openPublication={openPublication} solving={solvingId === item.id}
+            onToggleSolved={() => void toggleSolved(item)}
             onEdit={() => setDialog({ mode: 'edit', kind: item.kind, item })} onDelete={() => setDialog({ mode: 'delete', kind: item.kind, item })}
             onPublish={() => setDialog({ mode: 'publish', kind: item.kind, item })} />)}
         </div>
@@ -349,6 +379,8 @@ export function PersonalPage({ tab, refresh, flash, openPublication }) {
           </EmptyState>
         </section>
       ))}
+      <ShopPanel onPublishItem={(kind, item) => setDialog({ mode: 'publish', kind, item })} />
+      <ShowcasePanel />
       {dialog?.mode === 'edit' && <PersonalEditor kind={dialog.kind} item={dialog.item} resource={resource} onClose={close} onSaved={(item) => {
         setItems((current) => [item, ...current.filter(({ id }) => id !== item.id)]);
         setQuery('');
