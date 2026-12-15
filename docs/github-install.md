@@ -1,6 +1,6 @@
 # WiFree 共享池插件：GitHub 分发安装说明
 
-npm 上架准备中，现阶段通过 GitHub 分发。任何支持 MCP 的智能体（Trae、WorkBuddy、dsh、Cursor、Cline 等）都可以按本文接入共享池：池目录、池对接、信息发布、信息获取（含联系与消息）共 9 个工具（含 pool_selftest 接入自检）。
+npm 上架准备中，现阶段通过 GitHub 分发。任何支持 MCP 的智能体（Trae、WorkBuddy、dsh、Cursor、Cline 等）都可以按本文接入共享池：池目录、池对接、信息发布、信息获取（含联系与消息）共 10 个工具（含 pool_selftest 接入自检）。
 
 ## 前置条件
 

@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  buildEmailReply, decideInvite, emptyDesiredState, loadDesiredState, markSolved,
+  planPublication, reconcileOnce, registerPublication, saveDesiredState, shiftedSummary,
+} from '../pool-plugin/reconcile.js';
+import { watchConfigFromEnv } from '../pool-plugin/watch.js';
+
+const future = Date.now() + 7 * 24 * 3600_000;
+const summary = {
+  kind: 'needs', title: '找人修空调', summary: '西湖区空调清洗检修，周末上门。',
+  timeWindow: { startsAt: future, endsAt: future + 4 * 3600_000, timezone: 'Asia/Shanghai' },
+  locations: [{ role: 'service', mode: 'online' }],
+  publisher: { name: '我', contacts: [{ type: 'email', value: 'me@example.com' }] },
+  capacity: { mode: 'single', total: 1 },
+};
+
+function fakePlugin(overrides = {}) {
+  const calls = [];
+  return {
+    calls,
+    publish: async (args) => { calls.push(['publish', args]); return { publicationId: 'pub-new', summary: args.summary }; },
+    myPublications: async (args) => { calls.push(['manage', args]); return {}; },
+    agentMessage: async (args) => { calls.push(['agentMessage', args]); return { delivered: true }; },
+    budget: () => ({ readOnly: false }),
+    ...overrides,
+  };
+}
+
+test('desired registry: register/markSolved persist, no credentials or contact values', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wifree-desired-'));
+  try {
+    const path = join(dir, 'desired.json');
+    const state = emptyDesiredState();
+    const entry = registerPublication(state, { poolId: 'main', publicationId: 'pub-1', summary });
+    saveDesiredState(path, state);
+    const loaded = loadDesiredState(path);
+    assert.equal(loaded.publications[0].publicationId, 'pub-1');
+    assert.equal(loaded.publications[0].solved, false);
+    const saved = readFileSync(path, 'utf8');
+    assert.ok(!saved.includes('me@example.com'), 'registry must not store own contact values');
+    assert.ok(!/[0-9a-f]{64}/.test(saved));
+    markSolved(loaded, { publicationId: 'pub-1', solved: true });
+    assert.equal(loaded.publications[0].solved, true);
+    assert.equal(entry.localId, loaded.publications[0].localId);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('planPublication three branches + shiftedSummary', () => {
+  const entry = { solved: false, summary };
+  assert.equal(planPublication(entry, null).action, 'republish');
+  assert.equal(planPublication(entry, { status: 'expired' }).action, 'republish');
+  assert.equal(planPublication(entry, { status: 'open' }).action, 'none');
+  assert.equal(planPublication(entry, { status: 'locked' }).action, 'none');
+  assert.equal(planPublication({ ...entry, solved: true }, { status: 'open' }).action, 'withdraw');
+  assert.equal(planPublication({ ...entry, solved: true }, { status: 'locked' }).action, 'complete');
+  assert.equal(planPublication({ ...entry, solved: true }, { status: 'withdrawn' }).action, 'none');
+  const past = { ...summary, timeWindow: { startsAt: 1000, endsAt: 2000, timezone: 'Asia/Shanghai' } };
+  const { summary: shifted, shifted: did } = shiftedSummary(past, 10_000);
+  assert.equal(did, true);
+  assert.equal(shifted.timeWindow.endsAt - shifted.timeWindow.startsAt, 1000);
+  assert.ok(shifted.timeWindow.startsAt > 10_000);
+});
+
+test('decideInvite: solved/full cancel, otherwise accept; email reply queued format', () => {
+  assert.equal(decideInvite({ solved: true, capacityRemaining: 1, capacityMode: 'single' }).decision, 'cancelled');
+  assert.equal(decideInvite({ solved: false, capacityRemaining: 0, capacityMode: 'single' }).decision, 'cancelled');
+  assert.equal(decideInvite({ solved: false, capacityRemaining: 0, capacityMode: 'unlimited' }).decision, 'accepted');
+  assert.equal(decideInvite({ solved: false, capacityRemaining: 1, capacityMode: 'single' }).decision, 'accepted');
+  const mail = buildEmailReply({
+    to: 'worker@example.com', decision: 'cancelled', reason: '需求已解决',
+    publicationId: 'pub-12345678', publicationTitle: '找人修空调',
+  });
+  assert.equal(mail.status, 'queued');
+  assert.ok(mail.subject.startsWith('[WiFree] 确认 pub-1234'));
+  assert.ok(mail.body.includes('已被取消'));
+  assert.ok(mail.note.includes('未发送'));
+});
+
+test('reconcile: missing unsolved republishes, solved open withdraws', async () => {
+  const state = emptyDesiredState();
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-gone', summary });
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-solved', summary: { ...summary, title: '已解决的事' }, solved: true });
+  const plugin = fakePlugin();
+  const logs = [];
+  const actions = await reconcileOnce({
+    plugin, poolId: 'main', state, log: (l) => logs.push(JSON.parse(l)),
+    inbox: {
+      receivedInvites: [],
+      myPublications: [{ id: 'pub-solved', status: 'open', summary: { title: '已解决的事' }, capacity: { mode: 'single', remaining: 1 } }],
+    },
+  });
+  assert.deepEqual(actions.map((a) => a.action).sort(), ['republished', 'withdrawn']);
+  assert.equal(state.publications[0].publicationId, 'pub-new');
+  assert.equal(plugin.calls[0][0], 'publish');
+  assert.equal(plugin.calls[0][1].reconcile, true);
+  assert.ok(logs.every((l) => l.kind === 'wifree-pool-reconcile'));
+});
+
+test('reconcile invite: accept selects + agent reply; solved cancels + email outbox', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wifree-reconcile-'));
+  try {
+    const outboxPath = join(dir, 'outbox.jsonl');
+    const state = emptyDesiredState();
+    registerPublication(state, { poolId: 'main', publicationId: 'pub-1', summary });
+    registerPublication(state, { poolId: 'main', publicationId: 'pub-2', summary: { ...summary, title: '已解决' }, solved: true });
+    const plugin = fakePlugin();
+    const inbox = {
+      receivedInvites: [
+        { id: 'inv-1', publicationId: 'pub-1', status: 'pending', card: { name: '师傅B', contactTypes: ['agent'], contacts: [{ type: 'agent', value: 'https://b.example.com/agent' }] } },
+        { id: 'inv-2', publicationId: 'pub-2', status: 'pending', card: { name: '师傅C', contactTypes: ['email'], contacts: [{ type: 'email', value: 'c@example.com' }] } },
+      ],
+      myPublications: [
+        { id: 'pub-1', status: 'open', summary: { title: '找人修空调' }, capacity: { mode: 'single', remaining: 1 } },
+        { id: 'pub-2', status: 'open', summary: { title: '已解决' }, capacity: { mode: 'single', remaining: 1 } },
+      ],
+    };
+    const actions = await reconcileOnce({ plugin, poolId: 'main', state, inbox, outboxPath, log: () => {} });
+    const kinds = actions.map((a) => a.action);
+    assert.ok(kinds.includes('invite_accepted'));
+    assert.ok(kinds.includes('invite_cancelled'));
+    const agentCall = plugin.calls.find((c) => c[0] === 'agentMessage');
+    assert.equal(agentCall[1].content.decision, 'accepted');
+    assert.ok(agentCall[1].content.text.includes('已被接收'));
+    const manage = plugin.calls.filter((c) => c[0] === 'manage').map((c) => c[1].action);
+    assert.ok(manage.includes('select') && manage.includes('decline'));
+    const outbox = readFileSync(outboxPath, 'utf8');
+    assert.ok(outbox.includes('c@example.com') && outbox.includes('已被取消') && outbox.includes('未发送'));
+    // 回复后联系方式原文剥除
+    assert.deepEqual(state.invites.map((i) => i.contacts), [[], []]);
+    // 第二轮不重复判定
+    const again = await reconcileOnce({ plugin, poolId: 'main', state, inbox, outboxPath, log: () => {} });
+    assert.equal(again.filter((a) => a.action.startsWith('invite_') && a.action !== 'invite_registered').length, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('reconcile readOnly reports only; maxActions caps; failure backoff', async () => {
+  const state = emptyDesiredState();
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-gone', summary });
+  const plugin = fakePlugin();
+  const inbox = { receivedInvites: [], myPublications: [] };
+  const actions = await reconcileOnce({ plugin, poolId: 'main', state, inbox, readOnly: true, log: () => {} });
+  assert.equal(actions[0].action, 'would_republish');
+  assert.equal(plugin.calls.length, 0);
+  assert.equal(state.publications[0].publicationId, 'pub-gone');
+
+  const capped = await reconcileOnce({ plugin, poolId: 'main', state, inbox, maxActions: 0, log: () => {} });
+  assert.equal(capped[0].action, 'deferred');
+
+  const failing = fakePlugin({ publish: async () => { throw new Error('今日发布已达上限'); } });
+  const failed = await reconcileOnce({ plugin: failing, poolId: 'main', state, inbox, log: () => {}, now: () => 1_000_000 });
+  assert.equal(failed[0].action, 'republish_failed');
+  assert.ok(state.publications[0].nextRetryAt > 1_000_000);
+  const waiting = await reconcileOnce({ plugin, poolId: 'main', state, inbox, log: () => {}, now: () => 1_000_001 });
+  assert.equal(waiting.length, 0, 'backoff window must not retry');
+});
+
+test('watch config reconcile defaults on, can disable', () => {
+  assert.equal(watchConfigFromEnv({}).reconcile.autoAccept, true);
+  assert.equal(watchConfigFromEnv({}).reconcile.maxActions, 10);
+  assert.equal(watchConfigFromEnv({ WIFREE_WATCH_RECONCILE: '0' }).reconcile, null);
+  assert.equal(watchConfigFromEnv({ WIFREE_READ_ONLY: '1' }).reconcile.readOnly, true);
+});

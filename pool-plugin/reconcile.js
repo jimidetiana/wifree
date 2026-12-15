@@ -1,0 +1,308 @@
+// WiFree 池对账自动化：本地期望状态登记 + 守护轮询时对账。
+// 用户定版（2026-12-15）：后台检测包含自身需求状态与定向联系需求；
+// 未解决却消失 → 重新发布；已解决还挂着 → 取消；定向联系全部接收，
+// 按规则判定接收/取消，并经对方联系方式回复「已接收/已取消」。
+// 清单不存凭据；摘要不存联系方式原文（重发时由插件配置补）；
+// 邀请联系方式只在回复完成前最小化保存，回复后只留类型。
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+export function defaultDesiredStatePath(env = process.env) {
+  return env.WIFREE_WATCH_DESIRED_STATE || join(homedir(), '.wifree', 'pool-desired-state.json');
+}
+export function defaultOutboxPath(env = process.env) {
+  return env.WIFREE_WATCH_OUTBOX || join(homedir(), '.wifree', 'pool-outbox.jsonl');
+}
+
+export function emptyDesiredState() {
+  return { version: 1, publications: [], invites: [] };
+}
+
+export function loadDesiredState(path) {
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'));
+    if (parsed && Array.isArray(parsed.publications) && Array.isArray(parsed.invites)) {
+      return { version: 1, publications: parsed.publications, invites: parsed.invites };
+    }
+  } catch { /* 不存在或损坏：空清单 */ }
+  return emptyDesiredState();
+}
+
+export function saveDesiredState(path, state) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = path + '.tmp-' + process.pid;
+  writeFileSync(tmp, JSON.stringify(state, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, path);
+}
+
+// 摘要入清单前剥掉联系方式原文与精确坐标（坐标本已模糊）；重发时插件配置补联系方式。
+export function summaryForRegistry(summary) {
+  if (!summary) return summary;
+  const { publisher, ...rest } = summary;
+  return { ...rest, publisher: { name: publisher?.name ?? '' } };
+}
+
+export function registerPublication(state, { poolId = 'default', publicationId, summary, ttlSeconds, solved = false, now = Date.now() }) {
+  const existing = state.publications.find((p) =>
+    (publicationId && p.publicationId === publicationId && p.poolId === poolId));
+  if (existing) {
+    if (summary) existing.summary = summaryForRegistry(summary);
+    if (ttlSeconds != null) existing.ttlSeconds = ttlSeconds;
+    existing.updatedAt = now;
+    return existing;
+  }
+  const entry = {
+    localId: randomUUID(), poolId, publicationId: publicationId ?? null,
+    solved: Boolean(solved), summary: summaryForRegistry(summary),
+    ttlSeconds: ttlSeconds ?? null, createdAt: now, updatedAt: now,
+    lastAction: null, lastActionAt: null, failureCount: 0, nextRetryAt: null, lastError: null,
+  };
+  state.publications.push(entry);
+  return entry;
+}
+
+export function markSolved(state, { publicationId, localId, solved, now = Date.now() }) {
+  const entry = state.publications.find((p) =>
+    (localId && p.localId === localId) || (publicationId && p.publicationId === publicationId));
+  if (!entry) throw new Error('期望清单里找不到这条发布（publicationId/localId 不匹配）。先 pool_publish 或 pool_desired_state register 登记。');
+  entry.solved = Boolean(solved);
+  entry.updatedAt = now;
+  entry.failureCount = 0;
+  entry.nextRetryAt = null;
+  return entry;
+}
+
+// 时间窗已过：按原时长顺延到从现在起，日志明示。
+export function shiftedSummary(summary, now = Date.now()) {
+  const tw = summary?.timeWindow;
+  if (!tw || tw.endsAt > now) return { summary, shifted: false };
+  const duration = tw.endsAt - tw.startsAt;
+  const startsAt = now + 60_000;
+  return {
+    summary: { ...summary, timeWindow: { ...tw, startsAt, endsAt: startsAt + duration } },
+    shifted: true,
+  };
+}
+
+// 对账计划（纯函数）：desired 条目 vs 池中我的发布。
+export function planPublication(entry, poolPub, now = Date.now()) {
+  if (entry.nextRetryAt && entry.nextRetryAt > now) return { action: 'wait_retry' };
+  const status = poolPub?.status ?? 'missing';
+  if (entry.solved) {
+    if (status === 'open') return { action: 'withdraw', reason: 'solved_still_open' };
+    if (status === 'locked') return { action: 'complete', reason: 'solved_still_locked' };
+    return { action: 'none', reason: 'solved_consistent_' + status };
+  }
+  if (status === 'open' || status === 'locked') return { action: 'none', reason: 'unsolved_present_' + status };
+  return { action: 'republish', reason: 'unsolved_missing_' + status };
+}
+
+// 定向联系判定（纯函数）：已解决→取消；容量满→取消；否则接收。
+export function decideInvite({ solved, capacityRemaining, capacityMode }) {
+  if (solved) return { decision: 'cancelled', reason: '需求已解决' };
+  if (capacityMode !== 'unlimited' && capacityRemaining != null && capacityRemaining <= 0) {
+    return { decision: 'cancelled', reason: '名额已满' };
+  }
+  return { decision: 'accepted', reason: '需求未解决且有名额' };
+}
+
+export function replyText({ decision, reason, publicationTitle }) {
+  const title = publicationTitle ? `「${publicationTitle}」` : '';
+  return decision === 'accepted'
+    ? `你的联系已被接收：发布${title}已选定你，请按互换的联系方式继续对接。`
+    : `你的联系已被取消：发布${title}${reason ? '（' + reason + '）' : ''}，感谢关注。`;
+}
+
+// 结构化邮件（规格第 11 节格式）：主题 + 正文首行 JSON + 人话。
+export function buildEmailReply({ to, decision, reason, publicationId, publicationTitle }) {
+  const text = replyText({ decision, reason, publicationTitle });
+  const structured = {
+    publicationId, type: 'confirm', decision, reason,
+    intent: decision === 'accepted' ? '联系已接收' : '联系已取消',
+  };
+  return {
+    kind: 'email', status: 'queued', to,
+    subject: `[WiFree] 确认 ${(publicationId ?? '').slice(0, 8)} ${publicationTitle ?? ''}`.trim(),
+    body: JSON.stringify(structured) + '\n' + text,
+    structured, createdAt: new Date().toISOString(),
+    note: '真实 SMTP 未接：已落本地发件队列，未发送。',
+  };
+}
+
+export function appendOutbox(path, item) {
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, JSON.stringify(item) + '\n', { mode: 0o600 });
+}
+
+function pickContact(contacts = []) {
+  return contacts.find((c) => c.type === 'agent')
+    ?? contacts.find((c) => c.type === 'email')
+    ?? contacts.find((c) => c.type === 'website')
+    ?? null;
+}
+
+// 经对方联系方式回复。返回 {channel, status}；不回显联系方式原文到日志。
+export async function sendReply({ plugin, poolId, invite, decision, reason, publicationTitle, outboxPath }) {
+  const contact = pickContact(invite.contacts ?? invite.card?.contacts ?? []);
+  const text = replyText({ decision, reason, publicationTitle });
+  if (!contact) return { channel: 'none', status: 'manual', note: '邀请未带可回复联系方式，待人工/智能体处理。' };
+  if (contact.type === 'agent') {
+    await plugin.agentMessage({
+      poolId, agentUrl: contact.value, type: 'confirm',
+      publicationId: invite.publicationId,
+      content: { decision, reason, publicationTitle, text },
+    });
+    return { channel: 'agent', status: 'sent' };
+  }
+  if (contact.type === 'email') {
+    const mail = buildEmailReply({
+      to: contact.value, decision, reason,
+      publicationId: invite.publicationId, publicationTitle,
+    });
+    if (outboxPath) appendOutbox(outboxPath, mail);
+    return { channel: 'email', status: 'queued', note: mail.note };
+  }
+  return { channel: 'website', status: 'manual', note: '对方只有个人网站，无法主动回复，已记录待人工/智能体处理。' };
+}
+
+function logAction(log, action) {
+  log(JSON.stringify({ kind: 'wifree-pool-reconcile', ...action }));
+}
+
+// 单池对账一轮。plugin 需提供 inbox/myPublications/publish/agentMessage/budget。
+// 返回本轮动作记录数组。readOnly 时只计划不执行、不写清单。
+export async function reconcileOnce({
+  plugin, poolId = 'default', inbox, state, desiredStatePath, outboxPath,
+  autoAccept = true, maxActions = 10, readOnly = false,
+  log = console.log, now = () => Date.now(),
+} = {}) {
+  const actions = [];
+  const at = now();
+  const pubs = new Map((inbox.myPublications ?? []).map((p) => [p.id, p]));
+  const titles = new Map((inbox.myPublications ?? []).map((p) => [p.id, p.summary?.title ?? '']));
+  let budgetLeft = maxActions;
+  const record = (action) => { actions.push(action); logAction(log, action); };
+
+  // 1) 定向联系：全部接收进清单，按规则判定并回复。
+  for (const invite of inbox.receivedInvites ?? []) {
+    if (invite.status !== 'pending') continue;
+    let entry = state.invites.find((i) => i.inviteId === invite.id && i.poolId === poolId);
+    if (!entry) {
+      entry = {
+        inviteId: invite.id, poolId, publicationId: invite.publicationId,
+        publicationTitle: titles.get(invite.publicationId) ?? '',
+        fromName: invite.card?.name ?? '',
+        contactTypes: invite.card?.contactTypes ?? (invite.card?.contacts ?? []).map((c) => c.type),
+        // 回复完成前最小化保存联系方式原文；回复后剥除，只留类型。
+        contacts: invite.card?.contacts ?? [],
+        decision: 'pending', reason: null, reply: null,
+        receivedAt: invite.createdAt ?? at, decidedAt: null, failureCount: 0, nextRetryAt: null,
+      };
+      if (!readOnly) state.invites.push(entry);
+      record({ action: 'invite_registered', poolId, inviteId: invite.id, publicationId: invite.publicationId, readOnly });
+    }
+    if (!autoAccept || entry.decision !== 'pending' && entry.reply?.status !== 'failed') continue;
+    if (entry.nextRetryAt && entry.nextRetryAt > at) continue;
+    if (budgetLeft <= 0) { record({ action: 'deferred', reason: 'max_actions', inviteId: invite.id }); continue; }
+
+    const desired = state.publications.find((p) => p.publicationId === invite.publicationId && p.poolId === poolId);
+    const pub = pubs.get(invite.publicationId);
+    let { decision, reason } = entry.decision !== 'pending'
+      ? { decision: entry.decision, reason: entry.reason }
+      : decideInvite({
+        solved: desired?.solved ?? false,
+        capacityRemaining: pub?.capacity?.remaining ?? null,
+        capacityMode: pub?.capacity?.mode ?? desired?.summary?.capacity?.mode,
+      });
+    if (readOnly) {
+      record({ action: 'would_decide_invite', poolId, inviteId: invite.id, decision, reason, readOnly: true });
+      continue;
+    }
+    budgetLeft -= 1;
+    try {
+      if (entry.decision === 'pending') {
+        // 池内动作：接收=select 占名额；取消=decline 失效邀请。
+        try {
+          await plugin.myPublications({
+            poolId, action: decision === 'accepted' ? 'select' : 'decline',
+            publicationId: invite.publicationId, inviteId: invite.id,
+          });
+        } catch (error) {
+          if (decision === 'accepted') {
+            // 选定失败（如名额刚被占）→ 转取消并回复。
+            decision = 'cancelled'; reason = '名额已被占（' + error.message + '）';
+            await plugin.myPublications({
+              poolId, action: 'decline', publicationId: invite.publicationId, inviteId: invite.id,
+            }).catch(() => {});
+          } else throw error;
+        }
+        entry.decision = decision; entry.reason = reason; entry.decidedAt = at;
+        // 本地容量估算递减，防同轮超选。
+        if (decision === 'accepted' && pub?.capacity?.remaining != null) pub.capacity.remaining -= 1;
+      }
+      const reply = await sendReply({
+        plugin, poolId, invite: entry, decision, reason,
+        publicationTitle: entry.publicationTitle, outboxPath,
+      });
+      entry.reply = { ...reply, at };
+      entry.failureCount = 0; entry.nextRetryAt = null;
+      if (reply.status === 'sent' || reply.status === 'queued') entry.contacts = [];
+      record({
+        action: decision === 'accepted' ? 'invite_accepted' : 'invite_cancelled',
+        poolId, inviteId: invite.id, publicationId: invite.publicationId,
+        reason, replyChannel: reply.channel, replyStatus: reply.status,
+      });
+    } catch (error) {
+      entry.failureCount = (entry.failureCount ?? 0) + 1;
+      entry.nextRetryAt = at + Math.min(60_000 * 2 ** entry.failureCount, 30 * 60_000);
+      if (entry.decision !== 'pending') entry.reply = { status: 'failed', error: error.message, at };
+      record({ action: 'invite_decide_failed', poolId, inviteId: invite.id, error: error.message, nextRetryAt: entry.nextRetryAt });
+    }
+  }
+
+  // 2) 自身发布对账：消失重发 / 已解决取消。
+  for (const entry of state.publications.filter((p) => p.poolId === poolId)) {
+    const pub = entry.publicationId ? pubs.get(entry.publicationId) : null;
+    const plan = planPublication(entry, pub, at);
+    if (plan.action === 'none' || plan.action === 'wait_retry') continue;
+    if (budgetLeft <= 0) { record({ action: 'deferred', reason: 'max_actions', localId: entry.localId }); continue; }
+    if (readOnly) {
+      record({ action: 'would_' + plan.action, poolId, localId: entry.localId, publicationId: entry.publicationId, reason: plan.reason, readOnly: true });
+      continue;
+    }
+    budgetLeft -= 1;
+    try {
+      if (plan.action === 'republish') {
+        const { summary, shifted } = shiftedSummary(entry.summary, at);
+        const result = await plugin.publish({
+          poolId, summary, ttlSeconds: entry.ttlSeconds ?? undefined, reconcile: true,
+        });
+        entry.publicationId = result.publicationId;
+        entry.summary = summaryForRegistry(result.summary ?? summary);
+        record({
+          action: 'republished', poolId, localId: entry.localId,
+          publicationId: result.publicationId, reason: plan.reason, timeWindowShifted: shifted,
+        });
+      } else {
+        await plugin.myPublications({ poolId, action: plan.action, publicationId: entry.publicationId });
+        record({ action: plan.action === 'withdraw' ? 'withdrawn' : 'completed', poolId, localId: entry.localId, publicationId: entry.publicationId, reason: plan.reason });
+      }
+      entry.lastAction = plan.action; entry.lastActionAt = at;
+      entry.failureCount = 0; entry.nextRetryAt = null; entry.lastError = null; entry.updatedAt = at;
+    } catch (error) {
+      entry.failureCount = (entry.failureCount ?? 0) + 1;
+      entry.nextRetryAt = at + Math.min(60_000 * 2 ** entry.failureCount, 30 * 60_000);
+      entry.lastError = error.message;
+      record({ action: plan.action + '_failed', poolId, localId: entry.localId, error: error.message, nextRetryAt: entry.nextRetryAt });
+    }
+  }
+
+  if (!readOnly && desiredStatePath) saveDesiredState(desiredStatePath, state);
+  return actions;
+}
+
+export function desiredStateExists(path) {
+  return existsSync(path);
+}

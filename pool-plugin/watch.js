@@ -9,6 +9,9 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { poolPluginFromEnv } from './core.js';
+import {
+  defaultDesiredStatePath, defaultOutboxPath, loadDesiredState, reconcileOnce,
+} from './reconcile.js';
 
 export const defaultIntervalSeconds = 300;
 export const minIntervalSeconds = 30;
@@ -148,10 +151,15 @@ export function backoffMs(intervalMs, failures) {
   return Math.min(intervalMs * 2 ** failures, maxBackoffMs);
 }
 
-// 单次轮询：查所有池 inbox，去重后通知新事件，更新状态文件。
-export async function pollOnce({ plugin, state, statePath, notify, now = () => new Date().toISOString() }) {
+// 单次轮询：查所有池 inbox，去重通知新事件，并执行对账自动化
+// （自身需求状态 + 定向联系判定回复）。对账默认开，WIFREE_WATCH_RECONCILE=0 关。
+export async function pollOnce({
+  plugin, state, statePath, notify, now = () => new Date().toISOString(),
+  reconcile = null, log = console.log,
+}) {
   const pools = plugin.listPools().pools;
   const fresh = [];
+  const desired = reconcile ? loadDesiredState(reconcile.desiredStatePath) : null;
   for (const pool of pools.length ? pools : [{ id: undefined }]) {
     const inbox = await plugin.inbox({ poolId: pool.id });
     for (const event of extractEvents(inbox, pool.id ?? 'default')) {
@@ -159,6 +167,14 @@ export async function pollOnce({ plugin, state, statePath, notify, now = () => n
       await notify(event);
       state.seen[event.id] = now();
       fresh.push(event);
+    }
+    if (reconcile) {
+      await reconcileOnce({
+        plugin, poolId: pool.id ?? 'default', inbox, state: desired,
+        desiredStatePath: reconcile.desiredStatePath, outboxPath: reconcile.outboxPath,
+        autoAccept: reconcile.autoAccept, maxActions: reconcile.maxActions,
+        readOnly: reconcile.readOnly, log,
+      });
     }
   }
   if (statePath) saveState(statePath, state);
@@ -184,16 +200,27 @@ export function watchConfigFromEnv(env = process.env) {
   const raw = Number(env.WIFREE_WATCH_INTERVAL_SECONDS ?? defaultIntervalSeconds);
   if (!Number.isFinite(raw) || raw <= 0) throw new Error('WIFREE_WATCH_INTERVAL_SECONDS 应为正数秒。');
   const intervalSeconds = Math.max(raw, minIntervalSeconds);
+  const maxActionsRaw = Number(env.WIFREE_WATCH_MAX_ACTIONS ?? 10);
+  if (!Number.isSafeInteger(maxActionsRaw) || maxActionsRaw < 0) {
+    throw new Error('WIFREE_WATCH_MAX_ACTIONS 应为非负整数。');
+  }
   return {
     intervalMs: intervalSeconds * 1000,
     statePath: defaultStatePath(env),
     webhookUrl: env.WIFREE_WATCH_WEBHOOK_URL || null,
     command: parseCommand(env.WIFREE_WATCH_COMMAND),
+    reconcile: env.WIFREE_WATCH_RECONCILE === '0' ? null : {
+      desiredStatePath: defaultDesiredStatePath(env),
+      outboxPath: defaultOutboxPath(env),
+      autoAccept: env.WIFREE_WATCH_AUTO_ACCEPT !== '0',
+      maxActions: maxActionsRaw,
+      readOnly: env.WIFREE_READ_ONLY === '1',
+    },
   };
 }
 
 export async function runWatch({
-  plugin, intervalMs, statePath, webhookUrl, command,
+  plugin, intervalMs, statePath, webhookUrl, command, reconcile = null,
   log = console.log, errorLog = console.error,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   shouldStop = () => false, maxRounds = Infinity,
@@ -205,7 +232,7 @@ export async function runWatch({
   while (!shouldStop() && rounds < maxRounds) {
     rounds += 1;
     try {
-      await pollOnce({ plugin, state, statePath, notify });
+      await pollOnce({ plugin, state, statePath, notify, reconcile, log });
       failures = 0;
     } catch (error) {
       failures += 1;
@@ -231,6 +258,8 @@ async function main() {
     kind: 'wifree-pool-watch-start',
     intervalSeconds: config.intervalMs / 1000, statePath: config.statePath,
     webhook: Boolean(config.webhookUrl), command: Boolean(config.command),
+    reconcile: Boolean(config.reconcile),
+    desiredStatePath: config.reconcile?.desiredStatePath ?? null,
   }));
   try {
     // 轮询间隔可被信号打断：分段 sleep。

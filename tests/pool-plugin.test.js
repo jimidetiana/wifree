@@ -149,11 +149,11 @@ test('MCP exposes exactly the 9 v2 tools', async () => {
   const { plugin } = mockPlugin(() => ({ items: [{ title: '具体需求' }] }));
   const handle = createMcpHandler(plugin);
   const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } });
-  assert.equal(init.result.serverInfo.version, '0.3.0');
+  assert.equal(init.result.serverInfo.version, '0.3.1');
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(list.result.tools.map((t) => t.name), [
     'pool_list', 'pool_connect', 'pool_selftest', 'pool_publish',
-    'pool_my_publications', 'pool_search', 'pool_invite', 'pool_agent_message', 'pool_inbox',
+    'pool_my_publications', 'pool_search', 'pool_invite', 'pool_agent_message', 'pool_desired_state', 'pool_inbox',
   ]);
   const call = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'pool_search', arguments: { kind: 'needs' } } });
   assert.match(call.result.content[0].text, /具体需求/);

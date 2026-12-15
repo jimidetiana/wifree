@@ -58,10 +58,11 @@ test('email contact: publish zero-threshold, summary hides email, select exchang
   await assert.rejects(noContact.invite({ publicationId: published.publicationId, message: '我来' }), /联系方式/);
   const inv = await b.invite({ publicationId: published.publicationId, message: '周末有空', card: { intro: '搬家队' } });
 
-  // 待处理时发布者只看到类型，看不到邀请者邮箱原文
+  // 定向联系：邀请卡联系方式对发布者本人可见（判定接收/取消后回复要用），
+  // 公开搜索仍只标类型、不公开邮箱原文（上方已断言）。
   const inbox = await a.inbox();
   assert.deepEqual(inbox.receivedInvites[0].card.contactTypes, ['email']);
-  assert.ok(!JSON.stringify(inbox.receivedInvites).includes('worker@example.com'));
+  assert.ok(JSON.stringify(inbox.receivedInvites).includes('worker@example.com'));
 
   // 选定后互换：发布者拿到邀请者邮箱，邀请者拿到发布者邮箱
   const selected = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: inv.invite.id });

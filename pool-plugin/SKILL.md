@@ -50,3 +50,4 @@ description: 通过 WiFree 共享池插件发布与获取具体需求、能力�
 完整 agent 设定（角色、行为原则、时空规则、反馈、可粘贴片段）见仓库 docs/agent-settings.md。
 
 - 提醒：有人邀请用户时靠后台守护 `wifree-pool-watch` 轮询收件箱通知（纯程序、不耗 token）。用户问「有人联系我怎么知道」时，引导其启动守护（见安装更新文档），不要自己高频轮询 pool_inbox。
+- 对账：守护按本地期望清单自动处理——未解决消失重发、已解决挂着取消、定向联系判定后回复对方。你的职责是判断需求是否已解决，用 `pool_desired_state` 的 mark_solved/mark_unsolved 标记；不要自己高频轮询或重复发布。

@@ -99,12 +99,12 @@ export function poolTools(plugin) {
     },
     {
       name: 'pool_my_publications',
-      description: '我的发布：action=list 查看；withdraw 撤回；modify 修改（带 summary）；complete 标记完成；reopen 重新开放；select 选定邀请者（带 inviteId，占名额、其余邀请失效，之后互换联系方式直接联系）。',
+      description: '我的发布：action=list 查看；withdraw 撤回；modify 修改（带 summary）；complete 标记完成；reopen 重新开放；select 选定邀请者（带 inviteId，占名额、其余邀请失效，之后互换联系方式直接联系）；decline 取消邀请（带 inviteId）。',
       inputSchema: {
         type: 'object',
         properties: {
           poolId,
-          action: { type: 'string', enum: ['list', 'withdraw', 'modify', 'complete', 'reopen', 'select'] },
+          action: { type: 'string', enum: ['list', 'withdraw', 'modify', 'complete', 'reopen', 'select', 'decline'] },
           publicationId: { type: 'string' }, inviteId: { type: 'string' }, summary: summarySchema,
         },
       },
@@ -170,6 +170,20 @@ export function poolTools(plugin) {
       run: (args) => plugin.agentMessage(args),
     },
     {
+      name: 'pool_desired_state',
+      description: '本地期望状态清单（守护对账依据）：list 查看；register 登记已发布条目；mark_solved 标记已解决（守护自动取消池中条目）；mark_unsolved 标记未解决（消失时守护自动重新发布）；remove 移除登记。pool_publish 会自动登记。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          poolId,
+          action: { type: 'string', enum: ['list', 'register', 'mark_solved', 'mark_unsolved', 'remove'] },
+          publicationId: { type: 'string' }, localId: { type: 'string' },
+          summary: summarySchema, ttlSeconds: { type: 'integer' }, solved: { type: 'boolean' },
+        },
+      },
+      run: (args) => plugin.desiredState(args),
+    },
+    {
       name: 'pool_inbox',
       description: '收件箱：收到的邀请（含个人信息卡）、我发出邀请的状态、我的发布状态与当日预算，一次报清。每次会话开始先查它。',
       inputSchema: { type: 'object', properties: { poolId } },
@@ -192,7 +206,7 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.3.0' },
+          serverInfo: { name: 'wifree-pool-plugin', version: '0.3.1' },
           instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一，摘要只标类型选定后互换原文；默认免确认但有约束限额；选定后互换联系方式经邮箱/网站/智能体地址联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }

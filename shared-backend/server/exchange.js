@@ -258,7 +258,7 @@ export function createExchangeServer(store, tasks, key) {
       const action = field(body.action, '操作', 20, { required: true });
       const payload = {};
       if (action === 'modify') payload.summary = normalizeSummary(body.summary ?? body);
-      if (action === 'select') payload.inviteId = field(body.inviteId, '邀请编号', 64, { required: true });
+      if (action === 'select' || action === 'decline') payload.inviteId = field(body.inviteId, '邀请编号', 64, { required: true });
       const result = store.v2.update(id, actor.id, action, payload);
       if (result.error) throw new InputError(...v2Errors[result.error]);
       const { publisherId, ...pub } = result.publication;

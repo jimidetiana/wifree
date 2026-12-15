@@ -215,6 +215,11 @@ export function createExchangeStore(filename, clock = Date.now) {
               }
               db.prepare("UPDATE publications_v2 SET status='open', capacityRemaining=?, lockExpiresAt=NULL, updatedAt=? WHERE id=?")
                 .run(pub.capacityTotal, now, id);
+            } else if (action === 'decline') {
+              const invite = db.prepare('SELECT * FROM invites_v2 WHERE id=? AND publicationId=? AND status=?')
+                .get(payload.inviteId, id, 'pending');
+              if (!invite) { db.exec('ROLLBACK'); return { error: 'invite_not_pending' }; }
+              db.prepare("UPDATE invites_v2 SET status='expired', reason='declined', updatedAt=? WHERE id=?").run(now, invite.id);
             } else if (action === 'select') {
               if (pub.status !== 'open') { db.exec('ROLLBACK'); return { error: 'not_open' }; }
               const invite = db.prepare('SELECT * FROM invites_v2 WHERE id=? AND publicationId=? AND status=?')
@@ -267,7 +272,7 @@ export function createExchangeStore(filename, clock = Date.now) {
         inbox(actorId) {
           sweep();
           const received = db.prepare('SELECT * FROM invites_v2 WHERE publisherId=? ORDER BY sequence DESC LIMIT 50')
-            .all(actorId).map((row) => viewInvite(row, row.status === 'selected'));
+            .all(actorId).map((row) => viewInvite(row, true));
           const sent = db.prepare('SELECT * FROM invites_v2 WHERE requesterId=? ORDER BY sequence DESC LIMIT 50')
             .all(actorId).map((row) => {
               const invite = viewInvite(row, true);

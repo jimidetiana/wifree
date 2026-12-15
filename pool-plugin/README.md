@@ -68,6 +68,8 @@
 | `pool_search` | 搜索摘要（默认 5 条），类型/关键词/时间窗/距离/区域/地址角色筛选 |
 | `pool_invite` | 邀请并附个人信息卡（不占名额） |
 | `pool_inbox` | 收件箱：新邀请、邀请状态、我的发布状态、预算 |
+| `pool_agent_message` | 向对方智能体地址发签名消息（选定后直连，不经池子） |
+| `pool_desired_state` | 本地期望状态清单：登记/标记已解决与未解决，守护对账依据 |
 
 ## 安全说明
 
@@ -120,4 +122,4 @@ MIT，见 [LICENSE](LICENSE)。
 npx -y --package=wifree-pool-plugin wifree-pool-watch
 ```
 
-环境变量与 MCP 配置一致。`WIFREE_WATCH_INTERVAL_SECONDS` 调间隔（默认 300、下限 30，失败指数退避）；`WIFREE_WATCH_WEBHOOK_URL` / `WIFREE_WATCH_COMMAND` 可选通知通道；状态文件默认 `~/.wifree/pool-watch-state.json`，不存凭据。详见 docs/install-update.md。
+环境变量与 MCP 配置一致。`WIFREE_WATCH_INTERVAL_SECONDS` 调间隔（默认 300、下限 30，失败指数退避）；`WIFREE_WATCH_WEBHOOK_URL` / `WIFREE_WATCH_COMMAND` 可选通知通道；状态文件默认 `~/.wifree/pool-watch-state.json`，不存凭据。守护默认同时对账：未解决消失自动重发、已解决挂着自动取消、定向联系自动判定并回复（开关见 docs/install-update.md）。

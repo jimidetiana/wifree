@@ -8,6 +8,9 @@ import { requirePublication } from '@wifree/shared/personal-item.js';
 import { normalizeContactCard, normalizeContacts, normalizeSummary } from '@wifree/shared/pool-summary.js';
 import { signAgentMessage } from '@wifree/shared/agent-message.js';
 import { field, httpUrl, InputError, jsonObject } from '@wifree/shared/validation.js';
+import {
+  defaultDesiredStatePath, loadDesiredState, markSolved, registerPublication, saveDesiredState,
+} from './reconcile.js';
 
 export const poolKinds = ['needs', 'skills', 'services', 'products'];
 
@@ -156,7 +159,7 @@ export const defaultLimits = { publishPerDay: 20, invitePerDay: 30, writePerDay:
 
 // 插件核心。pools: [{id,name,url,key?,token?,clientName?,visibility?,access?}]
 // credentials: {exchangeKey, clientToken, clientName, profileUrl}
-// options: {requireConfirm, readOnly, limits, selftestHooks, directoryUrl}
+// options: {requireConfirm, readOnly, limits, selftestHooks, directoryUrl, desiredStatePath}
 export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, request = fetch, options = {} } = {}) {
   const directory = new Map();
   for (const pool of pools) {
@@ -365,13 +368,26 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       const fingerprint = createHash('sha256')
         .update(JSON.stringify([summary.title, summary.timeWindow.startsAt, summary.timeWindow.endsAt])).digest('hex');
       const last = fingerprints.get(fingerprint);
-      if (last && Date.now() - last < 10 * 60_000) {
+      if (!args.reconcile && last && Date.now() - last < 10 * 60_000) {
         throw new InputError('相同标题与时间窗刚发布过，已去重拦截。如需修改请用 pool_my_publications。', 409);
       }
       const result = await client(args.poolId).v2.publish({ summary, ttlSeconds: args.ttlSeconds });
       fingerprints.set(fingerprint, Date.now());
       countWrite('publish');
-      return { publicationId: result.publication.id, status: result.publication.status, summary: result.publication.summary, budget: budget() };
+      // 期望状态登记：守护对账据此判断消失重发/已解决取消。登记失败不挡发布。
+      let desiredRegistered = false;
+      if (options.desiredStatePath) {
+        try {
+          const state = loadDesiredState(options.desiredStatePath);
+          registerPublication(state, {
+            poolId: entry.id, publicationId: result.publication.id,
+            summary: result.publication.summary, ttlSeconds: args.ttlSeconds,
+          });
+          saveDesiredState(options.desiredStatePath, state);
+          desiredRegistered = true;
+        } catch { /* 清单不可写时发布仍成功，守护日志会暴露对账缺口 */ }
+      }
+      return { publicationId: result.publication.id, status: result.publication.status, summary: result.publication.summary, desiredRegistered, budget: budget() };
     },
     async search(args = {}) {
       const limit = Math.min(args.limit ?? 5, 20);
@@ -396,9 +412,9 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       if (action === 'modify') {
         body.summary = toSummary(args, { kind: args.kind, abilityType: args.abilityType, profile: profileOf(entry) });
       }
-      if (action === 'select') body.inviteId = field(args.inviteId, '邀请编号', 64, { required: true });
-      if (!['withdraw', 'modify', 'complete', 'reopen', 'select'].includes(action)) {
-        throw new InputError('action 应为 list、withdraw、modify、complete、reopen 或 select。');
+      if (action === 'select' || action === 'decline') body.inviteId = field(args.inviteId, '邀请编号', 64, { required: true });
+      if (!['withdraw', 'modify', 'complete', 'reopen', 'select', 'decline'].includes(action)) {
+        throw new InputError('action 应为 list、withdraw、modify、complete、reopen、select 或 decline。');
       }
       const result = await client(args.poolId).v2.update(publicationId, body);
       countWrite('manage');
@@ -443,6 +459,50 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       if (!response.ok) throw new InputError(payload?.error || '对方智能体拒收消息。', response.status);
       countWrite('manage');
       return { delivered: true, messageId: message.id, receipt: payload, budget: budget() };
+    },
+    // 本地期望状态清单：守护对账依据。mark_solved 后守护自动取消池中条目；
+    // 未解决条目消失时守护自动重新发布。清单不存凭据。
+    desiredState(args = {}) {
+      const path = options.desiredStatePath;
+      if (!path) throw new InputError('未配置期望状态清单路径（WIFREE_WATCH_DESIRED_STATE）。', 503);
+      const action = args.action ?? 'list';
+      const state = loadDesiredState(path);
+      if (action === 'list') {
+        return {
+          path,
+          publications: state.publications.map(({ summary, ...rest }) => ({
+            ...rest, title: summary?.title ?? '', kind: summary?.kind ?? '',
+          })),
+          invites: state.invites.map(({ contacts, ...rest }) => rest),
+        };
+      }
+      if (options.readOnly) throw new InputError('插件处于只读暂停，期望清单不可改。', 403);
+      if (action === 'register') {
+        const entry = registerPublication(state, {
+          poolId: args.poolId ?? currentId ?? 'default',
+          publicationId: args.publicationId,
+          summary: args.summary ? toSummary(args, { kind: args.kind, abilityType: args.abilityType, profile: profileOf(poolEntry(args.poolId)) }) : undefined,
+          ttlSeconds: args.ttlSeconds, solved: args.solved,
+        });
+        saveDesiredState(path, state);
+        return { registered: entry.localId, publicationId: entry.publicationId, solved: entry.solved };
+      }
+      if (action === 'mark_solved' || action === 'mark_unsolved') {
+        const entry = markSolved(state, {
+          publicationId: args.publicationId, localId: args.localId, solved: action === 'mark_solved',
+        });
+        saveDesiredState(path, state);
+        return { localId: entry.localId, publicationId: entry.publicationId, solved: entry.solved,
+          note: entry.solved ? '已标记解决：守护下一轮对账会自动取消池中条目。' : '已标记未解决：条目消失时守护会自动重新发布。' };
+      }
+      if (action === 'remove') {
+        const before = state.publications.length;
+        state.publications = state.publications.filter((p) =>
+          !(args.localId && p.localId === args.localId) && !(args.publicationId && p.publicationId === args.publicationId));
+        saveDesiredState(path, state);
+        return { removed: before - state.publications.length };
+      }
+      throw new InputError('action 应为 list、register、mark_solved、mark_unsolved 或 remove。');
     },
     async inbox({ poolId } = {}) {
       const result = await client(poolId).v2.inbox();
@@ -493,6 +553,7 @@ export function poolPluginFromEnv(env = process.env, request = fetch) {
       requireConfirm: env.WIFREE_REQUIRE_CONFIRM === '1',
       readOnly: env.WIFREE_READ_ONLY === '1',
       directoryUrl: env.WIFREE_DIRECTORY_URL,
+      desiredStatePath: defaultDesiredStatePath(env),
       limits,
     },
   });
