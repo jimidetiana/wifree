@@ -13,6 +13,8 @@ import { field, InputError } from '@wifree/shared/validation.js';
 import { buildShowcaseHtml, showcaseFilename } from './showcase.js';
 import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './reconcile.js';
 import { buildShopHtml, copySuggestion, normalizeShop, parseShop, shopFilename } from './shop.js';
+import { normalizeAddress, parseAddresses } from './addresses.js';
+import { judgeDirectedContact } from './geo.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
@@ -126,6 +128,40 @@ export class Desk {
 
   shopCopy(input) {
     return copySuggestion(input ?? {});
+  }
+
+  // 买家常用地址：精确地址只存本机 app_settings.addresses，不进池子、不写日志。
+  addresses() {
+    return parseAddresses(this.store.appSetting('addresses'));
+  }
+
+  saveAddress(input, id) {
+    const list = this.addresses();
+    if (id) {
+      const existing = list.find((address) => address.id === id);
+      if (!existing) throw new InputError('地址不存在。', 404);
+      const address = normalizeAddress(input ?? {}, { id });
+      this.store.saveAppSetting('addresses', JSON.stringify(list.map((item) => item.id === id ? address : item)));
+      return address;
+    }
+    const address = normalizeAddress(input ?? {});
+    this.store.saveAppSetting('addresses', JSON.stringify([...list, address]));
+    return address;
+  }
+
+  deleteAddress(id) {
+    const list = this.addresses();
+    const remaining = list.filter((address) => address.id !== id);
+    if (remaining.length === list.length) throw new InputError('地址不存在。', 404);
+    this.store.saveAppSetting('addresses', JSON.stringify(remaining));
+  }
+
+  // 定向联系配送判定：纯函数计算，不回显精确地址，也不写日志。
+  judgeDelivery(input) {
+    const body = input ?? {};
+    const buyerPoint = body.buyerPoint
+      ?? (body.lat != null || body.lng != null ? { lat: body.lat, lng: body.lng, crs: body.crs } : null);
+    return judgeDirectedContact({ shop: this.shop(), buyerPoint });
   }
 
   agentEndpointEnabled() {

@@ -65,6 +65,13 @@ function apiRoutes(desk, tasks, { outboxPath = defaultOutboxPath() } = {}) {
     ['PUT', /^\/api\/shop$/, (_, body) => desk.saveShop(body)],
     ['GET', /^\/api\/shop\/page$/, () => desk.shopPage()],
     ['POST', /^\/api\/shop\/copy$/, (_, body) => desk.shopCopy(body)],
+    // 定向联系配送判定：供守护/界面在收到买家精确地址后调用；不打印精确地址。
+    ['POST', /^\/api\/shop\/delivery-judge$/, (_, body) => desk.judgeDelivery(body)],
+    // 买家常用地址：精确地址只存本机 app_settings.addresses，不进池子。
+    ['GET', /^\/api\/addresses$/, () => desk.addresses()],
+    ['POST', /^\/api\/addresses$/, (_, body) => desk.saveAddress(body), 201],
+    ['PUT', /^\/api\/addresses\/([\w-]+)$/, (id, body) => desk.saveAddress(body, id)],
+    ['DELETE', /^\/api\/addresses\/([\w-]+)$/, (id) => desk.deleteAddress(id)],
   ];
 }
 

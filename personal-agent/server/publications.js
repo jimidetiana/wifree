@@ -4,6 +4,7 @@ import { defaultPublicationTtlHours, formatCents, personalLimits, personalModule
 import { normalizePersonalItem, publicPublication, requirePublication } from '@wifree/shared/personal-item.js';
 import { formatSpacetimeWindow, normalizeSpacetime, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
 import { callProvider } from './providers.js';
+import { buildDeliveryLocation } from './geo.js';
 import { taskIdForRequest } from '@wifree/shared/tasks.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 
@@ -129,20 +130,29 @@ function primaryRequestId(item, content = taskContent(item)) {
   return publicationRequestId(item, contentVersion(JSON.stringify(version)));
 }
 
-async function submitPublication(tasks, item, ttlSeconds) {
+// 配送地点是本地根据店铺配置附加的派生字段：池端（旧版发布接口）不回传它，
+// 比较回执时先剥掉，避免把同一版本误判成新版本而重复发布。
+function comparisonView(publication) {
+  if (!publication || typeof publication !== 'object') return publication;
+  const { locations, ...rest } = publication;
+  return rest;
+}
+
+async function submitPublication(tasks, item, ttlSeconds, { deliveryLocation = null } = {}) {
   const { kind, id, title, category, description, details, status } = item;
   const spacetime = normalizeSpacetime(details.spacetime, { required: true });
   if (!tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
   const fields = { title, category, description, details: { ...details, spacetime } };
   if (!personalPublications[kind].publishedStatus) fields.status = status;
-  const publication = { kind, id, item: fields };
+  // 配送地点已在 buildDeliveryLocation 中模糊；店铺关闭或未配置时为空，不改变原有发布结构。
+  const publication = { kind, id, item: fields, ...(deliveryLocation ? { locations: [deliveryLocation] } : {}) };
   const taggedItem = { ...item, details: fields.details };
   const content = taskContent(taggedItem);
   const submission = { requestId: primaryRequestId(taggedItem, content), title, content, ttlSeconds };
   const result = await tasks.submit(submission, publication);
   const { task } = result;
-  const matches = task.publication ? isDeepStrictEqual(task.publication, publication)
-    || isDeepStrictEqual(task.publication, publicPublication(publication))
+  const matches = task.publication ? isDeepStrictEqual(comparisonView(task.publication), comparisonView(publication))
+    || isDeepStrictEqual(comparisonView(task.publication), comparisonView(publicPublication(publication)))
     : task.title === title && task.content === content;
   if (matches) return result;
   const requestId = publicationRequestId(item, 'data:' + contentVersion(JSON.stringify(publication)));
@@ -187,9 +197,13 @@ export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlS
     ? desk.savePersonalDraft(kind, personalId, normalizePublicationItem(kind, input), publication)
     : desk.getPersonal(kind, personalId);
 
+  // 店铺开启且配置配送中心时，发布摘要自动带一条已模糊的 delivery 地点；
+  // 精确坐标只留在个人端，不进入池子。发布结构不接受时至少保证纯函数被调用。
+  const deliveryLocation = buildDeliveryLocation(desk.shop());
+
   let result;
   try {
-    result = await submitPublication(tasks, item, ttlSeconds);
+    result = await submitPublication(tasks, item, ttlSeconds, { deliveryLocation });
   } catch (error) {
     if (hasDraft && error instanceof InputError) {
       const location = kind === 'needs' ? '个人需求' : label + '列表';

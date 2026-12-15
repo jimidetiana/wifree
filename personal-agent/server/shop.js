@@ -1,10 +1,55 @@
 // 店铺模块：个人工作站「我的」之下的一个可开关功能，不是工作站中心。
 // 开启后店铺页成为对外展示中心；关闭不影响需求/特长/成长等其他功能。
 // 店铺资料存 app_settings 键 'shop'（JSON），不新增表；收款仅占位说明，不接真实支付。
-import { field, InputError } from '@wifree/shared/validation.js';
+import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 import { escapeHtml } from './showcase.js';
+import { normalizePoint } from './geo.js';
 
 export const shopContactTypes = ['email', 'website', 'agent'];
+
+// 配送配置：center 为精确配送中心（本地存储，页面只展示地址文字，不输出经纬度），
+// tiers 为升序档位 [{maxKm, feeCents}]，最多 5 档。均为纯数据，存 app_settings shop JSON。
+export function normalizeDelivery(input) {
+  const delivery = input == null ? {} : jsonObject(input, '配送配置');
+  return {
+    center: normalizeDeliveryCenter(delivery.center),
+    tiers: normalizeDeliveryTiers(delivery.tiers),
+  };
+}
+
+function normalizeDeliveryCenter(input) {
+  if (input == null) return null;
+  const center = jsonObject(input, '配送中心');
+  if (center.lat == null && center.lng == null && !center.addressText) return null;
+  const point = normalizePoint({ lat: center.lat, lng: center.lng, crs: center.crs }, '配送中心坐标');
+  return {
+    lat: point.lat,
+    lng: point.lng,
+    crs: point.crs,
+    addressText: field(center.addressText, '配送中心地址文字', 200, { required: true }),
+  };
+}
+
+function normalizeDeliveryTiers(input) {
+  if (input == null) return [];
+  if (!Array.isArray(input)) throw new InputError('配送档位应为数组。');
+  if (input.length > 5) throw new InputError('配送档位最多 5 档。');
+  let previous = 0;
+  return input.map((item) => {
+    const tier = jsonObject(item, '配送档位');
+    const maxKm = tier.maxKm;
+    if (!Number.isFinite(maxKm) || maxKm <= 0 || maxKm > 500) {
+      throw new InputError('配送档位半径应为 0 到 500 之间的大于 0 的数字（公里）。');
+    }
+    if (maxKm <= previous) throw new InputError('配送档位半径应从小到大升序排列，不能重复。');
+    previous = maxKm;
+    const feeCents = tier.feeCents;
+    if (!Number.isSafeInteger(feeCents) || feeCents < 0 || feeCents > 100_000_000) {
+      throw new InputError('配送费应为非负整数分。');
+    }
+    return { maxKm, feeCents };
+  });
+}
 
 export function normalizeShop(input = {}) {
   const enabled = input.enabled === true;
@@ -19,6 +64,7 @@ export function normalizeShop(input = {}) {
     contactValue: field(input.contactValue, '联系方式', 200, { required: enabled }),
     // 收款方式占位：只存说明文本（如「邮箱联系后发收款链接」），不存支付凭据、不接真实支付。
     paymentNote: field(input.paymentNote, '收款方式说明', 200),
+    delivery: normalizeDelivery(input.delivery),
   };
   if (enabled && contactType === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(shop.contactValue)) {
     throw new InputError('请填写有效的联系邮箱。');
@@ -29,9 +75,16 @@ export function normalizeShop(input = {}) {
   return shop;
 }
 
+export function emptyShop() {
+  return {
+    enabled: false, name: '', category: '', intro: '', contactType: 'email', contactValue: '', paymentNote: '',
+    delivery: { center: null, tiers: [] },
+  };
+}
+
 export function parseShop(raw) {
-  if (!raw) return { enabled: false, name: '', category: '', intro: '', contactType: 'email', contactValue: '', paymentNote: '' };
-  try { return normalizeShop(JSON.parse(raw)); } catch { return parseShop(null); }
+  if (!raw) return emptyShop();
+  try { return normalizeShop(JSON.parse(raw)); } catch { return emptyShop(); }
 }
 
 const kindTitles = { products: '商品', services: '服务', skills: '特长' };
@@ -40,6 +93,20 @@ function contactHtml(shop) {
   const value = escapeHtml(shop.contactValue);
   if (shop.contactType === 'email') return `<p>联系：<a href="mailto:${value}">${value}</a></p>`;
   return `<p>联系：<a href="${value}" rel="noopener noreferrer">${value}</a></p>`;
+}
+
+// 配送范围说明：只展示档位、费用与地址文字，绝不输出精确经纬度。
+function deliveryHtml(delivery) {
+  const center = delivery?.center;
+  const tiers = Array.isArray(delivery?.tiers) ? delivery.tiers : [];
+  if (!center) return '';
+  const rows = tiers.map((tier) =>
+    `<li>${escapeHtml(String(tier.maxKm))} 公里内：配送费 ¥${(tier.feeCents / 100).toFixed(2)}</li>`).join('');
+  return `<section class="delivery"><h2>配送范围</h2>`
+    + `<p>配送中心：${escapeHtml(center.addressText)}</p>`
+    + (rows ? `<ul>${rows}</ul>` : '<p>暂未设置配送档位，请通过联系方式确认配送费。</p>')
+    + '<p class="meta">精确收货地址请通过上方联系方式直接发给卖家；池子只展示模糊位置。</p>'
+    + '</section>';
 }
 
 // 店铺展示页：单个静态 HTML，内联样式、无脚本无外部资源、用户内容转义。
@@ -67,6 +134,7 @@ ${shop.category ? `<p>${escapeHtml(shop.category)}</p>` : ''}
 ${shop.intro ? `<p>${escapeHtml(shop.intro)}</p>` : ''}
 ${contactHtml(shop)}
 ${shop.paymentNote ? `<p>收款：${escapeHtml(shop.paymentNote)}</p>` : ''}
+${deliveryHtml(shop.delivery)}
 </header>
 <main>${cards || '<p>暂无上架商品或特长。</p>'}</main>
 <footer><p>由 WiFree 个人工作站生成 · 需求对接请通过上方联系方式</p></footer>
