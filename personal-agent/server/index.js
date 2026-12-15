@@ -53,9 +53,13 @@ async function main() {
   const database = join(dataDir, 'agent-desk.sqlite');
   const store = createStore(database, loadKey(join(dataDir, 'credentials.key'), database));
   const tasks = { service: exchange?.tasks ?? new Tasks(createRedisTaskStore(redis, token)), token };
-  const desk = new Desk(store, { tasks: tasks.service, exchange, desiredStatePath: defaultDesiredStatePath() });
+  // 环境变量池作为回退：界面手动添加并选中的池子优先。
+  const desk = new Desk(store, {
+    tasks: tasks.service, exchange, desiredStatePath: defaultDesiredStatePath(),
+    clientName: process.env.AGENT_DESK_CLIENT_NAME,
+  });
   const server = createHttpServer(desk, {
-    dist, middleware: vite?.middlewares, tasks, exchange,
+    dist, middleware: vite?.middlewares, tasks,
     outboxPath: defaultOutboxPath(),
     // 端点开关持久化在本机设置里，界面保存后即时生效；环境变量强制开启。
     agentEndpoint: { enabled: () => desk.agentEndpointEnabled() },

@@ -3,7 +3,11 @@ import { exchangeCommand } from '@wifree/shared/exchange.js';
 import { publicationIdPattern } from '@wifree/shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { runChat } from './chat.js';
+import { createExchangeClient } from './exchange-client.js';
 import { runExchangeCommand } from './exchange-chat.js';
+import {
+  normalizePoolUrl, parsePools, poolKeyCipher, poolMetadata, poolTokenCipher, probePool as probePoolHealth, publicPool,
+} from './pools.js';
 import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
 import { callProvider, normalizeProvider } from './providers.js';
 import { checkPersonalPublications, publishPersonal, statusAfterPublicationExpires, summarizePublication } from './publications.js';
@@ -34,23 +38,83 @@ function visibleSettings({ url, ...settings }) {
   return { ...settings, hasUrl: Boolean(url) };
 }
 
+function clientName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return name && name.length <= 60 ? name : '我的工作站';
+}
+
 export class Desk {
   #work = new Set();
   #timer;
   #publicationCheck;
   #nextPublicationCheckAt = 0;
+  #defaultExchange;
+  #defaultTasks;
+  #exchangeClients = new Map();
+  #clientName;
 
-  constructor(store, { clock = Date.now, request = fetch, tasks, exchange, desiredStatePath, env = process.env } = {}) {
+  constructor(store, { clock = Date.now, request = fetch, tasks, exchange, desiredStatePath, env = process.env, clientName: name } = {}) {
     this.store = store;
     this.clock = clock;
     this.request = request;
-    this.tasks = tasks;
-    this.exchange = exchange;
+    this.#defaultTasks = tasks ?? null;
+    this.#defaultExchange = exchange ?? null;
+    this.#clientName = clientName(name ?? env.AGENT_DESK_CLIENT_NAME);
     this.desiredStatePath = desiredStatePath ?? defaultDesiredStatePath(env);
     this.env = env;
   }
 
+  // 当前选中且有密钥的池子优先；没有手动选池时回退到环境变量注入的客户端。
+  get exchange() {
+    const pool = this.#currentPool();
+    if (pool) return this.#clientFor(pool);
+    return this.#defaultExchange;
+  }
+
+  get tasks() {
+    return this.exchange?.tasks ?? this.#defaultTasks ?? null;
+  }
+
+  #storedCurrentPoolId() {
+    return this.store.appSetting('currentPoolId') || null;
+  }
+
+  #pools() {
+    return parsePools(this.store.appSetting('pools'));
+  }
+
+  #savePools(pools) {
+    this.store.saveAppSetting('pools', JSON.stringify(pools));
+  }
+
+  #currentPool() {
+    const id = this.#storedCurrentPoolId();
+    return id ? this.#pools().find((pool) => pool.id === id) ?? null : null;
+  }
+
+  #clientFor(pool) {
+    if (!pool?.keyCipher || !pool?.tokenCipher) return null;
+    const signature = [pool.url, pool.keyCipher, pool.tokenCipher, pool.updatedAt].join('|');
+    const cached = this.#exchangeClients.get(pool.id);
+    if (cached?.signature === signature) return cached.client;
+    try {
+      const client = createExchangeClient({
+        url: pool.url,
+        key: this.store.decryptSecret(pool.keyCipher),
+        token: this.store.decryptSecret(pool.tokenCipher),
+        name: this.#clientName,
+      }, this.request);
+      this.#exchangeClients.set(pool.id, { signature, client });
+      return client;
+    } catch {
+      // 密文损坏或配置无效时按未配置处理，不把明文细节抛给界面或日志。
+      this.#exchangeClients.delete(pool.id);
+      return null;
+    }
+  }
+
   state() {
+    const pools = this.listPools();
     return {
       providers: this.store.providers(),
       agents: this.store.agents(),
@@ -61,6 +125,8 @@ export class Desk {
       settings: visibleSettings(this.store.settings()),
       personalCounts: this.store.personalCounts(),
       exchangeEnabled: Boolean(this.exchange),
+      pools: pools.pools,
+      currentPoolId: pools.currentPoolId,
     };
   }
 
@@ -117,6 +183,71 @@ export class Desk {
     const shop = normalizeShop(input ?? {});
     this.store.saveAppSetting('shop', JSON.stringify(shop));
     return shop;
+  }
+
+  // ---- 手动池子：清单存 app_settings.pools，密钥/令牌只存 AES-256-GCM 密文 ----
+  listPools() {
+    const pools = this.#pools();
+    const stored = this.#storedCurrentPoolId();
+    const currentPoolId = stored && pools.some((pool) => pool.id === stored) ? stored : null;
+    return { pools: pools.map((pool) => publicPool(pool, currentPoolId)), currentPoolId };
+  }
+
+  // 探活：只请求公开的 GET /api/tasks/health，不带任何凭据。
+  async probePool(url) {
+    return probePoolHealth(url, this.request);
+  }
+
+  async savePool(input, id) {
+    const pools = this.#pools();
+    const index = id ? pools.findIndex((pool) => pool.id === id) : -1;
+    if (id && index < 0) throw new InputError('池子不存在。', 404);
+    const previous = index >= 0 ? pools[index] : undefined;
+    const body = input ?? {};
+    const url = normalizePoolUrl(body.url ?? previous?.url);
+    const { name, visibility, access } = poolMetadata(body, previous, url);
+    const keyCipher = poolKeyCipher(body, previous, this.store.encryptSecret);
+    const tokenCipher = poolTokenCipher(previous, this.store.encryptSecret);
+    const now = this.clock();
+    const health = await probePoolHealth(url.toString(), this.request);
+    const entry = {
+      id: previous?.id ?? randomUUID(),
+      name, url: url.toString(), visibility, access,
+      keyCipher, tokenCipher,
+      verified: health.reachable === true,
+      health: { ...health, checkedAt: now },
+      createdAt: previous?.createdAt ?? now,
+      updatedAt: now,
+    };
+    if (previous) pools[index] = entry;
+    else pools.push(entry);
+    this.#savePools(pools);
+    this.#exchangeClients.delete(entry.id);
+    // 首次添加或当前池已失效时自动选中新池，避免保存后仍无法连接。
+    const current = this.#storedCurrentPoolId();
+    if (!current || !pools.some((pool) => pool.id === current)) {
+      this.store.saveAppSetting('currentPoolId', entry.id);
+    }
+    return publicPool(entry, this.#storedCurrentPoolId());
+  }
+
+  selectPool(id) {
+    if (!this.#pools().some((pool) => pool.id === id)) throw new InputError('池子不存在。', 404);
+    this.store.saveAppSetting('currentPoolId', id);
+    return this.listPools();
+  }
+
+  deletePool(id) {
+    const pools = this.#pools();
+    const remaining = pools.filter((pool) => pool.id !== id);
+    if (remaining.length === pools.length) throw new InputError('池子不存在。', 404);
+    this.#savePools(remaining);
+    this.#exchangeClients.delete(id);
+    // 删除当前池后切到剩余第一个；没有剩余池时置空，回退环境变量池。
+    if (this.#storedCurrentPoolId() === id) {
+      this.store.saveAppSetting('currentPoolId', remaining[0]?.id ?? '');
+    }
+    return this.listPools();
   }
 
   shopPage() {

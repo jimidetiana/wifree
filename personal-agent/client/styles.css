@@ -349,6 +349,22 @@ svg { flex: none; }
 .personal-actions .personal-delete { color: #a74437; }
 .personal-actions .personal-delete:hover:not(:disabled) { background: #fbeee9; }
 .publication-status { margin-top: 0; }
+.pools-panel { margin-bottom: 16px; }
+.pools-panel .panel-heading { align-items: flex-start; }
+.pool-list { display: grid; }
+.pool-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 14px 20px; border-top: 1px solid var(--line); }
+.pool-row.current { background: #f7faf5; }
+.pool-copy { display: grid; gap: 4px; min-width: 0; }
+.pool-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pool-title strong { font-size: 14px; font-weight: 660; overflow-wrap: anywhere; }
+.pool-url { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.pool-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.pool-health { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.pool-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; flex: none; }
+.pool-actions .button { min-height: 33px; padding-inline: 9px; }
+.pool-actions .pool-delete { color: #a74437; }
+.pool-actions .pool-delete:hover:not(:disabled) { background: #fbeee9; }
+.pool-probe { display: grid; justify-items: start; gap: 8px; }
 .exchange-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, .85fr); gap: 16px; align-items: start; }
 .exchange-panel > .notice { margin: 0 20px 14px; }
 .exchange-search { display: flex; gap: 8px; align-items: center; padding: 0 20px 15px; }
@@ -373,6 +389,8 @@ svg { flex: none; }
 .exchange-composer textarea { flex: 1; min-width: 0; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
 @media (max-width: 820px) {
   .exchange-grid { grid-template-columns: 1fr; }
+  .pool-row { flex-direction: column; }
+  .pool-actions { justify-content: flex-start; }
 }
 .chat-agent-select { min-height: 40px; max-width: min(250px, 48vw); padding: 8px 10px; border: 1px solid #dce5da; border-radius: 9px; background: #fff; color: var(--text); }
 .chat-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }

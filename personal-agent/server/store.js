@@ -209,6 +209,13 @@ export function createStore(filename, key) {
     close() {
       db.close();
     },
+    // 供池子清单等本地配置复用同一套 AES-256-GCM 加密；调用方不得把明文写入日志。
+    encryptSecret(value) {
+      return secrets.encrypt(value);
+    },
+    decryptSecret(value) {
+      return secrets.decrypt(value);
+    },
     personalCounts() {
       return Object.fromEntries(db.prepare('SELECT kind, count(*) AS total FROM personal_items GROUP BY kind').all()
         .map(({ kind, total }) => [kind, total]));

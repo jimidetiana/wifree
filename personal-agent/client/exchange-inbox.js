@@ -27,17 +27,16 @@ async function checkMessages(contact, self, previous, readAfter, signal) {
   return { after, ids };
 }
 
-export function useExchangeInbox(enabled) {
+export function useExchangeInbox(enabled, poolId = null, poolUpdatedAt = null) {
   const [snapshot, setSnapshot] = useState(emptyInbox);
   const [reads, setReads] = useState({});
   const readRef = useRef({});
   const contactVersion = useRef(0);
 
   useEffect(() => {
-    if (!enabled) {
-      setSnapshot(emptyInbox);
-      return;
-    }
+    // 切换当前池后从空身份重新拉取，避免把上一个池的联系人和未读数带过来。
+    setSnapshot(emptyInbox);
+    if (!enabled) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
     const incoming = new Map();
@@ -87,7 +86,7 @@ export function useExchangeInbox(enabled) {
       clearTimeout(timer);
       window.removeEventListener('storage', syncReads);
     };
-  }, [enabled]);
+  }, [enabled, poolId, poolUpdatedAt]);
 
   const self = enabled ? snapshot.self : null;
   const selfId = self?.id;

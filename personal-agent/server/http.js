@@ -10,7 +10,7 @@ import { InputError } from '@wifree/shared/validation.js';
 import { verifyAgentMessage } from '@wifree/shared/agent-message.js';
 import { defaultOutboxPath, readOutbox } from './outbox.js';
 
-function apiRoutes(desk, tasks, { outboxPath = defaultOutboxPath() } = {}) {
+function apiRoutes(desk, { outboxPath = defaultOutboxPath() } = {}) {
   const personalCollection = /^\/api\/personal\/([\w-]+)$/;
   const personalItem = /^\/api\/personal\/([\w-]+)\/([\w-]+)$/;
   const publicationStatus = (result) => result.created ? 201 : 200;
@@ -27,9 +27,10 @@ function apiRoutes(desk, tasks, { outboxPath = defaultOutboxPath() } = {}) {
     )],
     // 一键展示页：返回可直接预览/下载的静态 HTML 文本，不落盘、不对公网暴露。
     ['GET', /^\/api\/showcase$/, (_, __, { query }) => desk.showcase(query?.get('contact'))],
-    ['POST', /^\/api\/publications$/, (_, body) => publishPersonal(desk, tasks, body), publicationStatus],
+    // 发布走 Desk.tasks 动态取值：当前手动池子优先，否则本地/环境变量任务后台。
+    ['POST', /^\/api\/publications$/, (_, body) => publishPersonal(desk, desk.tasks, body), publicationStatus],
     ['GET', /^\/api\/publications\/([^/]+)$/, (id) => desk.publicationStatus(id)],
-    ['POST', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/publish$/, (kind, body, { params }) => publishPersonal(desk, tasks, {
+    ['POST', /^\/api\/personal\/([\w-]+)\/([\w-]+)\/publish$/, (kind, body, { params }) => publishPersonal(desk, desk.tasks, {
       kind, id: params[1], item: body.draft, ttlSeconds: body.ttlSeconds,
     }), publicationStatus],
     ['POST', /^\/api\/providers\/test$/, (_, body) => desk.testProvider(body)],
@@ -60,6 +61,13 @@ function apiRoutes(desk, tasks, { outboxPath = defaultOutboxPath() } = {}) {
     // 池对账只读视图 + 邮箱发件队列只读查看；路径由服务端配置，请求参数不能指定。
     ['GET', /^\/api\/pool-reconcile$/, () => desk.poolReconcile()],
     ['GET', /^\/api\/pool-outbox$/, () => readOutbox(outboxPath)],
+    // 手动池子清单：只回脱敏字段（hasKey/verified），密钥与令牌永不回显。
+    ['GET', /^\/api\/pools$/, () => desk.listPools()],
+    ['POST', /^\/api\/pools$/, (_, body) => desk.savePool(body), 201],
+    ['POST', /^\/api\/pools\/probe$/, (_, body) => desk.probePool(body?.url)],
+    ['PUT', /^\/api\/pools\/([\w-]+)$/, (id, body) => desk.savePool(body, id)],
+    ['DELETE', /^\/api\/pools\/([\w-]+)$/, (id) => desk.deletePool(id)],
+    ['POST', /^\/api\/pools\/([\w-]+)\/select$/, (id) => desk.selectPool(id)],
     // 店铺模块（我的页内，可开关）：本机 API，不对外暴露。
     ['GET', /^\/api\/shop$/, () => desk.shop()],
     ['PUT', /^\/api\/shop$/, (_, body) => desk.saveShop(body)],
@@ -131,10 +139,27 @@ function localUrl(request) {
   return url;
 }
 
+// 没有可用池子时仍保留 exchange 路由：会话回 enabled:false，其余动作明确提示先添加池子。
+function unavailableExchange() {
+  const addPool = () => {
+    throw new InputError('尚未连接共享池。请先在「池子」页填写池子网址和交换密钥。', 503);
+  };
+  return {
+    session: () => ({ enabled: false }),
+    publications: addPool,
+    contacts: addPool,
+    invite: addPool,
+    contact: addPool,
+    accept: addPool,
+    messages: addPool,
+    send: addPool,
+  };
+}
+
 export function createHttpServer(desk, {
-  dist, middleware, tasks, exchange, agentEndpoint = {}, outboxPath = defaultOutboxPath(),
+  dist, middleware, tasks, agentEndpoint = {}, outboxPath = defaultOutboxPath(),
 } = {}) {
-  const routes = apiRoutes(desk, tasks?.service, { outboxPath });
+  const routes = apiRoutes(desk, { outboxPath });
   // 智能体地址端点：默认关，配置开启后对外只接受签名协议消息。
   // enabled 可以是函数，读取本地设置后即时生效；环境变量在 Desk 中强制优先。
   const agentEnabled = typeof agentEndpoint.enabled === 'function'
@@ -165,8 +190,8 @@ export function createHttpServer(desk, {
     };
   }]);
   if (tasks) routes.push(...taskRoutes(tasks));
-  if (exchange) routes.push(...exchangeRoutes(() => exchange));
-  else routes.push(['GET', /^\/api\/exchange$/, () => ({ enabled: false })]);
+  // 始终注册 exchange 路由，处理时动态读取当前池子（Desk.exchange）。
+  routes.push(...exchangeRoutes(() => desk.exchange ?? unavailableExchange()));
   return createRoutedServer(routes, {
     locate: (request) => {
       const pathname = new URL(request.url, 'http://localhost').pathname;

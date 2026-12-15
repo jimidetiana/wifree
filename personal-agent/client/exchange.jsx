@@ -5,6 +5,7 @@ import { formatCents, personalModules } from '@wifree/shared/personal.js';
 import { formatSpacetimeWindow, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
 import { api } from './api.js';
 import { EditorFooter, useAction } from './editors.jsx';
+import { PoolsPanel } from './pools.jsx';
 import { PoolStatusPanel } from './reconcile.jsx';
 import { Badge, Button, dateLabel, EmptyState, Field, Modal, Notice, PageHeader, SectionTabs, UnreadCount } from './ui.jsx';
 
@@ -307,16 +308,23 @@ function ContactDialog({ initial, self, onClose, onUpdated, onRead }) {
   );
 }
 
-export function ExchangePage({ tab, inbox, unread, children }) {
+export function ExchangePage({ tab, inbox, unread, children, state, refresh, flash }) {
   const { enabled, self, contacts, error, counts, update, markRead } = inbox;
   const [invitation, setInvitation] = useState(null);
   const [selected, setSelected] = useState(null);
   const shared = tab === 'publications';
   const reconcileTab = tab === 'reconcile';
 
+  // 切换当前池后关闭上一个池的对接/邀请弹窗，避免把旧联系人带进新池。
+  useEffect(() => {
+    setInvitation(null);
+    setSelected(null);
+  }, [state?.currentPoolId]);
+
   return (
     <>
       <PageHeader title="池子" description={self ? '当前客户端：' + self.name : '查找共享条目，与发布者对接。'} />
+      <PoolsPanel state={state} refresh={refresh} flash={flash} />
       <div className="section-switcher">
         <SectionTabs section="pool" label="池子视图" active={tab} tabs={poolTabs} unreadTab="messages" unread={unread} />
       </div>
@@ -324,8 +332,8 @@ export function ExchangePage({ tab, inbox, unread, children }) {
         {error && <Notice message={error} />}
         {!self && !error && !reconcileTab && (enabled ? <p className="muted" role="status">正在连接共享后台…</p> : (
           <section className="panel">
-            <EmptyState icon={Handshake} title="尚未连接共享后台"
-              description="为客户端配置同一个后台地址后，即可查找发布和接收联系请求。" compact={!shared} />
+            <EmptyState icon={Handshake} title="尚未连接共享池"
+              description="先在上方填写池子网址和交换密钥，保存后即可查找发布和接收联系请求。" compact={!shared} />
           </section>
         ))}
         {reconcileTab && <PoolStatusPanel />}

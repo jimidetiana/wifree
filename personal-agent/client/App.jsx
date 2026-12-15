@@ -34,7 +34,7 @@ const legacyRoutes = {
 const initialState = {
   providers: [], agents: [], schedules: [], runs: [], notifications: [], unread: 0,
   settings: { enabled: false, hasUrl: false, channel: 'generic', chatId: '' },
-  exchangeEnabled: false,
+  exchangeEnabled: false, pools: [], currentPoolId: null,
 };
 const desktopKey = 'agent-desk-browser-notifications';
 const savedMessages = {
@@ -90,7 +90,8 @@ function Topbar({ section, connection }) {
 export function App() {
   const [route, setRoute] = useState(readHash);
   const [state, setState] = useState(initialState);
-  const inbox = useExchangeInbox(state.exchangeEnabled);
+  const currentPool = (state.pools ?? []).find((pool) => pool.id === state.currentPoolId);
+  const inbox = useExchangeInbox(state.exchangeEnabled, state.currentPoolId, currentPool?.updatedAt ?? null);
   const [connection, setConnection] = useState('connecting');
   const [modal, setModal] = useState(null);
   const [toast, setToast] = useState(null);
@@ -234,7 +235,8 @@ export function App() {
           {section === 'chat' && <ChatPage agents={state.agents} providers={state.providers} schedules={state.schedules}
             agent={agent} exchangeEnabled={state.exchangeEnabled} {...common} />}
           {section === 'personal' && <PersonalPage key={tab} tab={tab} {...common} />}
-          {section === 'pool' && <ExchangePage tab={tab} inbox={inbox} unread={unread}>
+          {section === 'pool' && <ExchangePage tab={tab} inbox={inbox} unread={unread}
+            state={state} refresh={refresh} flash={flash}>
             <InboxPage state={state} openRun={openRun} {...common} />
           </ExchangePage>}
           {section === 'settings' && <>
