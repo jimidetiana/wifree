@@ -19,6 +19,10 @@ import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from '.
 import { buildShopHtml, copySuggestion, normalizeShop, parseShop, shopFilename } from './shop.js';
 import { normalizeAddress, parseAddresses } from './addresses.js';
 import { judgeDirectedContact } from './geo.js';
+import {
+  buildDevMessages, devLimits, devPageFilename, devProjectDetail, devProjectSummary,
+  extractDevHtml, normalizeDevName, normalizeDevPrompt, parseDevPages, validateDevHtml,
+} from './dev-pages.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
@@ -389,6 +393,169 @@ export class Desk {
       }
     }
     throw new InputError('后台已收到此版本，当前条目已变更。请重新发布最新内容。', 409);
+  }
+
+  // ---- AI 开发：生成单文件 HTML 页面，项目存 app_settings.devPages（JSON 数组）----
+  // 生成物只在本机保存、只在沙箱 iframe 预览；发布只是标记，导出后才由用户自行托管。
+  #devProjects() {
+    return parseDevPages(this.store.appSetting('devPages'));
+  }
+
+  #saveDevProjects(projects) {
+    this.store.saveAppSetting('devPages', JSON.stringify(projects));
+  }
+
+  #devProject(id) {
+    const projectId = field(id, '项目编号', 64, { required: true });
+    const project = this.#devProjects().find((entry) => entry.id === projectId);
+    if (!project) throw new InputError('项目不存在。', 404);
+    return project;
+  }
+
+  #devVersion(project, value) {
+    if (value == null || value === '') return project.versions.find((entry) => entry.version === project.currentVersion);
+    const version = Number(value);
+    const found = Number.isInteger(version) ? project.versions.find((entry) => entry.version === version) : null;
+    if (!found) throw new InputError('版本不存在。', 404);
+    return found;
+  }
+
+  #devProvider(input) {
+    const providers = this.store.providers();
+    if (!providers.length) {
+      throw new InputError('还没有配置模型连接。请先到「设置 · 模型连接」添加一个 API 连接，再回来生成页面。');
+    }
+    if (input?.providerId) {
+      const provider = providers.find(({ id }) => id === input.providerId);
+      if (!provider) throw new InputError('选择的模型连接不存在，请到「设置 · 模型连接」检查。');
+      return requiredItem(this.store.provider(provider.id), '连接');
+    }
+    return requiredItem(this.store.provider(providers[0].id), '连接');
+  }
+
+  async #generateDevHtml(provider, input) {
+    const output = await callProvider(provider, buildDevMessages(input), this.request);
+    return validateDevHtml(extractDevHtml(output));
+  }
+
+  #storeDevVersion(project, html, prompt, sourceVersion) {
+    const version = (project.versions.at(-1)?.version ?? 0) + 1;
+    const now = this.clock();
+    project.versions.push({ version, html, prompt, createdAt: now, sourceVersion: sourceVersion ?? null });
+    // 版本上限：删除最早且不是当前/已发布版本，避免误删正在使用或对外标记的版本。
+    while (project.versions.length > devLimits.maxVersions) {
+      const index = project.versions.findIndex((entry) => (
+        entry.version !== project.currentVersion && entry.version !== project.publishedVersion
+      ));
+      if (index < 0) break;
+      project.versions.splice(index, 1);
+    }
+    project.currentVersion = version;
+    project.updatedAt = now;
+    return project.versions.find((entry) => entry.version === version);
+  }
+
+  listDevPages() {
+    return this.#devProjects()
+      .slice()
+      .sort((first, second) => second.updatedAt - first.updatedAt)
+      .map(devProjectSummary);
+  }
+
+  getDevPage(id) {
+    return devProjectDetail(this.#devProject(id));
+  }
+
+  async generateDevPage(input = {}) {
+    const prompt = normalizeDevPrompt(input.prompt);
+    const name = normalizeDevName(input.name, prompt);
+    const provider = this.#devProvider(input);
+    const projects = this.#devProjects();
+    if (projects.length >= devLimits.maxProjects) {
+      throw new InputError('最多保存 ' + devLimits.maxProjects + ' 个项目，请先删除不用的项目。', 409);
+    }
+    const html = await this.#generateDevHtml(provider, { prompt, name });
+    const now = this.clock();
+    const project = {
+      id: randomUUID(),
+      name,
+      prompt,
+      providerId: provider.id,
+      createdAt: now,
+      updatedAt: now,
+      currentVersion: 1,
+      publishedVersion: null,
+      publishedAt: null,
+      versions: [{ version: 1, html, prompt, createdAt: now, sourceVersion: null }],
+    };
+    projects.push(project);
+    this.#saveDevProjects(projects);
+    return devProjectDetail(project);
+  }
+
+  async reviseDevPage(id, input = {}) {
+    const project = this.#devProject(id);
+    const prompt = normalizeDevPrompt(input.prompt);
+    const provider = this.#devProvider(input?.providerId ? { providerId: input.providerId } : {});
+    const current = this.#devVersion(project, null);
+    const html = await this.#generateDevHtml(provider, { prompt, name: project.name, currentHtml: current.html });
+    const projects = this.#devProjects();
+    const stored = projects.find((entry) => entry.id === project.id);
+    const sourceVersion = stored.currentVersion;
+    this.#storeDevVersion(stored, html, prompt, sourceVersion);
+    this.#saveDevProjects(projects);
+    return devProjectDetail(stored);
+  }
+
+  // 回滚：把指定版本的代码复制成一个新版本（不重写历史），旧版本仍可追溯。
+  rollbackDevPage(id, input = {}) {
+    const project = this.#devProject(id);
+    const version = input?.version;
+    if (version == null || version === '') throw new InputError('请选择要回滚的版本。');
+    if (Number(version) === project.currentVersion) throw new InputError('这已经是当前版本。', 409);
+    const source = this.#devVersion(project, version);
+    const projects = this.#devProjects();
+    const stored = projects.find((entry) => entry.id === project.id);
+    this.#storeDevVersion(stored, source.html, '回滚到 v' + source.version, source.version);
+    this.#saveDevProjects(projects);
+    return devProjectDetail(stored);
+  }
+
+  publishDevPage(id, input = {}) {
+    const project = this.#devProject(id);
+    const version = this.#devVersion(project, input?.version ?? project.currentVersion);
+    const projects = this.#devProjects();
+    const stored = projects.find((entry) => entry.id === project.id);
+    stored.publishedVersion = version.version;
+    stored.publishedAt = this.clock();
+    stored.updatedAt = stored.publishedAt;
+    this.#saveDevProjects(projects);
+    return devProjectDetail(stored);
+  }
+
+  unpublishDevPage(id) {
+    const project = this.#devProject(id);
+    const projects = this.#devProjects();
+    const stored = projects.find((entry) => entry.id === project.id);
+    stored.publishedVersion = null;
+    stored.publishedAt = null;
+    stored.updatedAt = this.clock();
+    this.#saveDevProjects(projects);
+    return devProjectDetail(stored);
+  }
+
+  exportDevPage(id, version) {
+    const project = this.#devProject(id);
+    // 只接受数字版本号；空值/缺省取当前版本，避免把任意字符串当版本。
+    const selected = this.#devVersion(project, version == null || version === '' ? null : Number(version));
+    return { html: selected.html, filename: devPageFilename(project.name, selected.version) };
+  }
+
+  deleteDevPage(id) {
+    const projects = this.#devProjects();
+    const remaining = projects.filter((project) => project.id !== id);
+    if (remaining.length === projects.length) throw new InputError('项目不存在。', 404);
+    this.#saveDevProjects(remaining);
   }
 
   saveProvider(input, id) {

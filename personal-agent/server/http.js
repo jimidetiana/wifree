@@ -80,6 +80,17 @@ function apiRoutes(desk, { outboxPath = defaultOutboxPath() } = {}) {
     ['POST', /^\/api\/addresses$/, (_, body) => desk.saveAddress(body), 201],
     ['PUT', /^\/api\/addresses\/([\w-]+)$/, (id, body) => desk.saveAddress(body, id)],
     ['DELETE', /^\/api\/addresses\/([\w-]+)$/, (id) => desk.deleteAddress(id)],
+    // AI 开发：生成单文件 HTML 页面。具体动作路由必须排在 /:id 之前，避免被项目编号吞掉。
+    // 生成/改版只在模型调用完成后返回；页面仅在本机保存，不接触池协议。
+    ['GET', /^\/api\/dev-pages$/, () => desk.listDevPages()],
+    ['POST', /^\/api\/dev-pages\/generate$/, (_, body) => desk.generateDevPage(body)],
+    ['GET', /^\/api\/dev-pages\/([\w-]+)$/, (id) => desk.getDevPage(id)],
+    ['DELETE', /^\/api\/dev-pages\/([\w-]+)$/, (id) => desk.deleteDevPage(id)],
+    ['POST', /^\/api\/dev-pages\/([\w-]+)\/revise$/, (id, body) => desk.reviseDevPage(id, body)],
+    ['POST', /^\/api\/dev-pages\/([\w-]+)\/rollback$/, (id, body) => desk.rollbackDevPage(id, body)],
+    ['POST', /^\/api\/dev-pages\/([\w-]+)\/publish$/, (id, body) => desk.publishDevPage(id, body)],
+    ['POST', /^\/api\/dev-pages\/([\w-]+)\/unpublish$/, (id) => desk.unpublishDevPage(id)],
+    ['GET', /^\/api\/dev-pages\/([\w-]+)\/export$/, (id, _, { query }) => desk.exportDevPage(id, query?.get('version'))],
   ];
 }
 

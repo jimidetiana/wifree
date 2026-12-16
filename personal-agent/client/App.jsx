@@ -234,7 +234,7 @@ export function App() {
           )}
           {section === 'chat' && <ChatPage agents={state.agents} providers={state.providers} schedules={state.schedules}
             agent={agent} exchangeEnabled={state.exchangeEnabled} {...common} />}
-          {section === 'personal' && <PersonalPage key={tab} tab={tab} {...common} />}
+          {section === 'personal' && <PersonalPage key={tab} tab={tab} providers={state.providers} {...common} />}
           {section === 'pool' && <ExchangePage tab={tab} inbox={inbox} unread={unread}
             state={state} refresh={refresh} flash={flash}>
             <InboxPage state={state} openRun={openRun} {...common} />

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Award, ChevronRight, Circle, CircleCheck, ClipboardList, HandHelping, Package, Pencil, Plus,
+  Award, ChevronRight, Circle, CircleCheck, ClipboardList, CodeXml, HandHelping, Package, Pencil, Plus,
   RefreshCw, Search, Send, Trash2,
 } from 'lucide-react';
 import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications, publicationMessage } from '@wifree/shared/personal.js';
@@ -10,6 +10,7 @@ import { DeleteEditor, EditorFooter, useAction } from './editors.jsx';
 import { spacetimeForm, spacetimeFromForm } from './spacetime.js';
 import { ShowcasePanel } from './showcase.jsx';
 import { ShopPanel } from './shop.jsx';
+import { DevPagePanel } from './dev.jsx';
 import { Badge, Button, EmptyState, Field, Mark, Modal, Notice, PageHeader, SectionTabs } from './ui.jsx';
 
 const views = {
@@ -25,6 +26,7 @@ export const personalTabs = [
   { id: 'needs', label: '需求', kinds: ['needs'], icon: ClipboardList },
   { id: 'abilities', label: '能力', kinds: ['skills', 'services'], icon: HandHelping },
   { id: 'products', label: '商品', kinds: ['products'], icon: Package },
+  { id: 'dev', label: '开发', kinds: [], icon: CodeXml },
 ];
 
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
@@ -267,7 +269,7 @@ function PersonalCard({ item, onEdit, onDelete, onPublish, onToggleSolved, solvi
   );
 }
 
-export function PersonalPage({ tab, refresh, flash, openPublication }) {
+export function PersonalPage({ tab, providers = [], refresh, flash, navigate, openPublication }) {
   const { kinds, label, icon } = personalTabs.find(({ id }) => id === tab);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -279,6 +281,8 @@ export function PersonalPage({ tab, refresh, flash, openPublication }) {
   const listVersion = useRef(0);
 
   useEffect(() => {
+    // 「开发」是独立面板，不读取个人条目。
+    if (!kinds.length) return undefined;
     const controller = new AbortController();
     async function load(initial = false) {
       const version = ++listVersion.current;
@@ -334,6 +338,11 @@ export function PersonalPage({ tab, refresh, flash, openPublication }) {
     } finally {
       setSolvingId(null);
     }
+  }
+
+  // 「开发」标签使用独立面板，不展示需求/能力/商品的增删改。
+  if (!kinds.length) {
+    return <DevPagePanel providers={providers} tabs={personalTabs} navigate={navigate} refresh={refresh} flash={flash} />;
   }
 
   return (
