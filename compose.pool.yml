@@ -106,6 +106,24 @@ services:
     mem_limit: 256m
     restart: unless-stopped
 
+  dev-panel:
+    image: node:24-bookworm-slim
+    user: node
+    command: ["node", "/dev-panel/server.js"]
+    environment:
+      DEV_PANEL_HOST: 0.0.0.0
+      DEV_PANEL_PORT: "4184"
+      DEV_PANEL_KEY: "${DEV_PANEL_KEY:?请在 .env 设置 DEV_PANEL_KEY}"
+      DEV_PANEL_DATA: /var/lib/wifree-dev-panel/panel.json
+    volumes:
+      - ./dev-panel:/dev-panel:ro
+      - dev-panel-data:/var/lib/wifree-dev-panel
+    ports:
+      - "${POOL_BIND:-127.0.0.1}:4184:4184"
+    networks: [edge]
+    mem_limit: 256m
+    restart: unless-stopped
+
 networks:
   # pool 为内部网：Redis 和共享后台没有对外通道
   pool:
@@ -116,3 +134,4 @@ networks:
 volumes:
   redis-data:
   exchange-data:
+  dev-panel-data:

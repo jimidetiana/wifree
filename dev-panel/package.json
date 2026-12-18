@@ -1,0 +1,4 @@
+{"name":"@wifree/dev-panel","version":"1.0.0","private":true,"type":"module","engines":{"node":">=22.13.0"},
+"bin":{"wifree-dev-panel":"./server.js","wifree-dev-panel-mcp":"./mcp-server.js"},
+"exports":{"./index.js":"./index.js","./server.js":"./server.js","./mcp-server.js":"./mcp-server.js"},
+"description":"WiFree 开发沟通中心：模块进度、多 AI 接管与沟通记录，HTTP 接口 + 人读页面 + MCP 插件。"}

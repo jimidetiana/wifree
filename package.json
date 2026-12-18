@@ -11,7 +11,8 @@
     "shared-backend",
     "shared",
     "backend-shell",
-    "pool-plugin"
+    "pool-plugin",
+    "dev-panel"
   ],
   "scripts": {
     "dev": "npm run dev --workspace personal-agent",
