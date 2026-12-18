@@ -7,10 +7,10 @@ import test from 'node:test';
 import { generateAgentIdentity, signAgentMessage } from '@wifree/shared/agent-message.js';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
-import { createStore } from '../personal-agent/server/store.js';
-import { defaultOutboxPath, readOutbox } from '../personal-agent/server/outbox.js';
-import { buildShowcaseHtml, escapeHtml } from '../personal-agent/server/showcase.js';
-import { classifyReconcile } from '../personal-agent/server/reconcile.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
+import { defaultOutboxPath, readOutbox } from '../personal-agent/server/modules/reconcile/index.js';
+import { buildShowcaseHtml, escapeHtml } from '../personal-agent/server/modules/showcase/index.js';
+import { classifyReconcile } from '../personal-agent/server/modules/reconcile/index.js';
 import { jsonRequest } from './helpers/json-request.js';
 
 const host = 'http://127.0.0.1:4173';

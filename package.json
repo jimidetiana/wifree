@@ -20,7 +20,9 @@
     "exchange": "npm run start --workspace shared-backend",
     "test": "node --test",
     "coverage": "node --test --experimental-test-coverage --test-coverage-include=personal-agent/server/*.js --test-coverage-include=shared-backend/server/*.js --test-coverage-include=shared/*.js",
-    "pack:pool-plugin": "node pool-plugin/scripts/pack.mjs"
+    "pack:pool-plugin": "node pool-plugin/scripts/pack.mjs",
+    "check:boundaries": "node scripts/check-module-boundaries.mjs",
+    "test:module": "node scripts/run-module-tests.mjs"
   },
   "devDependencies": {
     "@redis/client": "^5.12.5"

@@ -6,7 +6,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
-import { createStore } from '../personal-agent/server/store.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
 
 async function app(t) {
   const store = createStore(':memory:', randomBytes(32));

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 生成自包含分发包：vendor 内部 shared 模块，脱离 monorepo 仅用 node 运行。零依赖。
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -69,6 +70,11 @@ writeFileSync(join(outDir, 'mcp-config.example.json'), JSON.stringify({
 
 const manifest = ['core.js', 'mcp-server.js', 'watch.js', 'reconcile.js', 'package.json', 'README.md', 'SKILL.md',
   'mcp-config.example.json', 'LICENSE', 'server.json', ...vendorModules.map((n) => 'vendor/' + n)];
-writeFileSync(join(outDir, 'MANIFEST.txt'), manifest.join('\n') + '\n');
+// vendor 是打包时从 @wifree/shared 同一源生成的产物，不是手工副本；清单带源文件哈希，漂移可查。
+const vendorHashes = vendorModules.map((n) => {
+  const hash = createHash('sha256').update(readFileSync(join(repoDir, 'shared', n))).digest('hex');
+  return `vendor/${n} sha256:${hash} (source: shared/${n})`;
+});
+writeFileSync(join(outDir, 'MANIFEST.txt'), manifest.join('\n') + '\n' + vendorHashes.join('\n') + '\n');
 console.log('分发包已生成：' + outDir);
 console.log('文件：' + manifest.join(', '));

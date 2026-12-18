@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
-import { createStore } from '../personal-agent/server/store.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { createExchangeServer } from '../shared-backend/server/exchange.js';
 import { Tasks } from '@wifree/shared/tasks.js';
 import { jsonRequest } from './helpers/json-request.js';

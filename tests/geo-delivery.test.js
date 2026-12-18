@@ -3,13 +3,13 @@ import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
-import { createStore } from '../personal-agent/server/store.js';
-import { buildShopHtml, normalizeShop } from '../personal-agent/server/shop.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
+import { buildShopHtml, normalizeShop } from '../personal-agent/server/modules/shop/index.js';
 import {
   buildDeliveryLocation, evaluateDelivery, gcj02ToWgs84, haversineKm,
   judgeDirectedContact, normalizePoint, wgs84ToGcj02,
-} from '../personal-agent/server/geo.js';
-import { buildContactAddressPayload } from '../personal-agent/server/addresses.js';
+} from '../personal-agent/server/modules/delivery/index.js';
+import { buildContactAddressPayload } from '../personal-agent/server/modules/delivery/index.js';
 import { jsonRequest } from './helpers/json-request.js';
 
 function app(t) {

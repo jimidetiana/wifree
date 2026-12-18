@@ -3,8 +3,8 @@ import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
-import { createStore } from '../personal-agent/server/store.js';
-import { buildShopHtml, normalizeShop } from '../personal-agent/server/shop.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
+import { buildShopHtml, normalizeShop } from '../personal-agent/server/modules/shop/index.js';
 import { jsonRequest } from './helpers/json-request.js';
 
 function app(t) {

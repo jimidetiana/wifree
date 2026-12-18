@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
-import { createStore } from '../personal-agent/server/store.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
 
 const connection = {
   name: '本地测试', format: 'openai', model: 'fixture-chat',

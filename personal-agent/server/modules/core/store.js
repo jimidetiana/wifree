@@ -1,0 +1,532 @@
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { InputError } from '@wifree/shared/validation.js';
+import { generateAgentIdentity } from '@wifree/shared/agent-message.js';
+
+const schema = `
+  PRAGMA foreign_keys = ON;
+  PRAGMA busy_timeout = 3000;
+  PRAGMA journal_mode = WAL;
+  CREATE TABLE IF NOT EXISTS providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    config TEXT NOT NULL,
+    secret TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    providerId TEXT REFERENCES providers(id) ON DELETE SET NULL,
+    systemPrompt TEXT NOT NULL,
+    temperature REAL
+  );
+  CREATE TABLE IF NOT EXISTS schedules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    agentId TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    prompt TEXT NOT NULL,
+    timing TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    notify INTEGER NOT NULL,
+    nextAt INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    agentId TEXT REFERENCES agents(id) ON DELETE SET NULL,
+    agentName TEXT NOT NULL,
+    scheduleId TEXT REFERENCES schedules(id) ON DELETE SET NULL,
+    scheduleName TEXT,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    output TEXT,
+    chatAction TEXT,
+    error TEXT,
+    notify INTEGER NOT NULL,
+    createdAt INTEGER NOT NULL,
+    recoveryAt INTEGER,
+    finishedAt INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS active_manual_run
+    ON runs(agentId) WHERE source = 'manual' AND status = 'running';
+  CREATE UNIQUE INDEX IF NOT EXISTS active_schedule_run
+    ON runs(scheduleId) WHERE scheduleId IS NOT NULL AND status = 'running';
+  CREATE INDEX IF NOT EXISTS run_history ON runs(agentId, createdAt);
+  CREATE INDEX IF NOT EXISTS due_schedule ON schedules(nextAt) WHERE enabled = 1;
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    runId TEXT NOT NULL REFERENCES runs(id),
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    status TEXT NOT NULL,
+    readAt INTEGER,
+    createdAt INTEGER NOT NULL,
+    delivery TEXT NOT NULL,
+    deliveryError TEXT
+  );
+  CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    channel TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    chatId TEXT NOT NULL
+  );
+  -- 个人端本地应用设置（键值对）：智能体端点开关等。与通知设置分开，避免混用。
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS personal_items (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    description TEXT NOT NULL,
+    status TEXT NOT NULL,
+    details TEXT NOT NULL,
+    -- 已解决/未解决是个人端本地判断，不进入发布摘要与池子。
+    solved INTEGER NOT NULL DEFAULT 0,
+    publicationTaskId TEXT,
+    lastPublicationId TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS personal_items_by_kind ON personal_items(kind, updatedAt DESC);
+  CREATE TABLE IF NOT EXISTS agent_identity (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    publicKey TEXT NOT NULL,
+    privateKey TEXT NOT NULL,
+    createdAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS agent_messages (
+    sequence INTEGER PRIMARY KEY,
+    id TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL,
+    publicationId TEXT,
+    senderName TEXT NOT NULL,
+    senderPublicKey TEXT NOT NULL,
+    content TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    receivedAt INTEGER NOT NULL,
+    -- 收件箱状态：unread/read；旧库的 queued 在读取时按未读处理。
+    status TEXT NOT NULL DEFAULT 'unread',
+    -- 已读时间（Unix 毫秒），NULL 表示未读。
+    readAt INTEGER
+  );
+`;
+
+function privateStorage(key) {
+  return {
+    encrypt(value) {
+      if (!value) return '';
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      const encrypted = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), encrypted]).toString('base64');
+    },
+    decrypt(value) {
+      if (!value) return '';
+      const bytes = Buffer.from(value, 'base64');
+      const decipher = createDecipheriv('aes-256-gcm', key, bytes.subarray(0, 12));
+      decipher.setAuthTag(bytes.subarray(12, 28));
+      return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8');
+    },
+  };
+}
+
+function asSchedule(row) {
+  return row && { ...row, timing: JSON.parse(row.timing), enabled: Boolean(row.enabled), notify: Boolean(row.notify) };
+}
+
+function asPersonalItem(row) {
+  if (!row) return row;
+  const { details, publicationTaskId, lastPublicationId, solved, ...item } = row;
+  const latestId = publicationTaskId ?? lastPublicationId;
+  return {
+    ...item, details: JSON.parse(details),
+    // 兼容旧客户端：未解决时不输出该字段，已解决时才带上 solved=true。
+    ...(solved ? { solved: true } : {}),
+    ...(publicationTaskId ? { publicationTaskId } : {}),
+    ...(latestId ? { lastPublicationId: latestId } : {}),
+  };
+}
+
+function asChatRun(row) {
+  return row && { ...row, chatAction: row.chatAction ? JSON.parse(row.chatAction) : null };
+}
+
+export function createStore(filename, key) {
+  const db = new DatabaseSync(filename);
+  const secrets = privateStorage(key);
+  db.exec(schema);
+
+  function transaction(callback) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = callback();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  transaction(() => {
+    const columns = db.prepare('PRAGMA table_info(runs)').all();
+    if (!columns.some(({ name }) => name === 'chatAction')) db.exec('ALTER TABLE runs ADD COLUMN chatAction TEXT');
+    if (!columns.some(({ name }) => name === 'recoveryAt')) db.exec('ALTER TABLE runs ADD COLUMN recoveryAt INTEGER');
+    const personalColumns = db.prepare('PRAGMA table_info(personal_items)').all();
+    if (!personalColumns.some(({ name }) => name === 'publicationTaskId')) {
+      db.exec('ALTER TABLE personal_items ADD COLUMN publicationTaskId TEXT');
+    }
+    if (!personalColumns.some(({ name }) => name === 'lastPublicationId')) {
+      db.exec('ALTER TABLE personal_items ADD COLUMN lastPublicationId TEXT');
+    }
+    // 存储变更：已解决标记新增列，旧库用 ALTER TABLE 兼容，不重写、不删除旧数据。
+    if (!personalColumns.some(({ name }) => name === 'solved')) {
+      db.exec('ALTER TABLE personal_items ADD COLUMN solved INTEGER NOT NULL DEFAULT 0');
+    }
+    // 存储变更：智能体收件箱新增 readAt 列；status 列旧库可能已存在，缺失时补上。
+    const agentColumns = db.prepare('PRAGMA table_info(agent_messages)').all();
+    if (!agentColumns.some(({ name }) => name === 'status')) {
+      db.exec("ALTER TABLE agent_messages ADD COLUMN status TEXT NOT NULL DEFAULT 'unread'");
+    }
+    if (!agentColumns.some(({ name }) => name === 'readAt')) {
+      db.exec('ALTER TABLE agent_messages ADD COLUMN readAt INTEGER');
+    }
+    // 索引等列补齐后再建，避免旧库缺列时 schema 阶段直接失败。
+    db.exec('CREATE INDEX IF NOT EXISTS agent_messages_by_status ON agent_messages(status, sequence)');
+    db.exec('CREATE INDEX IF NOT EXISTS agent_messages_by_received ON agent_messages(receivedAt)');
+  });
+
+  function pauseAgentSchedules(agentId) {
+    db.prepare('UPDATE schedules SET enabled = 0, nextAt = NULL WHERE agentId = ?').run(agentId);
+  }
+
+  return {
+    close() {
+      db.close();
+    },
+    // 供池子清单等本地配置复用同一套 AES-256-GCM 加密；调用方不得把明文写入日志。
+    encryptSecret(value) {
+      return secrets.encrypt(value);
+    },
+    decryptSecret(value) {
+      return secrets.decrypt(value);
+    },
+    personalCounts() {
+      return Object.fromEntries(db.prepare('SELECT kind, count(*) AS total FROM personal_items GROUP BY kind').all()
+        .map(({ kind, total }) => [kind, total]));
+    },
+    personalItems(kind) {
+      return db.prepare('SELECT * FROM personal_items WHERE kind = ? ORDER BY updatedAt DESC, rowid DESC')
+        .all(kind).map(asPersonalItem);
+    },
+    personalItem(kind, id) {
+      return asPersonalItem(db.prepare('SELECT * FROM personal_items WHERE kind = ? AND id = ?').get(kind, id));
+    },
+    hasPersonalPublication(id) {
+      return Boolean(db.prepare('SELECT 1 FROM personal_items WHERE publicationTaskId = ? OR lastPublicationId = ? LIMIT 1')
+        .get(id, id));
+    },
+    insertPersonal(item, { upsert = false, preserveStatus = false } = {}) {
+      const { id, kind, title, category, description, status, details, createdAt, updatedAt } = item;
+      const insert = `
+        INSERT INTO personal_items (id, kind, title, category, description, status, details, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `;
+      const statusColumn = preserveStatus ? 'personal_items.status' : 'excluded.status';
+      const conflict = upsert ? `
+        ON CONFLICT(id) DO UPDATE SET title = excluded.title, category = excluded.category,
+          description = excluded.description, status = ${statusColumn}, details = excluded.details, updatedAt = excluded.updatedAt
+        WHERE personal_items.kind = excluded.kind
+      ` : '';
+      return asPersonalItem(db.prepare(insert + conflict + ' RETURNING *')
+        .get(id, kind, title, category, description, status, JSON.stringify(details), createdAt, updatedAt));
+    },
+    updatePersonal({ id, kind, title, category, description, status, details, updatedAt }) {
+      return asPersonalItem(db.prepare(`
+        UPDATE personal_items SET title = ?, category = ?, description = ?, status = ?, details = ?, updatedAt = ?
+        WHERE kind = ? AND id = ? RETURNING *
+      `).get(title, category, description, status, JSON.stringify(details), updatedAt, kind, id));
+    },
+    // 本地已解决标记：只改 solved 列，不动 updatedAt，避免干扰进行中的发布比对。
+    setPersonalSolved(kind, id, solved) {
+      return asPersonalItem(db.prepare(
+        'UPDATE personal_items SET solved = ? WHERE kind = ? AND id = ? RETURNING *',
+      ).get(Number(Boolean(solved)), kind, id));
+    },
+    deletePersonal(kind, id) {
+      return db.prepare('DELETE FROM personal_items WHERE kind = ? AND id = ?').run(kind, id).changes;
+    },
+    finishPersonalPublication(item, status, now, taskId = null) {
+      return asPersonalItem(db.prepare(`
+        UPDATE personal_items SET status = ?, updatedAt = max(?, updatedAt + 1),
+          lastPublicationId = coalesce(?, publicationTaskId, lastPublicationId), publicationTaskId = ?
+        WHERE kind = ? AND id = ? AND status = ? AND updatedAt = ? AND publicationTaskId IS ?
+          AND title = ? AND category = ? AND description = ? AND details = ?
+        RETURNING *
+      `).get(status, now, taskId, taskId, item.kind, item.id, item.status, item.updatedAt, item.publicationTaskId ?? null,
+        item.title, item.category, item.description, JSON.stringify(item.details)));
+    },
+    providers() {
+      return db.prepare('SELECT id, name, config, secret <> \'\' AS hasKey FROM providers ORDER BY rowid').all()
+        .map(({ id, name, config, hasKey }) => ({ id, name, ...JSON.parse(config), hasKey: Boolean(hasKey) }));
+    },
+    provider(id) {
+      const row = db.prepare('SELECT * FROM providers WHERE id = ?').get(id);
+      return row && { id: row.id, name: row.name, ...JSON.parse(row.config), apiKey: secrets.decrypt(row.secret) };
+    },
+    saveProvider({ id, name, apiKey, ...config }) {
+      db.prepare(`
+        INSERT INTO providers (id, name, config, secret) VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, config = excluded.config, secret = excluded.secret
+      `).run(id, name, JSON.stringify(config), secrets.encrypt(apiKey));
+    },
+    deleteProvider(id) {
+      return transaction(() => {
+        db.prepare(`
+          UPDATE schedules SET enabled = 0, nextAt = NULL
+          WHERE agentId IN (SELECT id FROM agents WHERE providerId = ?)
+        `).run(id);
+        return db.prepare('DELETE FROM providers WHERE id = ?').run(id).changes;
+      });
+    },
+    agents() {
+      return db.prepare('SELECT * FROM agents ORDER BY rowid').all();
+    },
+    agent(id) {
+      return db.prepare('SELECT * FROM agents WHERE id = ?').get(id);
+    },
+    saveAgent({ id, name, description, providerId, systemPrompt, temperature }) {
+      transaction(() => {
+        db.prepare(`
+          INSERT INTO agents (id, name, description, providerId, systemPrompt, temperature) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description,
+            providerId = excluded.providerId, systemPrompt = excluded.systemPrompt, temperature = excluded.temperature
+        `).run(id, name, description, providerId, systemPrompt, temperature);
+        if (!providerId) pauseAgentSchedules(id);
+      });
+    },
+    deleteAgent(id) {
+      return transaction(() => {
+        pauseAgentSchedules(id);
+        return db.prepare('DELETE FROM agents WHERE id = ?').run(id).changes;
+      });
+    },
+    schedules() {
+      return db.prepare('SELECT * FROM schedules ORDER BY rowid').all().map(asSchedule);
+    },
+    schedule(id) {
+      return asSchedule(db.prepare('SELECT * FROM schedules WHERE id = ?').get(id));
+    },
+    saveSchedule({ id, name, agentId, prompt, timing, enabled, notify, nextAt }) {
+      db.prepare(`
+        INSERT INTO schedules (id, name, agentId, prompt, timing, enabled, notify, nextAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name, agentId = excluded.agentId,
+          prompt = excluded.prompt, timing = excluded.timing, enabled = excluded.enabled,
+          notify = excluded.notify, nextAt = excluded.nextAt
+      `).run(id, name, agentId, prompt, JSON.stringify(timing), Number(enabled), Number(notify), nextAt);
+    },
+    deleteSchedule(id) {
+      return db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes;
+    },
+    dueSchedules(now, limit) {
+      return db.prepare(`
+        SELECT * FROM schedules AS s WHERE s.enabled = 1 AND s.nextAt <= ?
+          AND NOT EXISTS (SELECT 1 FROM runs WHERE scheduleId = s.id AND status = 'running')
+        ORDER BY s.nextAt LIMIT ?
+      `).all(now, limit).map(asSchedule);
+    },
+    enqueue(run, recurrence) {
+      return transaction(() => {
+        const duplicate = run.scheduleId
+          ? db.prepare("SELECT 1 FROM runs WHERE scheduleId = ? AND status = 'running'").get(run.scheduleId)
+          : db.prepare("SELECT 1 FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'running'").get(run.agentId);
+        if (duplicate) throw new InputError('已有一条运行正在进行。', 409);
+        if (recurrence) {
+          const claimed = db.prepare(`
+            UPDATE schedules SET nextAt = ?, enabled = ?
+            WHERE id = ? AND enabled = 1 AND nextAt = ?
+          `).run(recurrence.nextAt, Number(recurrence.nextAt != null), run.scheduleId, recurrence.dueAt);
+          if (!claimed.changes) return false;
+        }
+        db.prepare(`
+          INSERT INTO runs (id, agentId, agentName, scheduleId, scheduleName, source, status, prompt, notify, createdAt)
+          VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)
+        `).run(run.id, run.agentId, run.agentName, run.scheduleId, run.scheduleName, run.source, run.prompt,
+          Number(run.notify), run.createdAt);
+        return true;
+      });
+    },
+    runs() {
+      return db.prepare(`
+        SELECT id, agentId, agentName, scheduleId, scheduleName, source, status, substr(prompt, 1, 180) AS prompt,
+          substr(output, 1, 180) AS output, error, createdAt, finishedAt
+        FROM runs ORDER BY createdAt DESC, rowid DESC LIMIT 30
+      `).all();
+    },
+    run(id) {
+      return asChatRun(db.prepare('SELECT * FROM runs WHERE id = ?').get(id));
+    },
+    agentRuns(agentId) {
+      return db.prepare(`
+        SELECT id, source, scheduleName, status, prompt, output, error, createdAt, finishedAt, chatAction
+        FROM runs WHERE agentId = ? ORDER BY createdAt DESC, rowid DESC LIMIT 100
+      `).all(agentId).reverse().map(asChatRun);
+    },
+    context(agentId, before) {
+      return db.prepare(`
+        SELECT prompt, output, chatAction FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'succeeded'
+          AND rowid < (SELECT rowid FROM runs WHERE id = ?)
+        ORDER BY rowid DESC LIMIT 12
+      `).all(agentId, before).reverse().map(asChatRun);
+    },
+    draftTurns(agentId, through) {
+      return db.prepare(`
+        SELECT substr(prompt, 1, 3000) AS prompt, substr(output, 1, 1500) AS output
+        FROM runs WHERE agentId = ? AND source = 'manual' AND status = 'succeeded'
+          AND rowid <= (
+            SELECT rowid FROM runs WHERE id = ? AND agentId = ? AND source = 'manual' AND status = 'succeeded'
+          )
+        ORDER BY rowid DESC LIMIT 12
+      `).all(agentId, through, agentId).reverse();
+    },
+    setRunRecoveryAt(id, recoveryAt) {
+      db.prepare("UPDATE runs SET recoveryAt = ? WHERE id = ? AND status = 'running'").run(recoveryAt, id);
+    },
+    staleRuns(now, defaultAge) {
+      return db.prepare(`
+        SELECT * FROM runs WHERE status = 'running' AND COALESCE(recoveryAt, createdAt + ?) < ?
+      `).all(defaultAge, now);
+    },
+    finish(run, { output, error, chatAction }, createdAt, delivery) {
+      return transaction(() => {
+        const status = error ? 'failed' : 'succeeded';
+        const updated = db.prepare(`
+          UPDATE runs SET status = ?, output = ?, error = ?, finishedAt = ?, chatAction = ?
+          WHERE id = ? AND status = 'running'
+        `).run(status, output ?? null, error ?? null, createdAt, chatAction ? JSON.stringify(chatAction) : null, run.id);
+        if (!updated.changes || !run.notify) return null;
+
+        const id = randomUUID();
+        const title = (run.scheduleName || run.agentName) + (error ? ' · 执行失败' : ' · 已完成');
+        const message = error || output;
+        db.prepare(`
+          INSERT INTO notifications (id, runId, title, message, status, createdAt, delivery)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(id, run.id, title, message, status, createdAt, delivery);
+        return { id, runId: run.id, title, message, status };
+      });
+    },
+    notifications() {
+      return db.prepare(`
+        SELECT id, runId, title, substr(message, 1, 440) AS message, status, readAt, createdAt, delivery, deliveryError
+        FROM notifications ORDER BY createdAt DESC, rowid DESC LIMIT 100
+      `).all();
+    },
+    unread() {
+      return db.prepare('SELECT count(*) AS total FROM notifications WHERE readAt IS NULL').get().total;
+    },
+    readNotifications(id, now) {
+      if (id) db.prepare('UPDATE notifications SET readAt = ? WHERE id = ? AND readAt IS NULL').run(now, id);
+      else db.prepare('UPDATE notifications SET readAt = ? WHERE readAt IS NULL').run(now);
+    },
+    recordDelivery(id, error) {
+      db.prepare("UPDATE notifications SET delivery = ?, deliveryError = ? WHERE id = ? AND delivery = 'pending'")
+        .run(error ? 'failed' : 'sent', error, id);
+    },
+    expireDeliveries(before) {
+      db.prepare(`
+        UPDATE notifications SET delivery = 'failed', deliveryError = '推送中断，发送状态未确认。'
+        WHERE delivery = 'pending' AND createdAt < ?
+      `).run(before);
+    },
+    settings() {
+      const row = db.prepare('SELECT channel, enabled, url, chatId FROM settings WHERE id = 1').get();
+      return row
+        ? { ...row, enabled: Boolean(row.enabled), url: secrets.decrypt(row.url) }
+        : { channel: 'generic', enabled: false, url: '', chatId: '' };
+    },
+    // 智能体身份：Ed25519 密钥对，私钥经现有凭据加密（AES-256-GCM）保管。
+    agentIdentity() {
+      let row = db.prepare('SELECT * FROM agent_identity WHERE id = 1').get();
+      if (!row) {
+        const identity = generateAgentIdentity();
+        db.prepare('INSERT INTO agent_identity (id, publicKey, privateKey, createdAt) VALUES (1, ?, ?, ?)')
+          .run(identity.publicKey, secrets.encrypt(identity.privateKey), Date.now());
+        row = db.prepare('SELECT * FROM agent_identity WHERE id = 1').get();
+      }
+      return { publicKey: row.publicKey, privateKey: secrets.decrypt(row.privateKey), createdAt: row.createdAt };
+    },
+    insertAgentMessage(message, receivedAt = Date.now()) {
+      const inserted = db.prepare(`
+        INSERT INTO agent_messages (id, type, publicationId, senderName, senderPublicKey, content, createdAt, receivedAt, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread') ON CONFLICT(id) DO NOTHING RETURNING sequence
+      `).get(message.id, message.type, message.publicationId ?? null, message.sender.name,
+        message.sender.publicKey, JSON.stringify(message.content), message.createdAt, receivedAt);
+      return { created: Boolean(inserted), duplicate: !inserted };
+    },
+    // 保留旧调用形态：agentMessages() 取全部；agentMessages('queued') 按状态过滤。
+    agentMessages(statusOrOptions = null, maybeLimit) {
+      let status = null;
+      let limit = 100;
+      if (typeof statusOrOptions === 'string') {
+        status = statusOrOptions;
+        if (Number.isInteger(maybeLimit) && maybeLimit > 0) limit = maybeLimit;
+      } else if (typeof statusOrOptions === 'number') {
+        limit = statusOrOptions;
+      } else if (statusOrOptions && typeof statusOrOptions === 'object') {
+        if (typeof statusOrOptions.status === 'string') status = statusOrOptions.status;
+        if (Number.isInteger(statusOrOptions.limit) && statusOrOptions.limit > 0) limit = statusOrOptions.limit;
+      }
+      const rows = status
+        ? db.prepare('SELECT * FROM agent_messages WHERE status = ? ORDER BY sequence DESC LIMIT ?').all(status, limit)
+        : db.prepare('SELECT * FROM agent_messages ORDER BY sequence DESC LIMIT ?').all(limit);
+      return rows.map((row) => ({
+        ...row,
+        content: JSON.parse(row.content),
+        read: row.readAt != null,
+        status: row.readAt != null ? 'read' : row.status === 'read' ? 'read' : 'unread',
+      }));
+    },
+    agentMessage(id) {
+      const row = db.prepare('SELECT * FROM agent_messages WHERE id = ?').get(id);
+      return row && {
+        ...row,
+        content: JSON.parse(row.content),
+        read: row.readAt != null,
+        status: row.readAt != null ? 'read' : row.status === 'read' ? 'read' : 'unread',
+      };
+    },
+    unreadAgentMessages() {
+      return db.prepare("SELECT count(*) AS total FROM agent_messages WHERE readAt IS NULL AND status <> 'read'").get().total;
+    },
+    markAgentMessageRead(id, now) {
+      const row = db.prepare(`
+        UPDATE agent_messages SET status = 'read', readAt = coalesce(readAt, ?)
+        WHERE id = ? RETURNING *
+      `).get(now, id);
+      return row && { ...row, content: JSON.parse(row.content), read: true, status: 'read' };
+    },
+    appSetting(key) {
+      return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;
+    },
+    saveAppSetting(key, value) {
+      db.prepare(`
+        INSERT INTO app_settings (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run(key, String(value));
+    },
+    saveSettings({ channel, enabled, url, chatId }) {
+      db.prepare(`
+        INSERT INTO settings (id, channel, enabled, url, chatId) VALUES (1, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET channel = excluded.channel, enabled = excluded.enabled,
+          url = excluded.url, chatId = excluded.chatId
+      `).run(channel, Number(enabled), secrets.encrypt(url), chatId);
+    },
+  };
+}

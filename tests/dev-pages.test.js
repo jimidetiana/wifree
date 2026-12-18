@@ -3,10 +3,10 @@ import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
-import { createStore } from '../personal-agent/server/store.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
 import {
   buildDevMessages, buildPreviewHtml, devLimits, extractDevHtml, validateDevHtml,
-} from '../personal-agent/server/dev-pages.js';
+} from '../personal-agent/server/modules/dev-pages/index.js';
 import { jsonRequest } from './helpers/json-request.js';
 
 const providerInput = {

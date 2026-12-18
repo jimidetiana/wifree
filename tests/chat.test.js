@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { publicationTool } from '@wifree/shared/personal.js';
 import { normalizeSpacetime } from '@wifree/shared/spacetime.js';
 import { Desk } from '../personal-agent/server/desk.js';
-import { createStore } from '../personal-agent/server/store.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { InputError } from '@wifree/shared/validation.js';
 
 const model = { name: '测试模型', format: 'openai', endpoint: 'http://model.test/v1/chat/completions', model: 'fixture' };

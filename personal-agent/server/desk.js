@@ -2,27 +2,27 @@ import { randomUUID } from 'node:crypto';
 import { exchangeCommand } from '@wifree/shared/exchange.js';
 import { publicationIdPattern } from '@wifree/shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
-import { runChat } from './chat.js';
-import { createExchangeClient } from './exchange-client.js';
-import { runExchangeCommand } from './exchange-chat.js';
+import { runChat } from './modules/chat/index.js';
+import { createExchangeClient } from './modules/exchange/index.js';
+import { runExchangeCommand } from './modules/exchange/index.js';
 import {
   normalizePoolUrl, parsePools, poolKeyCipher, poolMetadata, poolTokenCipher, probePool as probePoolHealth, publicPool,
-} from './pools.js';
+} from './modules/pools/index.js';
 import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
-import { callProvider, normalizeProvider } from './providers.js';
-import { checkPersonalPublications, publishPersonal, statusAfterPublicationExpires, summarizePublication } from './publications.js';
-import { nextOccurrence, normalizeTiming } from './timing.js';
-import { normalizeWebhook, sendWebhook } from './webhook.js';
+import { callProvider, normalizeProvider } from './modules/providers/index.js';
+import { checkPersonalPublications, publishPersonal, statusAfterPublicationExpires, summarizePublication } from './modules/publications/index.js';
+import { nextOccurrence, normalizeTiming } from './modules/schedules/index.js';
+import { normalizeWebhook, sendWebhook } from './modules/schedules/index.js';
 import { field, InputError } from '@wifree/shared/validation.js';
-import { buildShowcaseHtml, showcaseFilename } from './showcase.js';
-import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './reconcile.js';
-import { buildShopHtml, copySuggestion, normalizeShop, parseShop, shopFilename } from './shop.js';
-import { normalizeAddress, parseAddresses } from './addresses.js';
-import { judgeDirectedContact } from './geo.js';
+import { buildShowcaseHtml, showcaseFilename } from './modules/showcase/index.js';
+import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './modules/reconcile/index.js';
+import { buildShopHtml, copySuggestion, normalizeShop, parseShop, shopFilename } from './modules/shop/index.js';
+import { normalizeAddress, parseAddresses } from './modules/delivery/index.js';
+import { judgeDirectedContact } from './modules/delivery/index.js';
 import {
   buildDevMessages, devLimits, devPageFilename, devProjectDetail, devProjectSummary,
   extractDevHtml, normalizeDevName, normalizeDevPrompt, parseDevPages, validateDevHtml,
-} from './dev-pages.js';
+} from './modules/dev-pages/index.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;

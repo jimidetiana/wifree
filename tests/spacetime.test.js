@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { haversineKm, normalizeSpacetime, publicLocation, timeOverlap } from '@wifree/shared/spacetime.js';
 import { InputError } from '@wifree/shared/validation.js';
-import { spacetimeForm, spacetimeFromForm } from '../personal-agent/client/spacetime.js';
+import { spacetimeForm, spacetimeFromForm } from '../personal-agent/client/modules/core/spacetime.js';
 
 const window = { startsAt: Date.UTC(2028, 0, 1, 1), endsAt: Date.UTC(2028, 0, 1, 3), timezone: 'Asia/Shanghai' };
 const physical = { mode: 'onsite', latitude: 30.274741, longitude: 120.147823 };

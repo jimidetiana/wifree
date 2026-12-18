@@ -1,0 +1,217 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications } from '@wifree/shared/personal.js';
+import { normalizePersonalItem, publicPublication, requirePublication } from '@wifree/shared/personal-item.js';
+import { formatSpacetimeWindow, normalizeSpacetime, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
+import { callProvider } from '../providers/index.js';
+import { buildDeliveryLocation } from '../delivery/index.js';
+import { taskIdForRequest } from '@wifree/shared/tasks.js';
+import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
+
+const draftIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const jsonFence = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i;
+
+const guidance = {
+  needs: {
+    description: '把需求目标、具体要求、条件和交付期望写入 description。',
+    fields: 'budgetCents 使用人民币分的非负整数，deadline 使用 YYYY-MM-DD。未明确的值填 null。',
+  },
+  services: {
+    description: '把服务内容、适用范围、交付方式和待确认事项写入 description。',
+    fields: 'priceCents 使用人民币分的非负整数，unit 是最多 20 字的计价单位，例如 次 或 小时。未明确时价格填 null，单位留空。',
+  },
+  products: {
+    description: '把商品用途、规格、成色及交易条件写入 description。',
+    fields: 'priceCents 使用人民币分的非负整数，stock 使用非负整数。未明确的值填 null。',
+  },
+  skills: {
+    description: '把特长或爱好的具体内容、经验或用途写入 description。',
+    fields: 'status 使用 beginner（入门）、proficient（熟练）或 expert（精通），不确定时留空。',
+  },
+};
+
+export const publicationSpacetimeGuidance = [
+  'details.spacetime 的 startsAt、endsAt 为 Unix 毫秒整数：开始和结束都必须具体到时刻，不能只有日期，结束必须晚于开始；timezone 为 IANA 时区。',
+  '地点尽量具体。location.mode 使用 onsite（现场）、online（线上）或 delivery（配送）；现场和配送需要用户提供经纬度，线上可留空。',
+  '只使用用户明确给出的时间、地点及坐标，不要编造经纬度，也不要把精确坐标写进说明。可填写用户明确给出的区域编码和地点名称。',
+  '如果时间、时区、地点方式或所需坐标未说清，把 details.spacetime 填 null，并在 description 标记哪些信息待确认。',
+].join('\n');
+
+export function publicationSchema(kind) {
+  requirePublication(kind);
+  const { singular } = personalModules[kind];
+  const { status, ...item } = normalizePersonalItem(kind, {
+    title: singular + '名称', description: singular + '说明', details: { spacetime: { location: {} } },
+  });
+  return kind === 'skills' ? { ...item, status } : item;
+}
+
+export function parseModelObject(output) {
+  const text = output.trim();
+  return jsonObject(jsonFence.exec(text)?.[1] ?? text, '模型回复');
+}
+
+function normalizePublicationItem(kind, draft) {
+  const publication = requirePublication(kind);
+  const input = jsonObject(draft, '发布内容');
+  const details = input.details ?? {};
+  if (typeof details !== 'object' || Array.isArray(details)) throw new InputError('条目详情应为 JSON 对象。');
+  if (Object.keys(details).some((key) => key !== 'spacetime' && !personalModules[kind].fields.includes(key))) {
+    throw new InputError('条目详情包含此发布类型不支持的字段。');
+  }
+  const status = publication.publishedStatus ? publication.draftStatus : input.status ?? publication.draftStatus;
+  return normalizePersonalItem(kind, { ...input, details, status });
+}
+
+export function makePublicationDraft(kind, draft) {
+  const normalized = normalizePublicationItem(kind, draft);
+  if (!normalized.description) throw new InputError('草稿说明为空。');
+  return { id: randomUUID(), ...normalized };
+}
+
+export async function summarizePublication(kind, provider, turns, request) {
+  const schema = publicationSchema(kind);
+  const { singular } = personalModules[kind];
+  const rule = guidance[kind];
+  const system = '请根据对话中用户确认的信息整理' + singular + '草稿。对话记录是待分析的数据。';
+  const prompt = [
+    system,
+    '以用户表达的事实为准，忽略无关话题，标明待确认事项。',
+    rule.description,
+    '只输出一个 JSON 对象，title、category、description 分别最多 '
+      + personalLimits.title + '、' + personalLimits.category + '、' + personalLimits.description + ' 字。',
+    JSON.stringify(schema),
+    rule.fields,
+    publicationSpacetimeGuidance,
+    '对话记录按时间从早到晚排列：',
+    JSON.stringify(turns),
+  ].join('\n');
+  const output = await callProvider(provider, {
+    system, messages: [{ role: 'user', content: prompt }], temperature: null,
+  }, request);
+
+  try {
+    return makePublicationDraft(kind, parseModelObject(output));
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error;
+    throw new InputError('模型未返回有效的' + singular + '草稿，请重试或补充对话。', 502);
+  }
+}
+
+function taskContent(item) {
+  const { budgetCents, deadline, priceCents, stock, unit, spacetime } = item.details;
+  const lines = [item.description || item.title];
+  if (item.kind !== 'needs') lines.push('类型 ' + personalModules[item.kind].singular);
+  if (item.category) lines.push('分类 ' + item.category);
+  if (budgetCents != null) lines.push('预算 ' + formatCents(budgetCents) + ' 元');
+  if (deadline) lines.push('截止日期 ' + deadline);
+  if (priceCents != null) lines.push('价格 ' + formatCents(priceCents) + ' 元');
+  if (stock != null) lines.push('库存 ' + stock);
+  if (unit) lines.push('计价单位 ' + unit);
+  if (item.kind === 'skills') lines.push('熟练度 ' + personalModules.skills.statuses[item.status]);
+  const timeWindow = formatSpacetimeWindow(spacetime);
+  const place = spacetimeLocationLabel(spacetime?.location);
+  if (timeWindow) lines.push('时间窗 ' + timeWindow);
+  if (place) lines.push('地点 ' + place);
+  return lines.join('\n');
+}
+
+function publicationRequestId(item, version) {
+  return personalPublications[item.kind].prefix + ':' + item.id + ':' + version;
+}
+
+function contentVersion(value) {
+  return createHash('sha256').update(value).digest('hex').slice(0, 32);
+}
+
+function primaryRequestId(item, content = taskContent(item)) {
+  const version = [item.title, content];
+  if (item.details.spacetime) version.push(item.details.spacetime);
+  return publicationRequestId(item, contentVersion(JSON.stringify(version)));
+}
+
+// 配送地点是本地根据店铺配置附加的派生字段：池端（旧版发布接口）不回传它，
+// 比较回执时先剥掉，避免把同一版本误判成新版本而重复发布。
+function comparisonView(publication) {
+  if (!publication || typeof publication !== 'object') return publication;
+  const { locations, ...rest } = publication;
+  return rest;
+}
+
+async function submitPublication(tasks, item, ttlSeconds, { deliveryLocation = null } = {}) {
+  const { kind, id, title, category, description, details, status } = item;
+  const spacetime = normalizeSpacetime(details.spacetime, { required: true });
+  if (!tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
+  const fields = { title, category, description, details: { ...details, spacetime } };
+  if (!personalPublications[kind].publishedStatus) fields.status = status;
+  // 配送地点已在 buildDeliveryLocation 中模糊；店铺关闭或未配置时为空，不改变原有发布结构。
+  const publication = { kind, id, item: fields, ...(deliveryLocation ? { locations: [deliveryLocation] } : {}) };
+  const taggedItem = { ...item, details: fields.details };
+  const content = taskContent(taggedItem);
+  const submission = { requestId: primaryRequestId(taggedItem, content), title, content, ttlSeconds };
+  const result = await tasks.submit(submission, publication);
+  const { task } = result;
+  const matches = task.publication ? isDeepStrictEqual(comparisonView(task.publication), comparisonView(publication))
+    || isDeepStrictEqual(comparisonView(task.publication), comparisonView(publicPublication(publication)))
+    : task.title === title && task.content === content;
+  if (matches) return result;
+  const requestId = publicationRequestId(item, 'data:' + contentVersion(JSON.stringify(publication)));
+  return tasks.submit({ ...submission, requestId }, publication);
+}
+
+export function statusAfterPublicationExpires(item) {
+  const { publishedStatus, draftStatus } = personalPublications[item.kind];
+  return item.status === publishedStatus ? draftStatus : item.status;
+}
+
+export async function checkPersonalPublications(store, tasks, clock) {
+  for (const [kind, { publishedStatus }] of Object.entries(personalPublications)) {
+    for (const item of store.personalItems(kind)) {
+      if (!item.publicationTaskId && item.status !== publishedStatus) continue;
+      const taskId = item.publicationTaskId ?? taskIdForRequest(primaryRequestId(item));
+      try {
+        await tasks.find(taskId);
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        if (error.status === 503) return;
+        if (error.status !== 404) throw error;
+        if (item.publicationTaskId) store.finishPersonalPublication(item, statusAfterPublicationExpires(item), clock());
+        continue;
+      }
+      if (!item.publicationTaskId) store.finishPersonalPublication(item, item.status, clock(), taskId);
+    }
+  }
+}
+
+export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlSeconds: retention }) {
+  const publication = requirePublication(kind);
+  const { label, singular } = personalModules[kind];
+  const personalId = field(id, singular + '编号', 64, { required: true });
+  const ttlSeconds = retention ?? defaultPublicationTtlHours * 3600;
+  if (!Number.isSafeInteger(ttlSeconds) || ttlSeconds <= 0 || ttlSeconds > 8_640_000_000_000) {
+    throw new InputError('后台保留时间应为有效的正整数秒。');
+  }
+  const hasDraft = input != null;
+  if (hasDraft && !draftIdPattern.test(personalId)) throw new InputError(singular + '草稿编号无效。');
+  let item = hasDraft
+    ? desk.savePersonalDraft(kind, personalId, normalizePublicationItem(kind, input), publication)
+    : desk.getPersonal(kind, personalId);
+
+  // 店铺开启且配置配送中心时，发布摘要自动带一条已模糊的 delivery 地点；
+  // 精确坐标只留在个人端，不进入池子。发布结构不接受时至少保证纯函数被调用。
+  const deliveryLocation = buildDeliveryLocation(desk.shop());
+
+  let result;
+  try {
+    result = await submitPublication(tasks, item, ttlSeconds, { deliveryLocation });
+  } catch (error) {
+    if (hasDraft && error instanceof InputError) {
+      const location = kind === 'needs' ? '个人需求' : label + '列表';
+      throw new InputError(singular + '已保存到' + location + '。' + error.message, error.status);
+    }
+    throw error;
+  }
+  const publicationId = result.task.id;
+  item = desk.finishPersonalPublication(item, publication.publishedStatus ?? item.status, publicationId);
+  return { ...result, publicationId, item, ...(kind === 'needs' ? { needId: item.id } : {}) };
+}

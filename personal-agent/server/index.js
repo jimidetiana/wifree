@@ -4,12 +4,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createPrivateFile, loadToken } from '@wifree/shared/credentials.js';
 import { Desk } from './desk.js';
-import { createExchangeClient } from './exchange-client.js';
+import { createExchangeClient } from './modules/exchange/index.js';
 import { createHttpServer } from './http.js';
 import { createRedisTaskStore, createTaskRedis } from '@wifree/shared/redis-tasks.js';
-import { createStore } from './store.js';
-import { defaultOutboxPath } from './outbox.js';
-import { defaultDesiredStatePath } from './reconcile.js';
+import { createStore } from './modules/core/index.js';
+import { defaultOutboxPath } from './modules/reconcile/index.js';
+import { defaultDesiredStatePath } from './modules/reconcile/index.js';
 import { Tasks } from '@wifree/shared/tasks.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');

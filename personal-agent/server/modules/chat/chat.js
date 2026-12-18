@@ -1,0 +1,223 @@
+import { personalModules, personalPublications, publicationMessage, publicationTool } from '@wifree/shared/personal.js';
+import { makePublicationDraft, parseModelObject, publicationSchema, publicationSpacetimeGuidance } from '../publications/index.js';
+import { callProvider } from '../providers/index.js';
+import { InputError } from '@wifree/shared/validation.js';
+
+const directRequests = [
+  ['services', /^(?:(?:在(?:任务)?后台)?(?:发布|上架|上线)[^。！？\n]{0,24}服务|把[^。！？\n]{0,32}服务[^。！？\n]{0,12}(?:发布|上架))/u],
+  ['products', /^(?:(?:在(?:任务)?后台)?(?:上架|发布)[^。！？\n]{0,24}商品|商品上架|把[^。！？\n]{0,32}商品[^。！？\n]{0,12}上架)/u],
+  ['needs', /^(?:(?:在(?:任务)?后台)?发布|梳理|整理)[^。！？\n]{0,18}需求/u],
+  ['skills', /^(?:在(?:任务)?后台)?(?:发布|分享)[^。！？\n]{0,24}(?:特长|爱好)/u],
+];
+
+const commandPrefix = /^(?:(?:请|帮我|麻烦你|我想|我要|我需要)\s*)+/u;
+const directPrefix = /^直接\s*/u;
+const publishRequest = /^(?:在(?:任务)?后台\s*)?(?:发布|上架|上线)/u;
+const bareRequest = /^(?:(?:在(?:任务)?后台)?(?:发布|上架|上线|分享)(?:一下|一个|个|一项|一件|一条)?(?:服务|商品|需求|(?:我的|个人)?(?:特长(?:与爱好|和爱好|或爱好)?|兴趣爱好|爱好))|商品上架|(?:梳理|整理)(?:一下|一个|一条)?需求)[\s。！!.]*$/u;
+const cancellation = /^(?:取消(?:本次)?(?:服务|商品|需求|特长|爱好)?(?:发布|上架|梳理)?|不用了|(?:先不|先别|不用|不要)(?:发布|上架|梳理)(?:这个|这项)?(?:服务|商品|需求|特长|爱好)?了?)[\s。！？.!?]*$/u;
+const confirmation = /^(?:确认(?:发布|上架)|(?:发布|上架)吧)[\s。！.!]*$/u;
+const registeredReply = /^(?:我?(?:已经|之前|早就|已)?(?:在(?:本地|工作台))?(?:登记|录入|保存|添加)(?:过|好)?了|用(?:已有|现有|已登记|本地)(?:的)?(?:记录|条目)?|重新选择|换一条)$/u;
+const registeredQualifier = /已(?:经)?(?:登记|录入|保存)|已有|现有/u;
+const newItemRequest = /^(?:新建|录入新的|发布新的)(?:一条)?(?:记录|条目)?$/u;
+const itemName = /^[^：:\n]+[：:]\s*([^\n]+)$/u;
+const choicePrefix = /^(?:选择\s*|选(?=\s|第|[0-9０-９])\s*)(?:[：:]\s*)?/u;
+const choiceNumber = /^(?:第\s*)?(\d+)\s*(?:条|项|个)?$/u;
+const questions = {
+  services: '请告诉我服务名称和具体的服务内容。也可以一起告诉我价格和计价单位。',
+  products: '请告诉我商品名称和商品说明。也可以一起告诉我价格和库存。',
+  needs: '请告诉我你想解决的问题和具体要求。也可以一起告诉我预算和截止日期。',
+  skills: '请告诉我特长或爱好的名称，以及你的经验或具体活动。也可以告诉我熟练度。',
+};
+
+function commandText(prompt) {
+  return prompt.trim().replace(commandPrefix, '');
+}
+
+function stripPunctuation(text) {
+  return text.replace(/[\s。！!]+$/u, '');
+}
+
+function chatInstructions(kind, direct) {
+  const actions = Object.entries(personalPublications).map(([id, { action }]) => action + ' 对应 ' + id);
+  const schemas = kind ? [kind] : Object.keys(personalPublications);
+  return [
+    '你在 Agent Desk 里整理发布资料。工作台会执行发布。不要声称已经发布。',
+    actions.join('。') + '。',
+    '用户明确提出这些操作时，使用下方的 JSON 回应。参考用户在本轮及之前对话中明确提供的资料。',
+    '缺少名称或具体说明时，arguments.item 填 null，reply 写需要追问的问题。金额用人民币分，日期用 YYYY-MM-DD。',
+    '名称和说明齐全时填入 arguments.item。可选字段按示例留空。特长或爱好的 status 使用 beginner、proficient 或 expert。只写用户提供的事实。',
+    publicationSpacetimeGuidance,
+    '用户只在咨询操作方式或进行普通聊天时，直接用自然语言回答。',
+    ...(direct ? ['当前用户请求的操作是 ' + personalPublications[kind].action + '，只返回下方格式的 JSON 对象。'] : []),
+    ...(kind && !direct ? [
+      '上轮在收集' + personalModules[kind].singular + '资料。用户补充资料时，只返回下方格式的 JSON 对象。',
+      '如果用户切换到与草稿无关的话题，请用 {"action":"chat","reply":"给用户的回复"} 结束本次收集并正常回答。',
+    ] : []),
+    ...schemas.map((id) => JSON.stringify({ tool: publicationTool, arguments: { kind: id, item: publicationSchema(id) }, reply: '给用户的回复' })),
+  ].join('\n');
+}
+
+function replyText(reply) {
+  return typeof reply === 'string' ? reply.trim().slice(0, 2000) : '';
+}
+
+function collect(kind, reply) {
+  const text = replyText(reply);
+  const output = text && !/已(?:经)?.{0,10}(?:发布|上架)|(?:发布|上架)成功/u.test(text) ? text : questions[kind];
+  return { output, chatAction: { kind, draft: null } };
+}
+
+function showRegistered(kind, records, publishWhenReady) {
+  const label = personalModules[kind].singular;
+  const choices = records.slice(0, 10).map(({ id, title, category }) => ({ id, title, category }));
+  const mode = publishWhenReady ? { publishWhenReady: true } : {};
+  if (!choices.length) {
+    return { output: '本地暂未找到已登记的' + label + '。' + questions[kind], chatAction: { kind, draft: null, ...mode } };
+  }
+  return {
+    output: '找到 ' + records.length + ' 条已登记的' + label + '。可点选条目，或输入编号或完整名称。要录入新的内容，回复「新建」。',
+    chatAction: { kind, draft: null, choices, ...mode },
+  };
+}
+
+function matchRegistered(records, choices, text) {
+  const query = stripPunctuation(text);
+  const name = query.replace(choicePrefix, '');
+  const numbered = choices && choiceNumber.exec(name.normalize('NFKC'));
+  if (numbered) {
+    const id = choices[Number(numbered[1]) - 1]?.id;
+    return records.filter((record) => record.id === id);
+  }
+  const matches = records.filter(({ title }) => title === text || title === query || title === name);
+  return matches.length || (choices && name !== query) ? matches : null;
+}
+
+function decodeAction(output, expected, direct) {
+  let value;
+  try {
+    value = parseModelObject(output);
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error;
+    return null;
+  }
+  if (value.action === 'chat' && !direct) {
+    const reply = replyText(value.reply);
+    return reply ? { output: reply } : null;
+  }
+  if (Object.hasOwn(value, 'tool') && value.tool !== publicationTool) return null;
+  const tool = value.tool === publicationTool;
+  const legacy = value.action === 'publication';
+  const kind = tool ? value.arguments?.kind : legacy ? value.kind : expected && Object.hasOwn(value, 'title') ? expected : null;
+  if (typeof kind !== 'string' || !Object.hasOwn(personalPublications, kind) || (expected && kind !== expected)) return null;
+  const fields = tool ? value.arguments.item : legacy ? value.draft : value;
+  if (fields == null) return collect(kind, value.reply);
+  try {
+    const draft = makePublicationDraft(kind, fields);
+    return { output: '已整理好' + personalModules[kind].singular + '草稿。你可以打开草稿核对，或回复「确认发布」。', chatAction: { kind, draft } };
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error;
+    return collect(kind);
+  }
+}
+
+async function executePublication({ kind, draft, selectedId }, publish) {
+  const { id, ...item } = draft ?? { id: selectedId };
+  const action = { kind, draft, ...(selectedId ? { selectedId } : {}) };
+  try {
+    const result = await publish({ kind, id, item: draft ? item : undefined });
+    return {
+      output: publicationMessage(kind, result),
+      chatAction: { ...action, published: true, publicationId: result.publicationId },
+    };
+  } catch (error) {
+    if (!(error instanceof InputError)) throw error;
+    if (selectedId && error.status === 404) {
+      return { output: '这条本地记录已不存在。请回复「重新选择」。', chatAction: { kind, draft: null } };
+    }
+    return { output: error.message + ' 回复「确认发布」可重试。', chatAction: action };
+  }
+}
+
+function recentMessages(messages, system) {
+  const latest = messages.at(-1);
+  let remaining = Math.max(0, 8000 - system.length - latest.content.length);
+  const result = [latest];
+  for (let index = messages.length - 3; index >= 0 && remaining > 0; index -= 2) {
+    const user = messages[index];
+    const assistant = messages[index + 1];
+    const userText = user.content.slice(0, remaining);
+    remaining -= userText.length;
+    const reply = assistant.content.slice(0, remaining);
+    remaining -= reply.length;
+    result.unshift({ ...user, content: userText }, { ...assistant, content: reply || '（已回复）' });
+  }
+  return result;
+}
+
+export async function runChat(provider, agent, messages, previousAction, { request, publish, listPersonal }) {
+  const prompt = messages.at(-1).content;
+  const command = commandText(prompt);
+  if (confirmation.test(command)) {
+    if (previousAction?.published) {
+      const { publicationId } = previousAction;
+      const receipt = publicationId ? '\n发布 ID ' + publicationId : '';
+      return { output: '这条内容已提交过。' + receipt, chatAction: previousAction };
+    }
+    if (previousAction?.draft || previousAction?.selectedId) return executePublication(previousAction, publish);
+    if (previousAction?.choices) return { output: '请先选择需要发布的条目。', chatAction: previousAction };
+    return { output: '请先提供需要发布的资料。', chatAction: previousAction };
+  }
+  if (previousAction && !previousAction.published && cancellation.test(command)) return { output: '已取消这次草稿。' };
+
+  const publicationCommand = command.replace(directPrefix, '');
+  const subject = publicationCommand.split(/[：:\n。！？?]/u, 1)[0];
+  const direct = directRequests.find(([, pattern]) => pattern.test(subject))?.[0];
+  const previousKind = previousAction && !previousAction.published ? previousAction.kind : undefined;
+  const pending = previousKind && !previousAction.draft && !previousAction.selectedId ? previousKind : undefined;
+  const publishWhenReady = direct ? directPrefix.test(command) && publishRequest.test(subject) && !/[？?]$/u.test(command)
+    : previousAction?.publishWhenReady === true;
+  const catalogKind = direct ?? previousKind;
+  const shortCommand = stripPunctuation(command);
+  if (catalogKind && newItemRequest.test(shortCommand)) {
+    const result = collect(catalogKind);
+    if (publishWhenReady) result.chatAction.publishWhenReady = true;
+    return result;
+  }
+
+  const browse = registeredReply.test(shortCommand) || (direct && registeredQualifier.test(subject));
+  const bare = direct && bareRequest.test(publicationCommand);
+  const listForPublication = bare && (publishRequest.test(subject) || subject === '商品上架');
+  const named = direct && itemName.exec(publicationCommand)?.[1].trim();
+  const choices = direct ? undefined : previousAction?.choices;
+  if (catalogKind && (browse || listForPublication || named || choices)) {
+    const records = listPersonal(catalogKind);
+    const matches = (named || (choices && !browse)) ? matchRegistered(records, choices, named || command) : null;
+    if (matches?.length === 1) {
+      const [record] = matches;
+      const action = { kind: catalogKind, draft: null, selectedId: record.id };
+      if (publishWhenReady) return executePublication(action, publish);
+      return { output: '已选中「' + record.title + '」。回复「确认发布」即可。', chatAction: action };
+    }
+    if (matches || browse || (listForPublication && records.length)) {
+      return showRegistered(catalogKind, matches?.length > 1 ? matches : records, publishWhenReady);
+    }
+  }
+  if (direct && messages.every(({ role, content }) => role !== 'user' || bareRequest.test(commandText(content).replace(directPrefix, '')))) {
+    const result = collect(direct);
+    if (publishWhenReady) result.chatAction.publishWhenReady = true;
+    return result;
+  }
+  const kind = direct ?? pending;
+  const instructions = chatInstructions(kind, direct);
+  const system = [agent.systemPrompt, instructions].filter(Boolean).join('\n\n');
+  const history = recentMessages(messages, system);
+  if (provider.format === 'custom' && kind) {
+    history[history.length - 1] = { role: 'user', content: prompt + '\n\n工作台回复格式\n' + instructions };
+  }
+  const output = await callProvider(provider, { system, messages: history, temperature: kind ? 0 : agent.temperature }, request);
+  const result = decodeAction(output, kind, direct) ?? (kind ? collect(kind) : { output });
+  if (!publishWhenReady || !result.chatAction) return result;
+  if (result.chatAction.draft) return executePublication(result.chatAction, publish);
+  result.chatAction.publishWhenReady = true;
+  return result;
+}

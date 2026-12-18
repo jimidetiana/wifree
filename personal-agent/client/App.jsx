@@ -2,16 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bell, CircleAlert, CircleCheck, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, UserRound,
 } from 'lucide-react';
-import { api } from './api.js';
-import { AgentInboxPage } from './agent-inbox.jsx';
-import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './editors.jsx';
-import { useExchangeInbox } from './exchange-inbox.js';
-import { ExchangePage, poolTabs } from './exchange.jsx';
-import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './pages.jsx';
-import { PersonalPage, personalTabs } from './personal.jsx';
-import { PublicationStatusDialog } from './publication.jsx';
-import { Button, SectionTabs, UnreadCount } from './ui.jsx';
-import { ChatPage, RunDialog } from './workspace.jsx';
+import { api } from './modules/core/index.js';
+import { AgentInboxPage } from './modules/agent-inbox/index.js';
+import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './modules/core/index.js';
+import { useExchangeInbox } from './modules/exchange/index.js';
+import { ExchangePage, poolTabs } from './modules/exchange/index.js';
+import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './modules/workspace/index.js';
+import { PersonalPage, personalTabs } from './modules/personal/index.js';
+import { PublicationStatusDialog } from './modules/exchange/index.js';
+import { Button, SectionTabs, UnreadCount } from './modules/core/index.js';
+import { ChatPage, RunDialog } from './modules/workspace/index.js';
 
 const sections = [
   { id: 'chat', label: '对话', icon: MessageCircle },

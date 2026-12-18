@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { callProvider, normalizeProvider, readResponse } from '../personal-agent/server/providers.js';
+import { callProvider, normalizeProvider, readResponse } from '../personal-agent/server/modules/providers/index.js';
 import { InputError, field, httpUrl, jsonObject } from '@wifree/shared/validation.js';
-import { normalizeWebhook, sendWebhook } from '../personal-agent/server/webhook.js';
+import { normalizeWebhook, sendWebhook } from '../personal-agent/server/modules/schedules/index.js';
 
 const context = {
   system: '用中文回答。',

@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { normalizePersonalItem, requirePersonalModule } from '@wifree/shared/personal-item.js';
-import { createStore } from '../personal-agent/server/store.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
 
 test('normalizes module fields and validates monetary amounts, stock, dates and statuses', () => {
   assert.equal(requirePersonalModule('skills').statusLabel, '熟练度');

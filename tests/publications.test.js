@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
-import { createStore } from '../personal-agent/server/store.js';
+import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { normalizeSpacetime } from '@wifree/shared/spacetime.js';
 import { taskIdForRequest, Tasks } from '@wifree/shared/tasks.js';
 import { InputError } from '@wifree/shared/validation.js';
