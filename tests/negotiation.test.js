@@ -22,36 +22,30 @@ const quotePayload = (priceCents, costCents = 600) => normalizeNegotiationPayloa
   priceCents, costBreakdown: [{ label: '进货', amountCents: costCents }],
 });
 
-test('engine: convergence rules intercept repeat quotes and non-concessions', () => {
+test('engine: one-price quotes, no counter, no requote', () => {
   const branch = { stage: 'invited', role: 'publisher', budgetCents: 3000 };
   const q = { from: 'responder', type: 'quote', payload: quotePayload(2000) };
   const r1 = validateNegotiationMessage({ branch, messages: [], ...q });
   assert.equal(r1.stage, 'quoted');
-  // 重复报价同价 → no_increment
+  // 一口价：重复/改价重报都被拒（no_requote / no_increment）
   assert.throws(
     () => validateNegotiationMessage({ branch: { ...branch, stage: 'quoted' }, messages: [q], ...q }),
-    /no_increment/,
+    /no_increment|no_requote/,
   );
-  // 发布者还价 1500（首还），应答者不让步报 2000 → no_concession
-  const counter = {
-    from: 'publisher', type: 'counter',
-    payload: normalizeNegotiationPayload('counter', { priceCents: 1500, reason: 'over_budget' }),
-  };
-  const r2 = validateNegotiationMessage({ branch: { ...branch, stage: 'quoted' }, messages: [q], ...counter });
-  assert.equal(r2.stage, 'negotiating');
   assert.throws(() => validateNegotiationMessage({
-    branch: { ...branch, stage: 'negotiating' }, messages: [q, counter],
-    from: 'responder', type: 'counter',
-    payload: normalizeNegotiationPayload('counter', { priceCents: 2000 }),
-  }), /no_concession/);
-  // 真让步 1800 通过
-  const r3 = validateNegotiationMessage({
-    branch: { ...branch, stage: 'negotiating' }, messages: [q, counter],
-    from: 'responder', type: 'counter',
-    payload: normalizeNegotiationPayload('counter', { priceCents: 1800 }),
-  });
-  assert.equal(r3.currentPriceCents, 1800);
-  // 客套话不是合法类型
+    branch: { ...branch, stage: 'quoted' }, messages: [q], from: 'responder', type: 'quote',
+    payload: quotePayload(1800),
+  }), /no_requote/);
+  // 不还价：counter 类型直接拒（normalize 与 validate 双拦）
+  assert.throws(() => normalizeNegotiationPayload('counter', { priceCents: 1500 }), /no_counter/);
+  assert.throws(() => validateNegotiationMessage({
+    branch: { ...branch, stage: 'quoted' }, messages: [q], from: 'publisher', type: 'counter',
+    payload: { priceCents: 1500 },
+  }), /no_counter/);
+  // 发布者不能报价（只比价/接受/拒绝）
+  assert.throws(() => validateNegotiationMessage({
+    branch, messages: [], from: 'publisher', type: 'quote', payload: quotePayload(1500),
+  }), /bad_role/);
   assert.throws(() => normalizeNegotiationPayload('chat', {}), /bad_type/);
   // 报价不带成本构成拒收
   assert.throws(() => normalizeNegotiationPayload('quote', { priceCents: 100 }), /costBreakdown/);
@@ -145,13 +139,15 @@ function setup(t) {
   return { key, makeDesk, poolStore };
 }
 
-test('two personal ends negotiate on one need: quote, counter, deal, order draft, pool signal only', async (t) => {
+test('two personal ends: one-price quotes, compare, deal, order draft, pool signal only', async (t) => {
   const { key, makeDesk, poolStore } = setup(t);
   const buyer = makeDesk('买家小王', 'buyer.test');
   const seller = makeDesk('楼下便利店', 'seller.test');
+  const seller2 = makeDesk('小区超市', 'seller2.test');
   buyer.desk.saveProfile({ displayName: '买家小王', email: 'buyer@example.com', region: '文三路一带' });
   seller.desk.saveProfile({ displayName: '楼下便利店', email: 'shop@example.com', region: '幸福小区一带' });
-  for (const side of [buyer, seller]) {
+  seller2.desk.saveProfile({ displayName: '小区超市', email: 'shop2@example.com', region: '幸福小区一带' });
+  for (const side of [buyer, seller, seller2]) {
     await side.call('pools', { method: 'POST', status: 201, body: { url: 'http://pool.test', key } });
   }
   const now = Date.now();
@@ -182,28 +178,34 @@ test('two personal ends negotiate on one need: quote, counter, deal, order draft
   assert.equal(buyerThread.branches[0].currentPriceCents, 2200);
   assert.equal(buyerThread.branches[0].messages[0].payload.costBreakdown.totalCents, 1600);
 
-  // 收敛拦截：卖家重复同价报价被拒
+  // 一口价拦截：卖家重复/改价重报被拒；买家还价被拒（no_counter）
   await assert.rejects(seller.desk.negotiate({
-    action: 'quote', publicationId, priceCents: 2200,
+    action: 'quote', publicationId, priceCents: 1980,
     costBreakdown: [{ label: '进货', amountCents: 1400 }, { label: '配送', amountCents: 200 }],
-    note: '抽纸2提含配送',
-  }), /no_increment/);
+  }), /no_requote/);
+  await assert.rejects(buyer.desk.negotiate({ action: 'counter', branchId, priceCents: 1800 }), /不还价/);
 
-  // 买家还价 1800，卖家让步 1980，双方 confirm，买家 accept，卖家 accept 成交
-  await buyer.desk.negotiate({ action: 'counter', branchId, priceCents: 1800, reason: 'over_budget' });
-  await seller.desk.negotiate({ action: 'counter', branchId, priceCents: 1980 });
+  // 第二应答者一口价 1980，买家比价选优（不还价）选定便宜且成本透明的
+  const quoted2 = await seller2.desk.negotiate({
+    action: 'quote', publicationId, priceCents: 1980,
+    costBreakdown: [{ label: '进货', amountCents: 1500 }, { label: '配送', amountCents: 100 }],
+    note: '抽纸2提含配送',
+  });
+  const branch2Id = quoted2.branch.branchId;
   const compared = await buyer.desk.negotiate({ action: 'compare', publicationId });
-  assert.equal(compared.recommendedBranchId, branchId);
-  await buyer.desk.negotiate({ action: 'confirm', branchId, priceCents: 1980 });
-  await seller.desk.negotiate({ action: 'confirm', branchId, priceCents: 1980 });
-  await buyer.desk.negotiate({ action: 'accept', branchId, priceCents: 1980 });
-  const dealt = await seller.desk.negotiate({ action: 'accept', branchId, priceCents: 1980 });
+  assert.equal(compared.recommendedBranchId, branch2Id);
+  await buyer.desk.negotiate({ action: 'confirm', branchId: branch2Id, priceCents: 1980 });
+  await seller2.desk.negotiate({ action: 'confirm', branchId: branch2Id, priceCents: 1980 });
+  await buyer.desk.negotiate({ action: 'accept', branchId: branch2Id, priceCents: 1980 });
+  const dealt = await seller2.desk.negotiate({ action: 'accept', branchId: branch2Id, priceCents: 1980 });
   assert.equal(dealt.branch.stage, 'deal');
   assert.ok(dealt.branch.orderDraftId, 'seller order draft created');
 
   buyerThread = await buyer.desk.negotiate({ action: 'status', publicationId });
-  assert.equal(buyerThread.branches[0].stage, 'deal');
-  assert.ok(buyerThread.branches[0].orderDraftId, 'buyer order draft created');
+  const dealBranch = buyerThread.branches.find((b) => b.stage === 'deal');
+  assert.ok(dealBranch, 'deal branch exists');
+  assert.ok(dealBranch.orderDraftId, 'buyer order draft created');
+  assert.ok(buyerThread.branches.every((b) => b.messages.every((m) => m.type !== 'counter')), 'no counter messages');
   const buyerOrders = buyer.desk.shopOrders();
   assert.equal(buyerOrders[0].source, 'negotiation');
   assert.equal(buyerOrders[0].items[0].unitPriceCents, 1980);

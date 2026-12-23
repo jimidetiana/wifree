@@ -1,4 +1,4 @@
-// 需求协商线程视图：同一条需求下多分支结构化对话（报价/还价/确认/成交）。
+// 需求协商线程视图：同一条需求下多分支一口价报价/比价/确认/成交（不还价；旧 counter 消息仅兼容显示）。
 // 消息本体只在双方个人端，这里渲染本地副本；池中只有 conversation 信号。
 import { useEffect, useState } from 'react';
 import { Handshake } from 'lucide-react';
@@ -66,7 +66,7 @@ export function NegotiationPanel() {
       <div className="panel-heading"><h2>需求协商</h2>
         <Button variant="quiet" onClick={() => void load()}>刷新</Button>
       </div>
-      <p className="muted">对话挂在一条需求上，两个甚至多个 AI 结构化报价/还价；消息只存双方个人端，池中只有信号。低于成本默认不选，超预算暂停等你拍板。</p>
+      <p className="muted">对话挂在一条需求上，两个甚至多个 AI 一口价报价、买家比价选优（不还价）；消息只存双方个人端，池中只有信号。低于成本默认不选，超预算暂停等你拍板。</p>
       <Notice message={error} />
       {threads?.length === 0 && <EmptyState icon={Handshake} title="暂无协商线程" description="助手对池中需求报价，或有人对你的需求报价后，这里会出现分支对话。" compact />}
       {threads?.map((thread) => (
@@ -105,7 +105,7 @@ export function NegotiationPanel() {
                   <Button variant="secondary" busy={busy === branch.branchId + 'approve'}
                     onClick={() => void act(branch.branchId, 'approve')}>主人拍板通过</Button>
                 )}
-                {thread.role === 'publisher' && ['quoted', 'negotiating', 'confirming', 'agreed'].includes(branch.stage) && (
+                {thread.role === 'publisher' && ['quoted', 'confirming', 'agreed'].includes(branch.stage) && (
                   <Button variant="secondary" busy={busy === branch.branchId + 'accept'}
                     onClick={() => void act(branch.branchId, 'accept', branch.belowCost ? { force: true } : {})}>
                     {branch.belowCost ? '仍选定（低于成本）' : '选定成交'}

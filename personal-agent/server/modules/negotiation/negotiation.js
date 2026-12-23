@@ -268,7 +268,8 @@ export function createNegotiationService(deps) {
       }
       return sendMessage(branch, 'quote', args, args.note);
     }
-    if (['counter', 'question', 'answer', 'confirm', 'decline'].includes(action)) {
+    if (action === 'counter') throw new InputError('不还价：报价即一口价，只比价选优、接受或拒绝。', 400);
+    if (['question', 'answer', 'confirm', 'decline'].includes(action)) {
       const branch = requireBranch(args.branchId);
       const sent = await sendMessage(branch, action, args, args.note);
       if (action === 'decline' && branch.role === 'publisher' && declineInvite) {
@@ -301,7 +302,7 @@ export function createNegotiationService(deps) {
       }
       return sent;
     }
-    throw new InputError('action 应为 status、quote、counter、question、answer、confirm、accept、decline、compare 或 approve。');
+    throw new InputError('action 应为 status、quote、question、answer、confirm、accept、decline、compare 或 approve（不还价，无 counter）。');
   }
 
   return { negotiate, receive, threadView, syncSignal };
