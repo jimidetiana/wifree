@@ -8,7 +8,7 @@ import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
 
-async function app(t) {
+async function app(t, options = {}) {
   const store = createStore(':memory:', randomBytes(32));
   let lastPush;
   const desk = new Desk(store, {
@@ -21,7 +21,7 @@ async function app(t) {
       return Response.json({ choices: [{ message: { content: '模型回复 ' + messages.at(-1).content } }] });
     },
   });
-  const server = createHttpServer(desk, { dist: resolve('personal-agent') });
+  const server = createHttpServer(desk, { dist: resolve('personal-agent'), ...options });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -108,10 +108,62 @@ test('limits HTTP bodies, serves static files and checks request origins', async
   assert.match(page.headers.get('content-type'), /text\/html/);
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.match(await page.text(), /Agent Desk/);
+  // 店铺独立网页与根路径共用 SPA 入口，客户端按 /shop 只渲染顾客店铺页。
+  for (const path of ['/shop', '/shop/']) {
+    const shopPage = await fetch(url + path);
+    assert.equal(shopPage.status, 200, path);
+    assert.match(await shopPage.text(), /Agent Desk/);
+  }
   assert.equal(await (await fetch(url, { method: 'HEAD' })).text(), '');
   assert.equal((await fetch(url + '/unavailable.js')).status, 404);
   assert.equal((await fetch(url + '/tests')).status, 404);
   assert.equal((await fetch(url + '/%E0%A4%A')).status, 400);
   assert.equal((await fetch(url + '/..%2Fprivate.txt')).status, 404);
   assert.equal((await fetch(url, { method: 'POST' })).status, 405);
+});
+
+test('preview key protects the standalone shop page and returns there after login', async (t) => {
+  const { url } = await app(t, { previewKey: 'preview-secret' });
+  const login = await fetch(url + '/shop');
+  assert.equal(login.status, 200);
+  assert.match(await login.text(), /name="next" value="\/shop"/);
+  assert.equal((await fetch(url + '/api/state')).status, 401);
+  const wrong = await fetch(url + '/preview-login?key=wrong&next=/shop');
+  assert.equal(wrong.status, 401);
+  assert.match(await wrong.text(), /name="next" value="\/shop"/);
+  const accepted = await fetch(url + '/preview-login?key=preview-secret&next=/shop', { redirect: 'manual' });
+  assert.equal(accepted.status, 302);
+  assert.equal(accepted.headers.get('location'), '/shop');
+  const cookie = accepted.headers.get('set-cookie').split(';')[0];
+  const shopPage = await fetch(url + '/shop', { headers: { cookie } });
+  assert.equal(shopPage.status, 200);
+  assert.match(await shopPage.text(), /Agent Desk/);
+  // next 只允许站内已知页面，不做开放重定向。
+  const external = await fetch(url + '/preview-login?key=preview-secret&next=https://example.test/', { redirect: 'manual' });
+  assert.equal(external.headers.get('location'), '/');
+});
+
+test('preview cookies are per-port so two instances on one host stay logged in together', async (t) => {
+  // Cookie 不区分端口：同 IP 不同端口的 4185/4186 若同名会互相覆盖、登录互斥。
+  const first = await app(t, { previewKey: 'first-secret' });
+  const second = await app(t, { previewKey: 'second-secret' });
+  const login = async (base, key) => {
+    const response = await fetch(`${base}/preview-login?key=${key}`, { redirect: 'manual' });
+    assert.equal(response.status, 302);
+    return response.headers.get('set-cookie').split(';')[0];
+  };
+  const firstCookie = await login(first.url, 'first-secret');
+  const secondCookie = await login(second.url, 'second-secret');
+  const firstName = firstCookie.split('=')[0];
+  const secondName = secondCookie.split('=')[0];
+  assert.notEqual(firstName, secondName);
+  assert.equal(firstName, 'preview_key_' + new URL(first.url).port);
+  assert.equal(secondName, 'preview_key_' + new URL(second.url).port);
+  // 浏览器会把同域两枚 Cookie 一起带上：两实例应同时保持登录，互不影响。
+  const jar = `${firstCookie}; ${secondCookie}`;
+  assert.equal((await fetch(first.url + '/api/state', { headers: { cookie: jar } })).status, 200);
+  assert.equal((await fetch(second.url + '/api/state', { headers: { cookie: jar } })).status, 200);
+  // 对方实例的 Cookie 不能冒充本实例登录。
+  assert.equal((await fetch(first.url + '/api/state', { headers: { cookie: secondCookie } })).status, 401);
+  assert.equal((await fetch(second.url + '/api/state', { headers: { cookie: firstCookie } })).status, 401);
 });

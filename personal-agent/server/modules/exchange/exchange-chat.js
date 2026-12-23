@@ -8,7 +8,9 @@ function commandArguments(args, usage) {
 }
 
 function contactLine(contact) {
-  const status = contact.acceptedAt == null ? '待发布者同意' : '已同意';
+  const status = contact.protocolVersion === 2
+    ? ({ pending: '待发布者选定', selected: '已选定', expired: '已失效' }[contact.status] ?? contact.status)
+    : contact.acceptedAt == null ? '待发布者同意' : '已同意';
   return [contact.title, contact.requester.name + ' → ' + contact.publisher.name, status, contact.id].join(' · ');
 }
 
@@ -24,7 +26,7 @@ export async function runExchangeCommand(exchange, prompt, runId) {
   if (name === '发起联系') {
     const [publicationId, message] = commandArguments(args, '发起联系 <发布 ID> <留言>');
     const { created, contact } = await exchange.invite({ publicationId, message });
-    const receipt = created ? '联系请求已发给 ' + contact.publisher.name + '，等待发布者同意。' : '已有联系请求。';
+    const receipt = created ? '定向联系已发给 ' + contact.publisher.name + '，等待发布者选定。' : '已有联系请求。';
     return { output: receipt + '\n对接 ID ' + contact.id };
   }
   if (name === '查看对接') {
@@ -40,7 +42,7 @@ export async function runExchangeCommand(exchange, prompt, runId) {
   if (name === '同意联系') {
     if (!args) throw new InputError('用法 同意联系 <对接 ID>');
     const contact = await exchange.accept(args);
-    return { output: '已同意与 ' + contact.requester.name + ' 联系。\n对接 ID ' + contact.id };
+    return { output: '已选定 ' + contact.requester.name + '，联系方式已互换。\n对接 ID ' + contact.id };
   }
   const [id, message] = commandArguments(args, '发送对接消息 <对接 ID> <消息>');
   await exchange.send(id, { message, clientMessageId: runId });

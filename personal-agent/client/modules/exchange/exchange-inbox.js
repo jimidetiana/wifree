@@ -119,7 +119,8 @@ export function useExchangeInbox(enabled, poolId = null, poolUpdatedAt = null) {
   if (self) {
     for (const contact of snapshot.contacts) {
       const position = reads[contact.id] ?? {};
-      const hasNotice = contact.publisher.id === selfId ? !position.opened : contact.acceptedAt != null && !position.accepted;
+      const incoming = contact.direction === 'received' || contact.publisher.id === selfId;
+      const hasNotice = incoming ? !position.opened && contact.status !== 'expired' : contact.acceptedAt != null && !position.accepted;
       const messages = snapshot.incoming.get(contact.id)?.ids ?? [];
       const count = Number(hasNotice) + messages.filter((id) => id > (position.after ?? 0)).length;
       counts.set(contact.id, count);

@@ -114,6 +114,21 @@ const schema = `
     -- 已读时间（Unix 毫秒），NULL 表示未读。
     readAt INTEGER
   );
+  -- 助手长期记忆：结构化事实，冲突时旧条目标 superseded 保留历史，不直接删。
+  CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    supersedesId TEXT,
+    supersededById TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS memories_by_status ON memories(status, updatedAt DESC);
+  -- 全文检索：trigram 分词支持中文子串（3 字以上），短词由 LIKE 兜底（见 memory 模块）。
+  CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(content, tokenize = 'trigram');
 `;
 
 function privateStorage(key) {
@@ -511,6 +526,82 @@ export function createStore(filename, key) {
         WHERE id = ? RETURNING *
       `).get(now, id);
       return row && { ...row, content: JSON.parse(row.content), read: true, status: 'read' };
+    },
+    // 助手记忆存储：memories 表 + memories_fts(trigram) 同步维护，rowid 对齐。
+    insertMemory({ id, category, content, source, status, supersedesId, createdAt, updatedAt }) {
+      return transaction(() => {
+        const row = db.prepare(`
+          INSERT INTO memories (id, category, content, source, status, supersedesId, createdAt, updatedAt)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+        `).get(id, category, content, source, status, supersedesId ?? null, createdAt, updatedAt);
+        const { rowid } = db.prepare('SELECT rowid FROM memories WHERE id = ?').get(id);
+        db.prepare('INSERT INTO memories_fts (rowid, content) VALUES (?, ?)').run(rowid, content);
+        return row;
+      });
+    },
+    memory(id) {
+      return db.prepare('SELECT * FROM memories WHERE id = ?').get(id);
+    },
+    activeMemoryByContent(content) {
+      return db.prepare("SELECT * FROM memories WHERE status = 'active' AND content = ? LIMIT 1").get(content);
+    },
+    memories({ status = 'active', category = null, limit = 100 } = {}) {
+      const clauses = [];
+      const params = [];
+      if (status) { clauses.push('status = ?'); params.push(status); }
+      if (category) { clauses.push('category = ?'); params.push(category); }
+      const where = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+      return db.prepare(`SELECT * FROM memories${where} ORDER BY updatedAt DESC, rowid DESC LIMIT ?`)
+        .all(...params, limit);
+    },
+    searchMemoriesFts(match, category, limit) {
+      const sql = `
+        SELECT m.* FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
+        WHERE memories_fts MATCH ? AND m.status = 'active'${category ? ' AND m.category = ?' : ''}
+        ORDER BY bm25(memories_fts) LIMIT ?`;
+      return category
+        ? db.prepare(sql).all(match, category, limit)
+        : db.prepare(sql).all(match, limit);
+    },
+    searchMemoriesLike(pattern, category, limit) {
+      const sql = `
+        SELECT * FROM memories WHERE status = 'active' AND content LIKE ? ESCAPE '\\'
+        ${category ? ' AND category = ?' : ''} ORDER BY updatedAt DESC LIMIT ?`;
+      return category
+        ? db.prepare(sql).all(pattern, category, limit)
+        : db.prepare(sql).all(pattern, limit);
+    },
+    updateMemory(id, { category, content, source, updatedAt }) {
+      return transaction(() => {
+        const row = db.prepare(`
+          UPDATE memories SET category = ?, content = ?, source = ?, updatedAt = ?
+          WHERE id = ? RETURNING *
+        `).get(category, content, source, updatedAt, id);
+        if (row) {
+          const { rowid } = db.prepare('SELECT rowid FROM memories WHERE id = ?').get(id);
+          db.prepare('DELETE FROM memories_fts WHERE rowid = ?').run(rowid);
+          db.prepare('INSERT INTO memories_fts (rowid, content) VALUES (?, ?)').run(rowid, content);
+        }
+        return row;
+      });
+    },
+    supersedeMemory(oldId, newId, now) {
+      return db.prepare(`
+        UPDATE memories SET status = 'superseded', supersededById = ?, updatedAt = ?
+        WHERE id = ? AND status = 'active' RETURNING *
+      `).get(newId, now, oldId);
+    },
+    deleteMemory(id) {
+      return transaction(() => {
+        const found = db.prepare('SELECT rowid FROM memories WHERE id = ?').get(id);
+        if (!found) return 0;
+        db.prepare('DELETE FROM memories_fts WHERE rowid = ?').run(found.rowid);
+        return db.prepare('DELETE FROM memories WHERE id = ?').run(id).changes;
+      });
+    },
+    memoryCounts() {
+      const rows = db.prepare('SELECT status, count(*) AS total FROM memories GROUP BY status').all();
+      return Object.fromEntries(rows.map(({ status, total }) => [status, total]));
     },
     appSetting(key) {
       return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;

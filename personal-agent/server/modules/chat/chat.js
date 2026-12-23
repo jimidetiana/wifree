@@ -1,6 +1,9 @@
 import { personalModules, personalPublications, publicationMessage, publicationTool } from '@wifree/shared/personal.js';
 import { makePublicationDraft, parseModelObject, publicationSchema, publicationSpacetimeGuidance } from '../publications/index.js';
 import { callProvider } from '../providers/index.js';
+import { DEFAULT_ASSISTANT_PROMPT } from './assistant-prompt.js';
+import { assistantOverview, assistantToolInstructions, executeAssistantTool } from '../assistant/index.js';
+import { guessMemoryCategory, memoryCategories } from '../memory/index.js';
 import { InputError } from '@wifree/shared/validation.js';
 
 const directRequests = [
@@ -154,9 +157,116 @@ function recentMessages(messages, system) {
   return result;
 }
 
-export async function runChat(provider, agent, messages, previousAction, { request, publish, listPersonal }) {
+// 解析模型的工作站工具调用；不是工具调用返回 null。
+function decodeToolCall(output) {
+  let value;
+  try { value = parseModelObject(output); } catch {
+    // 模型常把工具 JSON 裹在解释文字里：截取首个完整对象再试，避免工具调用丢失。
+    const start = output.indexOf('{');
+    const end = output.lastIndexOf('}');
+    if (start < 0 || end <= start) return null;
+    try { value = JSON.parse(output.slice(start, end + 1)); } catch { return null; }
+  }
+  if (value?.tool !== 'workstation_tool') return null;
+  const name = value.arguments?.name;
+  if (typeof name !== 'string' || !name) return null;
+  return { name, args: value.arguments?.args ?? {} };
+}
+
+const rememberRequest = /^(?:请)?记住[：:\s]*(.+)$/su;
+
+export async function runChat(provider, agent, messages, previousAction, { request, publish, listPersonal, host }) {
   const prompt = messages.at(-1).content;
   const command = commandText(prompt);
+  // 主人明说「记住…」直接存长期记忆，不绕模型；类别粗判，主人可在「我的 · 记忆」改。
+  const remembered = host?.memorySave && rememberRequest.exec(command.trim());
+  if (remembered) {
+    const content = remembered[1].trim().replace(/[。！!]+$/u, '');
+    if (content) {
+      const category = guessMemoryCategory(content);
+      const { results } = host.memorySave({ content, category, source: 'owner' });
+      const event = results[0]?.event;
+      return {
+        output: event === 'NONE'
+          ? '这条已经记着了：「' + content + '」。'
+          : '记下了（' + memoryCategories[category] + '）：「' + content + '」。在「我的 · 记忆」里可以查看、修改或删除。',
+      };
+    }
+  }
+  // 确定性池子意图路由：模型工具调用不稳定时，明确指令直接走助手工具执行器，
+  // 不回套话、不追问已给信息。仍受工具限额与联系门槛约束。
+  // 上一轮只是追问（无草稿/无已选条目）不挡明确指令的确定性路由。
+  if (host && !previousAction?.draft && !previousAction?.selectedId && !previousAction?.published) {
+    const limits = { writes: 0, poolWrites: 0, memoryWrites: 0 };
+    const tool = (name, args) => executeAssistantTool(host, name, args, limits);
+    try {
+      if (/(池子|共享池)/u.test(prompt) && /(找|搜|买|有没有|谁卖)/u.test(prompt) && !/发布/u.test(prompt)) {
+        const raw = /(?:找|搜|买|购买)([^，。！？\n]{1,24})/u.exec(prompt)?.[1] ?? '';
+        const keyword = raw.replace(/^\d+\s*[提个包件瓶盒袋]/u, '').replace(/^(?:一下|一个|个)/u, '').trim();
+        if (keyword) {
+          const found = await tool('pool_search', { q: keyword, limit: 5 });
+          const items = found.items ?? [];
+          if (!items.length) return { output: '池子里没搜到「' + keyword + '」。可以发布一条需求，等附近的人或店来联系。' };
+          const lines = items.map((item) => '- ' + item.summary.title + '（' + (item.summary.publisher?.name ?? '发布者')
+            + (item.summary.price ? '，¥' + (item.summary.price.amountCents / 100).toFixed(2) : '') + '）');
+          let extra = '';
+          if (/(定向联系|联系卖家|联系发布者|下单)/u.test(prompt)) {
+            const target = items[0];
+            const message = /留言说明([^。\n]+)/u.exec(prompt)?.[1] ?? ('想买' + keyword + '，请联系我确认配送。');
+            await tool('pool_invite', { publicationId: target.id, message: message.trim() });
+            extra = '\n已定向联系「' + (target.summary.publisher?.name ?? '发布者') + '」，留言：' + message.trim() + '。等对方选定后互换联系方式。';
+          }
+          return { output: '池子里找到 ' + items.length + ' 条：\n' + lines.join('\n') + extra };
+        }
+      }
+      if (/(收件箱|定向联系)/u.test(prompt) && /(接受|选定|同意|处理)/u.test(prompt)) {
+        const inbox = await tool('pool_inbox', {});
+        const pending = (inbox.receivedInvites ?? []).filter((invite) => invite.status === 'pending');
+        if (!pending.length) return { output: '收件箱里没有待处理的定向联系。' };
+        const invite = pending[0];
+        const addressText = /(?:收货地址|配送到|地址是|地址)([^，。\n]{4,60})/u.exec(prompt)?.[1]?.trim();
+        let judgeText = '';
+        if (addressText) {
+          const judged = await tool('delivery_judge', { addressText });
+          judgeText = '距离判定：' + (judged.decision === 'accept'
+            ? '约 ' + judged.distanceKm + ' 公里，在配送范围内，配送费 ¥' + ((judged.feeCents ?? 0) / 100).toFixed(2) + '。'
+            : judged.replyText ?? '超出配送范围。');
+          if (judged.decision !== 'accept') {
+            return { output: '收到定向联系：' + (invite.card?.name ?? '邀请者') + ' 想买「' + (invite.publicationTitle ?? '') + '」。' + judgeText + '未接受。' };
+          }
+        }
+        await tool('pool_manage', { publicationId: invite.publicationId, action: 'select', inviteId: invite.id });
+        return {
+          output: '收到定向联系：' + (invite.card?.name ?? '邀请者') + ' 想买「' + (invite.publicationTitle ?? '')
+            + '」，留言：' + (invite.message || '无') + '。' + judgeText + '已选定接受，联系方式已互换。',
+        };
+      }
+      if (/订单/u.test(prompt) && /(确认|完成|收款)/u.test(prompt)) {
+        const orders = await tool('list_orders', {});
+        const pending = orders.filter((order) => order.status === 'pending');
+        const claimed = orders.filter((order) => order.paymentStatus === 'claimed_paid');
+        const done = [];
+        for (const order of pending) {
+          await tool('update_order', { id: order.id, status: 'confirmed' });
+          done.push('订单 ' + order.id + ' 已确认');
+        }
+        for (const order of claimed) {
+          await tool('update_order', { id: order.id, paymentStatus: 'paid' });
+          done.push('订单 ' + order.id + ' 已确认收款');
+        }
+        if (/完成/u.test(prompt)) {
+          for (const order of orders.filter((o) => o.status === 'confirmed' || pending.some((p) => p.id === o.id))) {
+            await tool('update_order', { id: order.id, status: 'completed' });
+            done.push('订单 ' + order.id + ' 已完成');
+          }
+        }
+        return { output: done.length ? done.join('；') + '。' : '没有待确认或待核对收款的订单。' };
+      }
+    } catch (error) {
+      if (error instanceof InputError) return { output: error.message };
+      throw error;
+    }
+  }
   if (confirmation.test(command)) {
     if (previousAction?.published) {
       const { publicationId } = previousAction;
@@ -208,13 +318,46 @@ export async function runChat(provider, agent, messages, previousAction, { reque
     return result;
   }
   const kind = direct ?? pending;
-  const instructions = chatInstructions(kind, direct);
-  const system = [agent.systemPrompt, instructions].filter(Boolean).join('\n\n');
+  // 发布草稿格式只在发布意图时注入，避免压过工作站工具调用（模型回套话）。
+  const instructions = kind ? chatInstructions(kind, direct)
+    : '普通聊天直接自然语言回答；查数据或执行操作先调用工作站工具。';
+  // 助手数据接口：注入全站概览（降级路径，模型不支持工具也能知道大概），
+  // 细节与操作走工具调用循环。概览不含精确地址与密钥。
+  let overviewText = '';
+  let memoryText = '';
+  if (host) {
+    try { overviewText = '## 当前工作站概览（实时）\n' + JSON.stringify(await assistantOverview(host)); } catch { overviewText = ''; }
+    try { memoryText = host.memoryContext ? host.memoryContext(prompt) : ''; } catch { memoryText = ''; }
+  }
+  const system = [DEFAULT_ASSISTANT_PROMPT, agent.systemPrompt && '## 主人补充设定\n' + agent.systemPrompt,
+    memoryText, overviewText, instructions, host && assistantToolInstructions()].filter(Boolean).join('\n\n');
   const history = recentMessages(messages, system);
   if (provider.format === 'custom' && kind) {
     history[history.length - 1] = { role: 'user', content: prompt + '\n\n工作台回复格式\n' + instructions };
   }
-  const output = await callProvider(provider, { system, messages: history, temperature: kind ? 0 : agent.temperature }, request);
+  let output = await callProvider(provider, { system, messages: history, temperature: kind ? 0 : agent.temperature }, request);
+  // 工具循环：模型发 workstation_tool 调用 → 执行 → 结果回喂 → 再回答，最多 4 次。
+  if (host && !direct) {
+    const limits = { writes: 0, poolWrites: 0, memoryWrites: 0 };
+    const toolHistory = [...history];
+    for (let round = 0; round < 4; round += 1) {
+      const call = decodeToolCall(output);
+      if (!call) break;
+      let toolResult;
+      try {
+        toolResult = { ok: true, result: await executeAssistantTool(host, call.name, call.args, limits) };
+      } catch (error) {
+        toolResult = { ok: false, error: error instanceof InputError ? error.message : '工具执行失败。' };
+      }
+      toolHistory.push(
+        { role: 'assistant', content: output },
+        { role: 'user', content: '工具 ' + call.name + ' 执行结果：' + JSON.stringify(toolResult).slice(0, 12000)
+          + '\n请根据结果用人话回答主人；还需要查/操作就再发一个工具调用 JSON。' },
+      );
+      output = await callProvider(provider, { system, messages: toolHistory, temperature: agent.temperature }, request);
+    }
+    if (decodeToolCall(output)) output = '我查了工作站数据，但还没整理完，请再问一次或缩小问题范围。';
+  }
   const result = decodeAction(output, kind, direct) ?? (kind ? collect(kind) : { output });
   if (!publishWhenReady || !result.chatAction) return result;
   if (result.chatAction.draft) return executePublication(result.chatAction, publish);

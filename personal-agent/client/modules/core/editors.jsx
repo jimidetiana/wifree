@@ -228,8 +228,8 @@ export function AgentEditor({ item, providers, onClose, onSaved }) {
               {providers.map((provider) => <option value={provider.id} key={provider.id}>{provider.name}{provider.model && ' · ' + provider.model}</option>)}
             </select>
           </Field>
-          <Field label="系统提示词">
-            <textarea rows={5} maxLength={30000} value={draft.systemPrompt} placeholder="你是一名简报助手。先给出结论，再列出三个要点。"
+          <Field label="补充设定（可选）" hint="工作站已内置个人 AI 助手默认提示词（角色、池子、店铺、隐私规则），这里写的内容会叠加在它之后。">
+            <textarea rows={5} maxLength={30000} value={draft.systemPrompt} placeholder="例如：称呼我为老板；回复尽量短。"
               onChange={(event) => update('systemPrompt', event.target.value)} />
           </Field>
           <details className="disclosure">

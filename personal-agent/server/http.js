@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
@@ -22,7 +23,10 @@ const contentTypes = {
 
 async function serveStatic(root, pathname, request, response) {
   if (!['GET', 'HEAD'].includes(request.method)) throw new InputError('请求方法不受支持。', 405);
-  const name = pathname === '/' ? '/index.html' : pathname;
+  // /shop 是店铺独立网页（顾客页），与根路径共用同一 SPA 入口，
+  // 客户端按 pathname 只渲染店铺、不带工作站导航。
+  const name = pathname === '/' || pathname === '/shop' || pathname === '/shop/'
+    ? '/index.html' : pathname;
   let path;
   try {
     path = resolve(root, '.' + decodeURIComponent(name));
@@ -80,11 +84,51 @@ function unavailableExchange() {
     accept: addPool,
     messages: addPool,
     send: addPool,
+    withdraw: addPool,
+    decline: addPool,
   };
 }
 
+// 预览模式（AGENT_DESK_PREVIEW_KEY）：部署到服务器供本人远程查看时开启。
+// 开启后允许非本机 Host，但除登录页外全部要求口令（Cookie 或 Bearer）；
+// 未开启时行为不变，仍只限本机。口令只存服务器 .env，不进代码。
+// Cookie 不区分端口：同一 IP 上 4185/4186 两实例若同名会互相覆盖、登录互斥，
+// 故 Cookie 名带本实例监听端口（preview_key_4185），两实例可同时登录。
+export function previewCookieName(request) {
+  const port = request?.socket?.localPort;
+  return Number.isInteger(port) && port > 0 ? `preview_key_${port}` : 'preview_key';
+}
+
+function previewAuthed(request, previewKey) {
+  const bearer = /^Bearer\s+(.+)$/.exec(request.headers.authorization ?? '')?.[1];
+  const name = previewCookieName(request).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cookie = new RegExp(`(?:^|;\\s*)${name}=([^;]+)`).exec(request.headers.cookie ?? '')?.[1];
+  const given = bearer ?? (cookie ? decodeURIComponent(cookie) : '');
+  const a = Buffer.from(given);
+  const b = Buffer.from(previewKey);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function previewLoginPage(response, wrong, next = '/') {
+  // 登录后只回跳站内已知页面，避免开放重定向。
+  const destination = ['/', '/shop', '/shop/'].includes(next) ? next : '/';
+  response.writeHead(wrong ? 401 : 200, {
+    ...securityHeaders, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
+  });
+  response.end(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Desk 预览</title></head>
+<body style="font-family:system-ui;max-width:22rem;margin:18vh auto;padding:0 1rem">
+<h1 style="font-size:1.25rem">Agent Desk 预览版</h1>
+${wrong ? '<p style="color:#c00">口令不对，请重试。</p>' : ''}
+<form method="get" action="/preview-login">
+<input type="hidden" name="next" value="${destination}">
+<label>预览口令 <input type="password" name="key" autofocus required
+ style="display:block;width:100%;margin:.5rem 0 1rem;padding:.6rem;box-sizing:border-box"></label>
+<button style="padding:.6rem 1.4rem">进入</button></form></body></html>`);
+}
+
 export function createHttpServer(desk, {
-  dist, middleware, tasks, agentEndpoint = {}, outboxPath = defaultOutboxPath(),
+  dist, middleware, tasks, agentEndpoint = {}, outboxPath = defaultOutboxPath(), previewKey = '',
 } = {}) {
   const routes = allModuleRoutes(desk, { outboxPath });
   // 智能体地址端点：默认关，配置开启后对外只接受签名协议消息。
@@ -117,8 +161,15 @@ export function createHttpServer(desk, {
     };
   }]);
   if (tasks) routes.push(...taskRoutes(tasks));
-  // 始终注册 exchange 路由，处理时动态读取当前池子（Desk.exchange）。
-  routes.push(...exchangeRoutes(() => desk.exchange ?? unavailableExchange()));
+  // 始终注册 exchange 路由，处理时动态读取当前池子。
+  // poolService 把 v2 摘要与旧条目合并，池子页与助手看到同一批条目。
+  routes.push(...exchangeRoutes(() => desk.poolService() ?? unavailableExchange()));
+  routes.push(
+    ['POST', /^\/api\/exchange\/publications\/([0-9a-f-]{36})\/withdraw$/,
+      (id) => (desk.poolService() ?? unavailableExchange()).withdraw(id)],
+    ['POST', /^\/api\/exchange\/contacts\/([0-9a-f-]{36})\/decline$/,
+      (id) => (desk.poolService() ?? unavailableExchange()).decline(id)],
+  );
   return createRoutedServer(routes, {
     locate: (request) => {
       const pathname = new URL(request.url, 'http://localhost').pathname;
@@ -127,12 +178,35 @@ export function createHttpServer(desk, {
         if (agentEnabled()) return new URL(request.url, 'http://agent.local');
         throw new InputError('接口不存在。', 404);
       }
+      if (previewKey) {
+        const url = new URL(request.url, 'http://preview.local');
+        if (pathname === '/preview-login' || previewAuthed(request, previewKey)) return url;
+        if (pathname.startsWith('/api/')) throw new InputError('预览口令不对或未登录。', 401);
+        return url; // 页面请求交给 page 显示登录页
+      }
       return localUrl(request);
     },
-    page: (request, response, pathname) => pathname === '/agent'
-      ? Promise.reject(new InputError('接口不存在。', 404))
-      : middleware
+    page: (request, response, pathname) => {
+      if (pathname === '/agent') return Promise.reject(new InputError('接口不存在。', 404));
+      if (previewKey && pathname === '/preview-login') {
+        const params = new URL(request.url, 'http://preview.local').searchParams;
+        const key = params.get('key') ?? '';
+        const next = params.get('next') ?? '/';
+        const destination = ['/', '/shop', '/shop/'].includes(next) ? next : '/';
+        const a = Buffer.from(key); const b = Buffer.from(previewKey);
+        if (a.length !== b.length || !timingSafeEqual(a, b)) return previewLoginPage(response, true, destination);
+        response.writeHead(302, {
+          ...securityHeaders, Location: destination,
+          'Set-Cookie': `${previewCookieName(request)}=${encodeURIComponent(key)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`,
+        });
+        return response.end();
+      }
+      // 预览口令整体保护（含 /shop 独立页）：未登录先输口令，登录后回跳原页。
+      // 真实对外时只公开 /shop 与下单接口，其余页面/API 继续要求口令。
+      if (previewKey && !previewAuthed(request, previewKey)) return previewLoginPage(response, false, pathname);
+      return middleware
         ? middleware(request, response)
-        : serveStatic(dist, pathname, request, response),
+        : serveStatic(dist, pathname, request, response);
+    },
   });
 }

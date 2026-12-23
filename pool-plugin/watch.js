@@ -12,6 +12,7 @@ import { poolPluginFromEnv } from './core.js';
 import {
   defaultDesiredStatePath, defaultOutboxPath, loadDesiredState, reconcileOnce,
 } from './reconcile.js';
+import { loadBuyerPoints, loadDeliveryConfig } from './delivery.js';
 
 export const defaultIntervalSeconds = 300;
 export const minIntervalSeconds = 30;
@@ -174,6 +175,8 @@ export async function pollOnce({
         desiredStatePath: reconcile.desiredStatePath, outboxPath: reconcile.outboxPath,
         autoAccept: reconcile.autoAccept, maxActions: reconcile.maxActions,
         readOnly: reconcile.readOnly, log,
+        delivery: reconcile.delivery ?? null,
+        buyerPoints: reconcile.buyerPoints ?? loadBuyerPoints(),
       });
     }
   }
@@ -215,6 +218,7 @@ export function watchConfigFromEnv(env = process.env) {
       autoAccept: env.WIFREE_WATCH_AUTO_ACCEPT !== '0',
       maxActions: maxActionsRaw,
       readOnly: env.WIFREE_READ_ONLY === '1',
+      delivery: loadDeliveryConfig(env),
     },
   };
 }

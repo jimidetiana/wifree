@@ -9,7 +9,7 @@ import { jsonRequest } from './helpers/json-request.js';
 
 function app(t) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { env: {} });
+  const desk = new Desk(store, { env: { WIFREE_GEOCODE: 'off' } });
   const request = jsonRequest(createHttpServer(desk, {}));
   t.after(() => store.close());
   async function call(path, { method = 'GET', body, status = 200 } = {}) {
@@ -39,7 +39,7 @@ test('shop is off by default, opens via wizard fields, closes without losing dat
   assert.equal(closed.name, '阿张维修铺');
 });
 
-test('shop page lists products/skills with pool id, escapes content, no external resources', async (t) => {
+test('shop page lists only products with pool id, escapes content, no external resources', async (t) => {
   const { call } = app(t);
   await call('shop', { method: 'PUT', body: {
     enabled: true, name: '<script>x</script>铺', contactType: 'email', contactValue: 'a@b.com',
@@ -56,9 +56,14 @@ test('shop page lists products/skills with pool id, escapes content, no external
   assert.match(page.filename, /^wifree-shop-\d{4}-\d{2}-\d{2}\.html$/);
   const direct = buildShopHtml({
     shop: normalizeShop({ enabled: true, name: '铺', contactType: 'email', contactValue: 'a@b.com' }),
-    items: [{ kind: 'skills', title: '修电脑', details: {}, publicationTaskId: 'pub-9' }],
+    items: [
+      { kind: 'products', title: '可乐', details: {}, publicationTaskId: 'pub-9' },
+      { kind: 'services', title: '上门保洁', details: {} },
+      { kind: 'skills', title: '修电脑', details: {} },
+    ],
   });
   assert.match(direct, /池子发布 ID：pub-9/);
+  assert.ok(!direct.includes('上门保洁') && !direct.includes('修电脑'), '服务与特长不进商店');
 });
 
 test('shop copy suggestion interface returns editable template', async (t) => {
@@ -66,4 +71,215 @@ test('shop copy suggestion interface returns editable template', async (t) => {
   const result = await call('shop/copy', { method: 'POST', body: { title: '上门维修', category: '家电', kind: 'services' } });
   assert.equal(result.source, 'template');
   assert.match(result.summary, /上门维修/);
+});
+
+async function openShopWithGoods(call) {
+  await call('shop', { method: 'PUT', body: {
+    enabled: true, name: '阿张小吃', contactType: 'email', contactValue: 'shop@example.com',
+    paymentNote: '确认订单后邮箱发收款链接',
+    delivery: {
+      center: { lat: 30.2596, lng: 120.1303, crs: 'gcj02', addressText: '幸福小区东门' },
+      tiers: [{ maxKm: 3, feeCents: 0 }, { maxKm: 5, feeCents: 500 }],
+    },
+  } });
+  const dumplings = await call('personal/products', { method: 'POST', status: 201, body: {
+    title: '手工水饺', status: 'available', details: { priceCents: 2000, stock: 3 },
+  } });
+  const repair = await call('personal/services', { method: 'POST', status: 201, body: {
+    title: '上门维修', status: 'available', details: { priceCents: 8000, unit: '次' },
+  } });
+  return { dumplings, repair };
+}
+
+test('online order: cart, delivery fee by tier, stock deducted, owner confirms/completes', async (t) => {
+  const { call } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  // 买家坐标约 1 公里内（GCJ-02），命中免配送费档。
+  const order = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 2 }],
+    customer: { name: '李四', contact: '13800000000' },
+    fulfillment: 'delivery', addressText: '幸福小区 3 栋 501',
+    point: { lat: 30.265, lng: 120.135, crs: 'gcj02' }, note: '少辣',
+  } });
+  assert.equal(order.status, 'pending');
+  assert.equal(order.knownGoodsCents, 4000);
+  assert.equal(order.delivery.status, 'calculated');
+  assert.equal(order.delivery.feeCents, 0);
+  assert.equal(order.totalCents, 4000);
+  assert.equal(order.paymentStatus, 'unpaid');
+  assert.equal(order.addressText, '幸福小区 3 栋 501');
+  const products = await call('personal/products');
+  assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 1);
+  const listed = await call('shop/orders');
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].code, order.code);
+  const confirmed = await call('shop/orders/' + order.id, { method: 'PATCH', body: { status: 'confirmed' } });
+  assert.equal(confirmed.status, 'confirmed');
+  const completed = await call('shop/orders/' + order.id, { method: 'PATCH', body: { status: 'completed' } });
+  assert.equal(completed.status, 'completed');
+  await call('shop/orders/' + order.id, { method: 'PATCH', body: { status: 'cancelled' }, status: 409 });
+});
+
+test('online order validation: closed shop, sold out, missing fields, out of range', async (t) => {
+  const { call } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  const base = {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 1 }],
+    customer: { name: '王五', contact: 'wang@example.com' },
+    fulfillment: 'delivery', addressText: '某小区 1 号',
+  };
+  await call('shop/orders', { method: 'POST', status: 400, body: { ...base, customer: { name: '', contact: 'x' } } });
+  await call('shop/orders', { method: 'POST', status: 400, body: { ...base, addressText: '' } });
+  await call('shop/orders', { method: 'POST', status: 409, body: {
+    ...base, items: [{ kind: 'products', itemId: dumplings.id, quantity: 4 }],
+  } });
+  // 约 20 公里外，超出 5 公里配送范围。
+  await call('shop/orders', { method: 'POST', status: 400, body: {
+    ...base, point: { lat: 30.44, lng: 120.13, crs: 'gcj02' },
+  } });
+  const shop = await call('shop');
+  await call('shop', { method: 'PUT', body: { ...shop, enabled: false } });
+  await call('shop/orders', { method: 'POST', status: 409, body: base });
+  assert.equal((await call('shop/orders')).length, 0);
+});
+
+test('online order: no coordinates means fee pending manual; cancel restores stock', async (t) => {
+  const { call } = app(t);
+  const { dumplings, repair } = await openShopWithGoods(call);
+  const order = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [
+      { kind: 'products', itemId: dumplings.id, quantity: 3 },
+      { kind: 'services', itemId: repair.id, quantity: 1 },
+    ],
+    customer: { name: '赵六', contact: 'zhao@example.com' },
+    fulfillment: 'delivery', addressText: '和平路 88 号',
+  } });
+  assert.equal(order.delivery.status, 'pending_manual');
+  assert.equal(order.delivery.feeCents, null);
+  assert.equal(order.totalCents, null);
+  assert.equal(order.knownGoodsCents, 14000);
+  let products = await call('personal/products');
+  assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 0);
+  const cancelled = await call('shop/orders/' + order.id, { method: 'PATCH', body: { status: 'cancelled' } });
+  assert.equal(cancelled.status, 'cancelled');
+  products = await call('personal/products');
+  assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 3);
+  await call('shop/orders/' + order.id, { method: 'PATCH', body: { status: 'confirmed' }, status: 409 });
+  await call('shop/orders/nope', { method: 'PATCH', body: { status: 'confirmed' }, status: 404 });
+});
+
+test('online order: pickup has no delivery fee and needs no address', async (t) => {
+  const { call } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  const order = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 1 }],
+    customer: { name: '钱七', contact: '13900000000' },
+    fulfillment: 'pickup',
+  } });
+  assert.equal(order.delivery.status, 'pickup');
+  assert.equal(order.delivery.feeCents, 0);
+  assert.equal(order.totalCents, 2000);
+});
+
+test('product detail: cost/invoice/batch/standard stored, validated, kept local', async (t) => {
+  const { call } = app(t);
+  const productInfo = {
+    spec: '280g/瓶', netContent: '280g', ingredients: '辣椒、菜籽油、盐',
+    storage: '阴凉干燥处', afterSales: '破损包赔', origin: '四川成都',
+    producer: '示例食品有限公司', producerLicense: 'SC12345678901234',
+    cost: { parts: [
+      { label: '进货价', cents: 800 }, { label: '运费分摊', cents: 80 }, { label: '包装', cents: 70 },
+    ] },
+    invoice: { number: 'INV-001', issuedOn: '2026-12-01', seller: '示例食品有限公司', amountCents: 475000 },
+    batches: [{ batchNo: '20261201A', producedOn: '2026-12-01', shelfLifeDays: 365, quantity: 500 }],
+    standard: { code: 'GB/T 20293-2006', name: '油辣椒', grade: '一级', meaning: '规定油辣椒的感官与理化指标。' },
+    certifications: [{ name: '质检报告', issuer: '示例检测中心', reportNo: 'QC-1' }],
+  };
+  const created = await call('personal/products', { method: 'POST', status: 201, body: {
+    title: '手工辣椒酱', category: '食品', status: 'available',
+    details: { priceCents: 1800, stock: 18, productInfo },
+  } });
+  // 成本价由构成明细合计得出
+  assert.equal(created.details.productInfo.cost.totalCents, 950);
+  assert.equal(created.details.productInfo.invoice.number, 'INV-001');
+  assert.equal(created.details.productInfo.batches[0].producedOn, '2026-12-01');
+  const listed = await call('personal/products');
+  assert.equal(listed[0].details.productInfo.standard.code, 'GB/T 20293-2006');
+
+  // 校验：成本价与明细合计不一致、坏日期、坏链接都拒绝
+  await call('personal/products', { method: 'POST', status: 400, body: {
+    title: 'x', status: 'available',
+    details: { productInfo: { cost: { totalCents: 1, parts: [{ label: '进货价', cents: 800 }] } } },
+  } });
+  await call('personal/products', { method: 'POST', status: 400, body: {
+    title: 'x', status: 'available',
+    details: { productInfo: { batches: [{ producedOn: '2026-13-01' }] } },
+  } });
+  await call('personal/products', { method: 'POST', status: 400, body: {
+    title: 'x', status: 'available',
+    details: { productInfo: { invoice: { imageUrl: 'javascript:alert(1)' } } },
+  } });
+  // 非商品不带 productInfo
+  const skill = await call('personal/skills', { method: 'POST', status: 201, body: {
+    title: '修电脑', status: 'proficient', details: { productInfo },
+  } });
+  assert.equal(skill.details.productInfo, undefined);
+});
+
+test('free payment: QR config stored, claim paid, owner confirms, states separate', async (t) => {
+  const { call } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  // 店家配置收款码（链接 + 上传 data URL）与收款人；坏链接拒绝
+  const shop = await call('shop');
+  const saved = await call('shop', { method: 'PUT', body: { ...shop, payment: {
+    wechatQr: 'https://example.com/wechat-qr.png',
+    alipayQr: 'data:image/png;base64,iVBORw0KGgo=',
+    payeeName: '张三',
+  } } });
+  assert.equal(saved.payment.payeeName, '张三');
+  assert.match(saved.payment.wechatQr, /wechat-qr/);
+  await call('shop', { method: 'PUT', status: 400, body: { ...saved, payment: { wechatQr: 'javascript:alert(1)' } } });
+
+  const order = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 1 }],
+    customer: { name: '李四', contact: '13800000000' }, fulfillment: 'pickup',
+  } });
+  assert.equal(order.paymentStatus, 'unpaid');
+  // 店家直接确认收款（顾客没点已付也行），订单状态不受影响
+  const paidDirect = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 1 }],
+    customer: { name: '王五', contact: '13900000000' }, fulfillment: 'pickup',
+  } });
+  const confirmedPay = await call('shop/orders/' + paidDirect.id,
+    { method: 'PATCH', body: { paymentStatus: 'paid' } });
+  assert.equal(confirmedPay.paymentStatus, 'paid');
+  assert.equal(confirmedPay.status, 'pending');
+  assert.ok(confirmedPay.paidAt > 0);
+  // 已收款不能取消、不能重复确认
+  await call('shop/orders/' + paidDirect.id, { method: 'PATCH', body: { status: 'cancelled' }, status: 409 });
+  await call('shop/orders/' + paidDirect.id, { method: 'PATCH', body: { paymentStatus: 'paid' }, status: 409 });
+
+  // 顾客称已付 → 店家确认已收款
+  const claimed = await call('shop/orders/' + order.id,
+    { method: 'PATCH', body: { paymentStatus: 'claimed_paid' } });
+  assert.equal(claimed.paymentStatus, 'claimed_paid');
+  assert.ok(claimed.claimedPaidAt > 0);
+  await call('shop/orders/' + order.id, { method: 'PATCH', body: { paymentStatus: 'claimed_paid' }, status: 409 });
+  const paid = await call('shop/orders/' + order.id, { method: 'PATCH', body: { paymentStatus: 'paid' } });
+  assert.equal(paid.paymentStatus, 'paid');
+
+  // 金额待确认（无坐标配送）不能称已付；未收款可取消，取消后不能付款
+  const pendingAmount = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 1 }],
+    customer: { name: '赵六', contact: 'zhao@example.com' },
+    fulfillment: 'delivery', addressText: '和平路 88 号',
+  } });
+  assert.equal(pendingAmount.totalCents, null);
+  await call('shop/orders/' + pendingAmount.id,
+    { method: 'PATCH', body: { paymentStatus: 'claimed_paid' }, status: 409 });
+  const cancelled = await call('shop/orders/' + pendingAmount.id,
+    { method: 'PATCH', body: { status: 'cancelled' } });
+  assert.equal(cancelled.paymentStatus, 'unpaid');
+  await call('shop/orders/' + pendingAmount.id,
+    { method: 'PATCH', body: { paymentStatus: 'claimed_paid' }, status: 409 });
 });

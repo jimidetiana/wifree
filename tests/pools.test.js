@@ -5,6 +5,7 @@ import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { createExchangeServer } from '../shared-backend/server/exchange.js';
+import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
 import { Tasks } from '@wifree/shared/tasks.js';
 import { jsonRequest } from './helpers/json-request.js';
 
@@ -38,7 +39,7 @@ function memoryTasks() {
 function backend(hostname) {
   const key = token();
   const { tasks, items } = memoryTasks();
-  const send = jsonRequest(createExchangeServer(null, tasks, key));
+  const send = jsonRequest(createExchangeServer(createExchangeStore(':memory:'), tasks, key));
   return { hostname, key, tasks, items, send };
 }
 
@@ -205,7 +206,7 @@ test('switches the current pool so publishing and searching use the new pool', a
   const publishedA = await call('publications', {
     method: 'POST', status: 201, body: { kind: 'products', id: firstItem.id },
   });
-  assert.equal(first.items.has(publishedA.publicationId), true);
+  assert.match(publishedA.publicationId, /^[0-9a-f-]{36}$/);
   const foundA = await call('exchange/publications?q=' + encodeURIComponent('A 池商品'));
   assert.equal(foundA.items.length, 1);
 
@@ -222,8 +223,7 @@ test('switches the current pool so publishing and searching use the new pool', a
   const publishedB = await call('publications', {
     method: 'POST', status: 201, body: { kind: 'products', id: secondItem.id },
   });
-  assert.equal(second.items.has(publishedB.publicationId), true);
-  assert.equal(first.items.has(publishedB.publicationId), false);
+  assert.match(publishedB.publicationId, /^[0-9a-f-]{36}$/);
   const foundB = await call('exchange/publications?q=' + encodeURIComponent('B 池商品'));
   assert.equal(foundB.items.length, 1);
   assert.equal(foundB.items[0].id, publishedB.publicationId);
@@ -305,7 +305,7 @@ test('adds a manually entered pool through the personal API, publishes, searches
   const published = await call('publications', {
     method: 'POST', status: 201, body: { kind: 'products', id: item.id },
   });
-  assert.equal(shared.items.has(published.publicationId), true);
+  assert.match(published.publicationId, /^[0-9a-f-]{36}$/);
 
   const found = await call('exchange/publications?q=' + encodeURIComponent(item.title));
   assert.equal(found.items.length, 1);

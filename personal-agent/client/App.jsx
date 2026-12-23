@@ -1,21 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, CircleAlert, CircleCheck, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, UserRound,
+  Bell, CircleAlert, CircleCheck, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, Store, UserRound,
 } from 'lucide-react';
 import { api } from './modules/core/index.js';
 import { AgentInboxPage } from './modules/agent-inbox/index.js';
 import { AgentEditor, DeleteEditor, NotificationEditor, ProviderEditor, ScheduleEditor } from './modules/core/index.js';
 import { useExchangeInbox } from './modules/exchange/index.js';
 import { ExchangePage, poolTabs } from './modules/exchange/index.js';
-import { AgentsPage, ConnectionsPage, InboxPage, SchedulesPage } from './modules/workspace/index.js';
-import { PersonalPage, personalTabs } from './modules/personal/index.js';
+import { AgentsPage, ConnectionsPage, GeocodeSettingsPage, InboxPage, SchedulesPage } from './modules/workspace/index.js';
+import { PersonalPage, personalTabs, shopTabs } from './modules/personal/index.js';
 import { PublicationStatusDialog } from './modules/exchange/index.js';
 import { Button, SectionTabs, UnreadCount } from './modules/core/index.js';
 import { ChatPage, RunDialog } from './modules/workspace/index.js';
+import { ShopStorefront } from './modules/shop/index.js';
 
 const sections = [
   { id: 'chat', label: '对话', icon: MessageCircle },
   { id: 'personal', label: '我的', icon: UserRound },
+  { id: 'shop', label: '店铺', icon: Store },
   { id: 'pool', label: '池子', icon: Handshake },
   { id: 'settings', label: '设置', icon: Settings2 },
 ];
@@ -24,11 +26,12 @@ const settingsTabs = [
   { id: 'agents', label: '个人 AI' },
   { id: 'schedules', label: '定时任务' },
   { id: 'agent', label: '智能体收件箱' },
+  { id: 'map', label: '地图服务' },
 ];
-const sectionTabs = { personal: personalTabs, pool: poolTabs, settings: settingsTabs };
+const sectionTabs = { personal: personalTabs, shop: shopTabs, pool: poolTabs, settings: settingsTabs };
 const legacyRoutes = {
   overview: 'chat', needs: 'personal/needs', skills: 'personal/abilities', services: 'personal/abilities',
-  products: 'personal/products', exchange: 'pool', inbox: 'pool/messages',
+  products: 'shop/products', exchange: 'pool', inbox: 'pool/messages',
   connections: 'settings/connections', agents: 'settings/agents', schedules: 'settings/schedules',
 };
 const initialState = {
@@ -45,7 +48,10 @@ const savedMessages = {
 function readHash() {
   const [name, detail] = window.location.hash.slice(1).split('/');
   if (name === 'agents' && detail) return { section: 'chat', id: detail };
-  const [section, tab] = Object.hasOwn(legacyRoutes, name) ? legacyRoutes[name].split('/') : [name, detail];
+  const legacyShopTabs = { products: 'products', shop: 'storefront', 'shop-manage': 'manage' };
+  const [section, tab] = name === 'personal' && Object.hasOwn(legacyShopTabs, detail)
+    ? ['shop', legacyShopTabs[detail]]
+    : Object.hasOwn(legacyRoutes, name) ? legacyRoutes[name].split('/') : [name, detail];
   if (Object.hasOwn(sectionTabs, section)) {
     const tabs = sectionTabs[section];
     return { section, tab: tabs.find(({ id }) => id === tab)?.id ?? tabs[0].id };
@@ -53,7 +59,7 @@ function readHash() {
   return { section: 'chat', id: section === 'chat' && detail ? detail : null };
 }
 
-function Sidebar({ section, unread }) {
+function Sidebar({ section, tab, unread }) {
   return (
     <aside className="sidebar">
       <a className="brand" href="#chat" aria-label="Agent Desk 对话">
@@ -62,11 +68,24 @@ function Sidebar({ section, unread }) {
       </a>
       <nav className="side-navigation" aria-label="工作区">
         {sections.map(({ id, label, icon: Icon }) => (
-          <a key={id} className={'nav-item' + (section === id ? ' active' : '')} href={'#' + id}
-            aria-current={section === id ? 'page' : undefined}>
-            <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
-            {id === 'pool' && <UnreadCount count={unread} />}
-          </a>
+          <div key={id} className="nav-entry">
+            <a className={'nav-item' + (section === id ? ' active' : '')} href={'#' + id}
+              aria-current={section === id ? 'page' : undefined}>
+              <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
+              {id === 'pool' && <UnreadCount count={unread} />}
+            </a>
+            {sectionTabs[id] && id !== 'pool' && id !== 'settings' && section === id && (
+              <nav className="nav-submenu" aria-label={label + '子菜单'}>
+                {sectionTabs[id].map(({ id: subId, label: subLabel, icon: SubIcon }) => (
+                  <a key={subId} href={'#' + id + '/' + subId}
+                    className={'nav-subitem' + (tab === subId ? ' active' : '')}
+                    aria-current={tab === subId ? 'page' : undefined}>
+                    <SubIcon size={15} strokeWidth={1.8} /><span>{subLabel}</span>
+                  </a>
+                ))}
+              </nav>
+            )}
+          </div>
         ))}
       </nav>
       <div className="sidebar-bottom">
@@ -87,7 +106,7 @@ function Topbar({ section, connection }) {
   );
 }
 
-export function App() {
+function WorkstationApp() {
   const [route, setRoute] = useState(readHash);
   const [state, setState] = useState(initialState);
   const currentPool = (state.pools ?? []).find((pool) => pool.id === state.currentPoolId);
@@ -223,7 +242,7 @@ export function App() {
 
   return (
     <div className="shell">
-      <Sidebar section={section} unread={unread} />
+      <Sidebar section={section} tab={tab} unread={unread} />
       <div className="main-shell">
         <Topbar section={section} connection={connection} />
         <main className="content">
@@ -235,6 +254,7 @@ export function App() {
           {section === 'chat' && <ChatPage agents={state.agents} providers={state.providers} schedules={state.schedules}
             agent={agent} exchangeEnabled={state.exchangeEnabled} {...common} />}
           {section === 'personal' && <PersonalPage key={tab} tab={tab} providers={state.providers} {...common} />}
+          {section === 'shop' && <PersonalPage key={tab} tab={tab} section="shop" tabs={shopTabs} providers={state.providers} {...common} />}
           {section === 'pool' && <ExchangePage tab={tab} inbox={inbox} unread={unread}
             state={state} refresh={refresh} flash={flash}>
             <InboxPage state={state} openRun={openRun} {...common} />
@@ -248,6 +268,7 @@ export function App() {
             {tab === 'agents' && <AgentsPage agents={state.agents} providers={state.providers} {...common} />}
             {tab === 'schedules' && <SchedulesPage state={state} {...common} />}
             {tab === 'agent' && <AgentInboxPage {...common} />}
+            {tab === 'map' && <GeocodeSettingsPage {...common} />}
           </>}
         </main>
       </div>
@@ -261,4 +282,18 @@ export function App() {
       {toast && <div className={'toast' + (toast.error ? ' toast-error' : '')} role="status"><ToastIcon size={19} /><span>{toast.message}</span></div>}
     </div>
   );
+}
+
+// 店铺独立网页：/shop 只渲染顾客店铺页，不带工作站导航，可单独分享给顾客。
+// 当前预览部署仍由预览口令在服务端整体保护；真实对外时只公开此页与下单接口，
+// 工作站其余页面和 API 继续要求口令/本地访问。
+export function App() {
+  if (window.location.pathname === '/shop' || window.location.pathname === '/shop/') {
+    return (
+      <main className="standalone-shop">
+        <ShopStorefront standalone />
+      </main>
+    );
+  }
+  return <WorkstationApp />;
 }

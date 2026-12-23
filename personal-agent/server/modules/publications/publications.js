@@ -6,6 +6,7 @@ import { formatSpacetimeWindow, normalizeSpacetime, spacetimeLocationLabel } fro
 import { callProvider } from '../providers/index.js';
 import { buildDeliveryLocation } from '../delivery/index.js';
 import { taskIdForRequest } from '@wifree/shared/tasks.js';
+import { normalizeSummary } from '@wifree/shared/pool-summary.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 
 const draftIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -142,7 +143,9 @@ async function submitPublication(tasks, item, ttlSeconds, { deliveryLocation = n
   const { kind, id, title, category, description, details, status } = item;
   const spacetime = normalizeSpacetime(details.spacetime, { required: true });
   if (!tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
-  const fields = { title, category, description, details: { ...details, spacetime } };
+  // 商品详情（成本/发票/批次/标准）只在个人端展示，发布到池子只发摘要。
+  const { productInfo: _productInfo, ...summaryDetails } = details;
+  const fields = { title, category, description, details: { ...summaryDetails, spacetime } };
   if (!personalPublications[kind].publishedStatus) fields.status = status;
   // 配送地点已在 buildDeliveryLocation 中模糊；店铺关闭或未配置时为空，不改变原有发布结构。
   const publication = { kind, id, item: fields, ...(deliveryLocation ? { locations: [deliveryLocation] } : {}) };
@@ -159,15 +162,72 @@ async function submitPublication(tasks, item, ttlSeconds, { deliveryLocation = n
   return tasks.submit({ ...submission, requestId }, publication);
 }
 
+// 个人条目 -> 池协议 v2 摘要：个人端发布与助手 pool_search/invite 同一套。
+// 摘要只带一句话、价格/预算、时间窗、带角色模糊地点与联系方式类型；
+// 商品详情（成本/发票/批次/标准）与精确地址留在个人端，不进池子。
+export function buildPoolSummary(item, { publisher, deliveryLocation = null } = {}) {
+  const spacetime = normalizeSpacetime(item.details.spacetime, { required: true });
+  const { budgetCents, priceCents, stock, unit, deadline } = item.details;
+  const role = item.kind === 'needs' ? 'destination'
+    : item.kind === 'products' && spacetime.location.mode === 'delivery' ? 'delivery' : 'service';
+  const locations = [{ role, ...spacetime.location }];
+  if (deliveryLocation && !locations.some((loc) => loc.role === 'delivery')) locations.push(deliveryLocation);
+  const extensions = { localItemId: item.id };
+  if (stock != null) extensions.stock = stock;
+  if (deadline) extensions.deadline = deadline;
+  if (item.kind === 'skills' && item.status) extensions.level = item.status;
+  return normalizeSummary({
+    kind: item.kind,
+    title: item.title,
+    // 插件自检要求一句话摘要至少 8 字：描述太短时用标题/分类补足，不编造详情。
+    summary: (() => {
+      const text = (item.description || '').trim();
+      const base = text.length >= 8 ? text
+        : [item.title, item.category, text, '详情见个人端'].filter(Boolean).join('，');
+      // 商品没填价格即面议，写进摘要过插件自检，也让买家先知道。
+      return (item.kind === 'products' && priceCents == null && !/面议/.test(base)
+        ? base + '，价格面议' : base).slice(0, 200);
+    })(),
+    category: item.category || '',
+    price: priceCents == null ? null : { amountCents: priceCents, unit: unit ?? '' },
+    budgetCents: budgetCents ?? null,
+    timeWindow: {
+      startsAt: spacetime.startsAt, endsAt: spacetime.endsAt,
+      timezone: spacetime.timezone, flexibilityMinutes: spacetime.flexibilityMinutes,
+    },
+    locations,
+    publisher,
+    // 需求单接、能力/商品不限量（库存留在个人端订单扣减）；与 v2 默认口径一致。
+    capacity: item.kind === 'needs' ? { mode: 'single' } : { mode: 'unlimited' },
+    extensions,
+  });
+}
+
 export function statusAfterPublicationExpires(item) {
   const { publishedStatus, draftStatus } = personalPublications[item.kind];
   return item.status === publishedStatus ? draftStatus : item.status;
 }
 
-export async function checkPersonalPublications(store, tasks, clock) {
+const v2PublicationId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export async function checkPersonalPublications(store, tasks, clock, poolPlugin = null) {
+  let mine = null;
   for (const [kind, { publishedStatus }] of Object.entries(personalPublications)) {
     for (const item of store.personalItems(kind)) {
       if (!item.publicationTaskId && item.status !== publishedStatus) continue;
+      // v2 发布：以池中 my-publications 为准，撤回/过期/完成都回落本地状态。
+      if (item.publicationTaskId && v2PublicationId.test(item.publicationTaskId)) {
+        if (!poolPlugin) continue;
+        if (!mine) {
+          try { mine = new Map((await poolPlugin.myPublications()).items.map((pub) => [pub.id, pub])); }
+          catch { return; }
+        }
+        const pub = mine.get(item.publicationTaskId);
+        if (!pub || ['withdrawn', 'expired', 'completed'].includes(pub.status)) {
+          store.finishPersonalPublication(item, statusAfterPublicationExpires(item), clock());
+        }
+        continue;
+      }
       const taskId = item.publicationTaskId ?? taskIdForRequest(primaryRequestId(item));
       try {
         await tasks.find(taskId);
@@ -203,7 +263,36 @@ export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlS
 
   let result;
   try {
-    result = await submitPublication(tasks, item, ttlSeconds, { deliveryLocation });
+    // 连了池子就经工作站自带的池插件核心发布 v2 摘要，与助手 pool_search/
+    // pool_invite 同一核心同一批条目；没连池子（本机 Redis）保留旧路径。
+    const poolPlugin = desk.poolPlugin();
+    if (poolPlugin) {
+      const summary = buildPoolSummary(item, {
+        publisher: desk.poolPublisher(item.kind), deliveryLocation,
+      });
+      // 去重：同一条目内容未变且池中仍开放时复用已有发布，不重复刷池。
+      const mine = await poolPlugin.myPublications().catch(() => ({ items: [] }));
+      const existing = mine.items.find((pub) => ['open', 'locked'].includes(pub.status)
+        && pub.summary.extensions?.localItemId === item.id
+        && pub.summary.title === summary.title && pub.summary.summary === summary.summary
+        && JSON.stringify(pub.summary.locations) === JSON.stringify(summary.locations)
+        && JSON.stringify(pub.summary.timeWindow) === JSON.stringify(summary.timeWindow)
+        && JSON.stringify(pub.summary.price) === JSON.stringify(summary.price));
+      if (existing) {
+        result = { created: false, publication: existing, task: { id: existing.id } };
+      } else {
+        const published = await poolPlugin.publish({
+          summary, ttlSeconds: Math.min(ttlSeconds, 30 * 24 * 3600),
+        });
+        result = {
+          created: true,
+          publication: { id: published.publicationId, status: published.status, summary: published.summary },
+          task: { id: published.publicationId },
+        };
+      }
+    } else {
+      result = await submitPublication(tasks, item, ttlSeconds, { deliveryLocation });
+    }
   } catch (error) {
     if (hasDraft && error instanceof InputError) {
       const location = kind === 'needs' ? '个人需求' : label + '列表';

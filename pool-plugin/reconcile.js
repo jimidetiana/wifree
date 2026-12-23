@@ -8,6 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { judgeDirectedContact } from './delivery.js';
 
 export function defaultDesiredStatePath(env = process.env) {
   return env.WIFREE_WATCH_DESIRED_STATE || join(homedir(), '.wifree', 'pool-desired-state.json');
@@ -108,7 +109,8 @@ export function decideInvite({ solved, capacityRemaining, capacityMode }) {
   return { decision: 'accepted', reason: '需求未解决且有名额' };
 }
 
-export function replyText({ decision, reason, publicationTitle }) {
+export function replyText({ decision, reason, publicationTitle, text }) {
+  if (text) return text;
   const title = publicationTitle ? `「${publicationTitle}」` : '';
   return decision === 'accepted'
     ? `你的联系已被接收：发布${title}已选定你，请按互换的联系方式继续对接。`
@@ -116,8 +118,8 @@ export function replyText({ decision, reason, publicationTitle }) {
 }
 
 // 结构化邮件（规格第 11 节格式）：主题 + 正文首行 JSON + 人话。
-export function buildEmailReply({ to, decision, reason, publicationId, publicationTitle }) {
-  const text = replyText({ decision, reason, publicationTitle });
+export function buildEmailReply({ to, decision, reason, publicationId, publicationTitle, text: customText }) {
+  const text = replyText({ decision, reason, publicationTitle, text: customText });
   const structured = {
     publicationId, type: 'confirm', decision, reason,
     intent: decision === 'accepted' ? '联系已接收' : '联系已取消',
@@ -144,9 +146,9 @@ function pickContact(contacts = []) {
 }
 
 // 经对方联系方式回复。返回 {channel, status}；不回显联系方式原文到日志。
-export async function sendReply({ plugin, poolId, invite, decision, reason, publicationTitle, outboxPath }) {
+export async function sendReply({ plugin, poolId, invite, decision, reason, publicationTitle, outboxPath, text: customText }) {
   const contact = pickContact(invite.contacts ?? invite.card?.contacts ?? []);
-  const text = replyText({ decision, reason, publicationTitle });
+  const text = replyText({ decision, reason, publicationTitle, text: customText });
   if (!contact) return { channel: 'none', status: 'manual', note: '邀请未带可回复联系方式，待人工/智能体处理。' };
   if (contact.type === 'agent') {
     await plugin.agentMessage({
@@ -158,7 +160,7 @@ export async function sendReply({ plugin, poolId, invite, decision, reason, publ
   }
   if (contact.type === 'email') {
     const mail = buildEmailReply({
-      to: contact.value, decision, reason,
+      to: contact.value, decision, reason, text: customText,
       publicationId: invite.publicationId, publicationTitle,
     });
     if (outboxPath) appendOutbox(outboxPath, mail);
@@ -175,7 +177,7 @@ function logAction(log, action) {
 // 返回本轮动作记录数组。readOnly 时只计划不执行、不写清单。
 export async function reconcileOnce({
   plugin, poolId = 'default', inbox, state, desiredStatePath, outboxPath,
-  autoAccept = true, maxActions = 10, readOnly = false,
+  autoAccept = true, maxActions = 10, readOnly = false, delivery = null, buyerPoints = {},
   log = console.log, now = () => Date.now(),
 } = {}) {
   const actions = [];
@@ -216,6 +218,43 @@ export async function reconcileOnce({
         capacityRemaining: pub?.capacity?.remaining ?? null,
         capacityMode: pub?.capacity?.mode ?? desired?.summary?.capacity?.mode,
       });
+    // 距离判定（配了配送配置才接）：买家精确坐标只从本地取，永不进池子。
+    // 范围内接收带距离/档位/费；超出取消说明；无地址请求补地址、不误杀（保持待处理）。
+    let replyCustomText = entry.replyText ?? null;
+    let needAddress = null;
+    if (delivery && entry.decision === 'pending' && decision === 'accepted') {
+      const buyerPoint = buyerPoints[invite.id] ?? buyerPoints[invite.publicationId] ?? invite.buyerPoint ?? null;
+      const judged = judgeDirectedContact({ shop: { delivery }, buyerPoint });
+      if (judged.decision === 'decline') {
+        decision = 'cancelled'; reason = '超出配送范围'; replyCustomText = judged.replyText;
+      } else if (judged.decision === 'accept') {
+        reason = '在配送范围内'; replyCustomText = judged.replyText;
+      } else {
+        needAddress = judged;
+      }
+    }
+    if (needAddress) {
+      if (readOnly) {
+        record({ action: 'would_request_address', poolId, inviteId: invite.id, reason: needAddress.reason, readOnly: true });
+        continue;
+      }
+      if (entry.addressRequestedAt) continue; // 已请求过，等买家补地址，不重复打扰
+      budgetLeft -= 1;
+      try {
+        const reply = await sendReply({
+          plugin, poolId, invite: entry, decision: 'need_address', reason: needAddress.reason,
+          publicationTitle: entry.publicationTitle, outboxPath, text: needAddress.replyText,
+        });
+        entry.addressRequestedAt = at;
+        entry.reply = { ...reply, at, kind: 'need_address' };
+        record({ action: 'invite_need_address', poolId, inviteId: invite.id, publicationId: invite.publicationId, reason: needAddress.reason, replyChannel: reply.channel, replyStatus: reply.status });
+      } catch (error) {
+        entry.failureCount = (entry.failureCount ?? 0) + 1;
+        entry.nextRetryAt = at + Math.min(60_000 * 2 ** entry.failureCount, 30 * 60_000);
+        record({ action: 'invite_need_address_failed', poolId, inviteId: invite.id, error: error.message, nextRetryAt: entry.nextRetryAt });
+      }
+      continue;
+    }
     if (readOnly) {
       record({ action: 'would_decide_invite', poolId, inviteId: invite.id, decision, reason, readOnly: true });
       continue;
@@ -238,12 +277,12 @@ export async function reconcileOnce({
             }).catch(() => {});
           } else throw error;
         }
-        entry.decision = decision; entry.reason = reason; entry.decidedAt = at;
+        entry.decision = decision; entry.reason = reason; entry.decidedAt = at; entry.replyText = replyCustomText;
         // 本地容量估算递减，防同轮超选。
         if (decision === 'accepted' && pub?.capacity?.remaining != null) pub.capacity.remaining -= 1;
       }
       const reply = await sendReply({
-        plugin, poolId, invite: entry, decision, reason,
+        plugin, poolId, invite: entry, decision, reason, text: replyCustomText,
         publicationTitle: entry.publicationTitle, outboxPath,
       });
       entry.reply = { ...reply, at };

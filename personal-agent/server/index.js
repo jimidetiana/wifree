@@ -63,6 +63,8 @@ async function main() {
     outboxPath: defaultOutboxPath(),
     // 端点开关持久化在本机设置里，界面保存后即时生效；环境变量强制开启。
     agentEndpoint: { enabled: () => desk.agentEndpointEnabled() },
+    // 预览部署（服务器）时设置口令，允许远程访问但全部要求口令；本地不设置。
+    previewKey: process.env.AGENT_DESK_PREVIEW_KEY || '',
   });
   server.on('error', async (error) => {
     console.error(error.code === 'EADDRINUSE' ? '本地端口已被占用。' : '无法启动本地服务。');

@@ -3,7 +3,7 @@ import {
   ArrowLeftRight, Download, Eye, Hammer, Play, RefreshCw, Send, Trash2, Upload,
 } from 'lucide-react';
 import { api } from '../core/index.js';
-import { Badge, Button, EmptyState, Field, Notice, SectionTabs, dateLabel } from '../core/index.js';
+import { Badge, Button, EmptyState, Field, Notice, dateLabel } from '../core/index.js';
 
 // 「开发」面板：让本机模型生成单文件 HTML 页面。
 // 页面只在 sandbox="allow-scripts" 的 iframe 中运行：脚本可执行，但拿不到本页数据、不能发请求。
@@ -13,7 +13,7 @@ const safetyNotes = [
   '「发布」只是本机标记，不会自动公网暴露；导出 HTML 后才由你自行决定如何托管。',
 ];
 
-export function DevPagePanel({ providers = [], tabs = [], navigate, refresh, flash }) {
+export function DevPagePanel({ providers = [], navigate, refresh, flash }) {
   const [projects, setProjects] = useState([]);
   const [detail, setDetail] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
@@ -172,7 +172,6 @@ export function DevPagePanel({ providers = [], tabs = [], navigate, refresh, fla
   return (
     <>
       <div className="section-switcher">
-        <SectionTabs section="personal" label="我的条目分类" active="dev" tabs={tabs} />
         <div className="page-actions">
           <Button icon={RefreshCw} variant="quiet" busy={busy === 'refresh'} onClick={() => void run('refresh', async () => {
             const list = await loadProjects();
