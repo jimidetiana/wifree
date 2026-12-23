@@ -138,7 +138,10 @@ export function createGatewayHandler(options = {}) {
       }
       if (response.destroyed) return;
       if (!anonymous) {
-        if (result.status === 401) {
+        // 交换密钥已在网关本地验过（expectedKey 匹配）时，上游 401 是
+        // 资源级授权问题、不是猜密钥，不计入封禁；否则正常客户端轮询
+        // 旧条目会把同 IP 的全部池流量一起封掉。无本地密钥可验时才计数。
+        if (result.status === 401 && !expectedKey) {
           if (ban.recordFailure(ip)) return reject(403, 'Temporarily banned.');
         } else if (expectedKey || (result.status >= 200 && result.status < 300)) {
           ban.recordSuccess(ip);

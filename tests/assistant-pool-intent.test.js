@@ -44,3 +44,71 @@ test('seller inbox intent judges delivery and selects via tools', async () => {
   assert.match(result.output, /已选定接受/);
   assert.deepEqual(calls.map(([name]) => name), ['delivery_judge', 'pool_manage']);
 });
+
+test('search intent mentioning 发布者 still routes to tools', async () => {
+  const calls = [];
+  const host = {
+    profile: () => ({}), listPersonal: () => [], shopOrders: () => [], shop: () => ({ enabled: false }),
+    listPools: () => ({ pools: [], currentPoolId: null }), agentInbox: () => ({ unread: 0 }),
+    listDevPages: () => [], memoryCounts: () => ({ active: 0 }), memoryContext: () => '',
+    poolSearch: async (args) => {
+      calls.push(['pool_search', args]);
+      return { items: [{ id: 'pub-2', summary: { title: '招人帮忙搬货', publisher: { name: '幸福小区小卖部' } } }] };
+    },
+    poolInvite: async (args) => { calls.push(['pool_invite', args]); return { created: true }; },
+  };
+  const result = await runChat(provider, agent,
+    [{ role: 'user', content: '帮我在池子里找搬货，找到了就定向联系发布者，留言说明我可以帮忙搬货，今天下午有空。' }],
+    null, { request: async () => { throw new Error('model should not be called'); }, publish: async () => {}, listPersonal: () => [], host });
+  assert.match(result.output, /已定向联系/);
+  assert.deepEqual(calls.map(([name]) => name), ['pool_search', 'pool_invite']);
+  assert.equal(calls[0][1].q, '搬货');
+});
+
+test('DSML tool markup from the model is executed, not leaked to the user', async () => {
+  const calls = [];
+  const host = {
+    profile: () => ({}), listPersonal: () => [], shopOrders: () => [], shop: () => ({ enabled: false }),
+    listPools: () => ({ pools: [], currentPoolId: null }), agentInbox: () => ({ unread: 0 }),
+    listDevPages: () => [], memoryCounts: () => ({ active: 0 }), memoryContext: () => '',
+    poolInvite: async (args) => { calls.push(['pool_invite', args]); return { created: true }; },
+  };
+  const dsml = '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="workstation_tool"> '
+    + '<｜｜DSML｜｜ parameter name="arguments" string="false">'
+    + '{"name": "pool_invite", "args": {"publicationId": "pub-2", "message": "我可以帮忙搬货。"}}'
+    + '</｜｜DSML｜｜ parameter> </｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>';
+  const replies = [dsml, '已定向联系发布者，等对方选定。'];
+  const result = await runChat({ ...provider, endpoint: 'http://model.test/v1/chat/completions', headers: {}, method: 'POST' }, agent,
+    [{ role: 'user', content: '联系一下刚才那条搬货需求的发布者。' }],
+    null, {
+      request: async () => Response.json({ choices: [{ message: { content: replies.shift() } }] }),
+      publish: async () => {}, listPersonal: () => [], host,
+    });
+  assert.deepEqual(calls.map(([name]) => name), ['pool_invite']);
+  assert.equal(calls[0][1].publicationId, 'pub-2');
+  assert.match(result.output, /已定向联系/);
+  assert.ok(!result.output.includes('DSML'));
+});
+
+test('DSML split name/arguments parameters are executed too', async () => {
+  const calls = [];
+  const host = {
+    profile: () => ({}), listPersonal: () => [], shopOrders: () => [], shop: () => ({ enabled: true }),
+    listPools: () => ({ pools: [], currentPoolId: null }), agentInbox: () => ({ unread: 0 }),
+    listDevPages: () => [], memoryCounts: () => ({ active: 0 }), memoryContext: () => '',
+    listPersonal: (kind) => { calls.push(['list_items', kind]); return []; },
+  };
+  const dsml = '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="workstation_tool">\n'
+    + '<｜｜DSML｜｜ parameter name="arguments" string="false">{"kind": "products"}</｜｜DSML｜｜ parameter>\n'
+    + '<｜｜DSML｜｜ parameter name="name" string="true">list_items</｜｜DSML｜｜ parameter>\n'
+    + '</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>';
+  const replies = [dsml, '商品清单为空。'];
+  const result = await runChat({ ...provider, endpoint: 'http://model.test/v1/chat/completions', headers: {}, method: 'POST' }, agent,
+    [{ role: 'user', content: '列一下我的商品。' }],
+    null, {
+      request: async () => Response.json({ choices: [{ message: { content: replies.shift() } }] }),
+      publish: async () => {}, listPersonal: () => [], host,
+    });
+  assert.ok(calls.some(([name, kind]) => name === 'list_items' && kind === 'products'));
+  assert.ok(!result.output.includes('DSML'));
+});
