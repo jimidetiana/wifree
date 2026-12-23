@@ -129,6 +129,32 @@ const schema = `
   CREATE INDEX IF NOT EXISTS memories_by_status ON memories(status, updatedAt DESC);
   -- 全文检索：trigram 分词支持中文子串（3 字以上），短词由 LIKE 兜底（见 memory 模块）。
   CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(content, tokenize = 'trigram');
+  -- 需求协商（docs/need-conversation.md）：消息本体只存双方个人端，
+  -- 池子只挂 conversation 信号。分支一行，消息带 seq + 哈希链双边对账。
+  CREATE TABLE IF NOT EXISTS negotiation_branches (
+    branchId TEXT PRIMARY KEY,
+    threadId TEXT NOT NULL,
+    role TEXT NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'invited',
+    data TEXT NOT NULL,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS negotiation_branches_by_thread ON negotiation_branches(threadId, updatedAt);
+  CREATE TABLE IF NOT EXISTS negotiation_messages (
+    id TEXT PRIMARY KEY,
+    branchId TEXT NOT NULL REFERENCES negotiation_branches(branchId),
+    seq INTEGER NOT NULL,
+    fromRole TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    prevHash TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    sentAt INTEGER NOT NULL,
+    UNIQUE(branchId, seq)
+  );
+  CREATE INDEX IF NOT EXISTS negotiation_messages_by_branch ON negotiation_messages(branchId, seq);
 `;
 
 function privateStorage(key) {
@@ -602,6 +628,40 @@ export function createStore(filename, key) {
     memoryCounts() {
       const rows = db.prepare('SELECT status, count(*) AS total FROM memories GROUP BY status').all();
       return Object.fromEntries(rows.map(({ status, total }) => [status, total]));
+    },
+    // ---- 需求协商分支/消息（个人端双边记录，池中无原文）----
+    negotiationBranch(branchId) {
+      const row = db.prepare('SELECT * FROM negotiation_branches WHERE branchId = ?').get(branchId);
+      return row && { ...JSON.parse(row.data), branchId: row.branchId, threadId: row.threadId, role: row.role, stage: row.stage, createdAt: row.createdAt, updatedAt: row.updatedAt };
+    },
+    negotiationBranches(threadId) {
+      const rows = threadId
+        ? db.prepare('SELECT * FROM negotiation_branches WHERE threadId = ? ORDER BY createdAt').all(threadId)
+        : db.prepare('SELECT * FROM negotiation_branches ORDER BY updatedAt DESC LIMIT 100').all();
+      return rows.map((row) => ({ ...JSON.parse(row.data), branchId: row.branchId, threadId: row.threadId, role: row.role, stage: row.stage, createdAt: row.createdAt, updatedAt: row.updatedAt }));
+    },
+    saveNegotiationBranch(branch) {
+      const { branchId, threadId, role, stage, createdAt, updatedAt, ...data } = branch;
+      db.prepare(`INSERT INTO negotiation_branches (branchId, threadId, role, stage, data, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(branchId) DO UPDATE SET stage = excluded.stage, data = excluded.data, updatedAt = excluded.updatedAt`)
+        .run(branchId, threadId, role, stage, JSON.stringify(data), createdAt, updatedAt);
+      return this.negotiationBranch(branchId);
+    },
+    negotiationMessages(branchId) {
+      return db.prepare('SELECT * FROM negotiation_messages WHERE branchId = ? ORDER BY seq').all(branchId)
+        .map((row) => ({
+          id: row.id, branchId: row.branchId, seq: row.seq, from: row.fromRole, type: row.type,
+          payload: JSON.parse(row.payload), note: row.note, prevHash: row.prevHash, hash: row.hash, sentAt: row.sentAt,
+        }));
+    },
+    insertNegotiationMessage(message) {
+      const inserted = db.prepare(`INSERT INTO negotiation_messages
+        (id, branchId, seq, fromRole, type, payload, note, prevHash, hash, sentAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING RETURNING id`)
+        .get(message.id, message.branchId, message.seq, message.from, message.type,
+          JSON.stringify(message.payload), message.note ?? '', message.prevHash, message.hash, message.sentAt);
+      return { created: Boolean(inserted), duplicate: !inserted };
     },
     appSetting(key) {
       return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;

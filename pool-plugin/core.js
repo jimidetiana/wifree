@@ -89,6 +89,7 @@ export function createPoolClient({ url, key, token, name }, request = fetch) {
       update: (id, body) => call('exchange/v2/publications/' + encodeURIComponent(id), { method: 'PATCH', body }),
       invite: (body) => post('exchange/v2/invites', body),
       inbox: () => call('exchange/v2/inbox'),
+      conversationSignal: (id, signal) => call('exchange/v2/publications/' + encodeURIComponent(id) + '/conversation', { method: 'PATCH', body: signal }),
     },
   };
 }

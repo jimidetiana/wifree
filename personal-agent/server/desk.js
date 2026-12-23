@@ -31,6 +31,7 @@ import {
 import { normalizeProfile, parseProfile, profileContacts } from './modules/profile/index.js';
 import { createMemory } from './modules/memory/index.js';
 import { normalizeContactCard } from '@wifree/shared/pool-summary.js';
+import { createNegotiationService } from './modules/negotiation/index.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
@@ -63,6 +64,7 @@ export class Desk {
   #defaultExchange;
   #defaultTasks;
   #poolPlugins = new Map();
+  #negotiation = null;
   #clientName;
 
   constructor(store, { clock = Date.now, request = fetch, tasks, exchange, desiredStatePath, env = process.env, clientName: name } = {}) {
@@ -172,8 +174,107 @@ export class Desk {
     return {
       name,
       profileUrl: profile.website || null,
-      contacts: profileContacts(profile),
+      contacts: this.poolContacts(profile),
     };
+  }
+
+  // 对外智能体地址：AGENT_DESK_PUBLIC_URL（预览/自有服务器）+ /agent。
+  // 协商消息经此签名直连；未配置时协商降级为不可直连（明确报错不假装）。
+  publicAgentUrl() {
+    const base = (this.env.AGENT_DESK_PUBLIC_URL || '').replace(/\/$/, '');
+    return base ? base + '/agent' : '';
+  }
+
+  // 联系方式 = 个人信息邮箱/网站 + 智能体地址（开启端点且有对外地址时）。
+  // 公开摘要只标类型；邀请成立互换智能体地址供协商直连，邮箱选定后互换。
+  poolContacts(profile = this.profile()) {
+    const contacts = profileContacts(profile);
+    const agentUrl = this.publicAgentUrl();
+    if (agentUrl && this.agentEndpointEnabled()) {
+      contacts.push({ type: 'agent', value: agentUrl, publicKey: this.store.agentIdentity().publicKey });
+    }
+    return contacts;
+  }
+
+  // 需求协商服务（同一条需求多 AI 沟通）：懒构造，依赖收拢在此注入。
+  negotiationService() {
+    if (this.#negotiation) return this.#negotiation;
+    const desk = this;
+    this.#negotiation = createNegotiationService({
+      store: this.store,
+      clock: this.clock,
+      request: this.request,
+      identityName: () => desk.poolIdentityName(),
+      publicAgentUrl: () => desk.publicAgentUrl(),
+      poolClient: () => desk.poolPlugin()?.client() ?? null,
+      inviteToPublication: async (publicationId, message) => {
+        const profile = desk.profile();
+        const card = normalizeContactCard({
+          name: desk.poolIdentityName(),
+          profileUrl: profile.website || undefined,
+          contacts: desk.poolContacts(profile),
+          intro: profile.bio,
+          areaLabel: profile.region,
+        });
+        return desk.#requirePoolPlugin().invite({ publicationId, card, message });
+      },
+      selectInvite: (publicationId, inviteId) =>
+        desk.#requirePoolPlugin().myPublications({ action: 'select', publicationId, inviteId }),
+      declineInvite: (publicationId, inviteId) =>
+        desk.#requirePoolPlugin().myPublications({ action: 'decline', publicationId, inviteId }),
+      publicationMeta: (publicationId) => {
+        const item = desk.allPersonalItems().find((entry) => entry.publicationTaskId === publicationId);
+        if (!item) return null;
+        return {
+          title: item.title,
+          budgetCents: item.details?.budgetCents ?? item.details?.priceCents ?? null,
+        };
+      },
+      // 成交生成订单草稿/约定单：进既有订单流（待确认→…），金额=成交价，
+      // 备注标明协商来源；付款仍走收款码直达，协商层不碰资金。
+      createOrderDraft: (branch, agreedPriceCents) => {
+        const now = desk.clock();
+        const id = randomUUID();
+        const order = {
+          id,
+          code: id.replace(/-/g, '').slice(0, 8).toUpperCase(),
+          status: 'pending',
+          source: 'negotiation',
+          negotiation: { threadId: branch.threadId, branchId: branch.branchId },
+          items: [{
+            kind: 'products', itemId: branch.threadId, title: branch.title || '协商成交',
+            unit: '', unitPriceCents: agreedPriceCents, quantity: 1,
+            subtotalCents: agreedPriceCents,
+          }],
+          customer: { name: branch.peerName || '协商对方', contact: '' },
+          fulfillment: 'delivery',
+          addressText: '',
+          point: null,
+          note: '需求协商成交自动生成订单草稿（' + branch.title + '），请核对配送与付款。',
+          knownGoodsCents: agreedPriceCents ?? 0,
+          hasUnpriced: agreedPriceCents == null,
+          delivery: { status: 'pending_manual', feeCents: null, distanceKm: null, tierMaxKm: null },
+          totalCents: null,
+          paymentStatus: 'unpaid',
+          claimedPaidAt: null,
+          paidAt: null,
+          paymentNote: desk.shop().paymentNote ?? '',
+          createdAt: now,
+          updatedAt: now,
+        };
+        desk.#saveShopOrders(appendShopOrder(desk.shopOrders(), order));
+        return order;
+      },
+    });
+    return this.#negotiation;
+  }
+
+  negotiate(args) {
+    return this.negotiationService().negotiate(args ?? {});
+  }
+
+  receiveNegotiation(envelope) {
+    return this.negotiationService().receive(envelope);
   }
 
 
@@ -336,12 +437,13 @@ export class Desk {
             ? { inviteId: field(args.inviteId, '邀请编号', 64, { required: true }) } : {}),
         });
       },
+      negotiate: (args) => desk.negotiate(args),
       poolInvite: (args) => {
         const profile = desk.profile();
         const card = normalizeContactCard({
           name: desk.poolIdentityName(),
           profileUrl: profile.website || undefined,
-          contacts: profileContacts(profile),
+          contacts: desk.poolContacts(profile),
           intro: profile.bio,
           areaLabel: profile.region,
           ...(args.card ?? {}),
@@ -803,6 +905,7 @@ export class Desk {
         },
       },
       summary: pub.summary,
+      conversation: pub.conversation ?? null,
     });
     const normalizeInvite = (invite, direction) => ({
       id: invite.id,
@@ -876,7 +979,7 @@ export class Desk {
           const card = normalizeContactCard({
             name: desk.poolIdentityName(),
             profileUrl: profile.website || undefined,
-            contacts: profileContacts(profile),
+            contacts: desk.poolContacts(profile),
             intro: profile.bio,
             areaLabel: profile.region,
           });

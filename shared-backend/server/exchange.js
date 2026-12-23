@@ -9,6 +9,7 @@ import { haversineKm, isUnixMillis, matchesSpacetime, regionCodePattern } from '
 import { taskRoutes } from '@wifree/shared/tasks.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 import { normalizeContactCard, normalizeSummary, poolRules } from '@wifree/shared/pool-summary.js';
+import { normalizeConversationSignal } from '@wifree/shared/negotiation.js';
 
 function peerAuthorization(key) {
   if (!tokenPattern.test(key)) throw new Error('共享需求后台密钥应为 64 位小写十六进制字符。');
@@ -230,7 +231,8 @@ const v2Errors = {
   not_reopenable: ['当前状态不能重新开放。', 409],
   bad_action: ['不支持的操作。', 400],
   self: ['不能邀请自己的发布。', 409],
-  invite_full: ['该发布待处理邀请已满（5 个），请稍后再试。', 409],
+  invite_full: ['该发布待处理邀请已满（8 个分支上限），请稍后再试。', 409],
+  not_participant: ['只有发布者与协商参与者能更新 conversation 信号。', 403],
 };
 
 export function createExchangeServer(store, tasks, key) {
@@ -272,6 +274,12 @@ export function createExchangeServer(store, tasks, key) {
       if (result.error) throw new InputError(...(v2Errors[result.error] ?? ['邀请失败。', 409]));
       return result;
     }, (result) => result.created ? 201 : 200),
+    v2('PATCH', /^\/api\/exchange\/v2\/publications\/([0-9a-f-]{36})\/conversation$/, (id, body, { actor }) => {
+      const signal = normalizeConversationSignal(body);
+      const result = store.v2.conversationSignal(id, actor.id, signal);
+      if (result.error) throw new InputError(...(v2Errors[result.error] ?? ['信号更新失败。', 409]));
+      return result;
+    }),
     v2('GET', /^\/api\/exchange\/v2\/inbox$/, (_, _b, { actor }) => {
       const inbox = store.v2.inbox(actor.id);
       inbox.myPublications = inbox.myPublications.map(({ publisherId, ...rest }) => rest);

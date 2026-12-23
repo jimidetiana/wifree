@@ -13,6 +13,7 @@ import { routes as delivery } from './delivery/routes.js';
 import { routes as dev_pages } from './dev-pages/routes.js';
 import { routes as profile } from './profile/routes.js';
 import { routes as memory } from './memory/routes.js';
+import { routes as negotiation } from './negotiation/routes.js';
 
 export const moduleRoutes = [
   { name: 'core', routes: core },
@@ -29,6 +30,7 @@ export const moduleRoutes = [
   { name: 'dev-pages', routes: dev_pages },
   { name: 'profile', routes: profile },
   { name: 'memory', routes: memory },
+  { name: 'negotiation', routes: negotiation },
 ];
 
 export function allModuleRoutes(desk, ctx) {
