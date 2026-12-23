@@ -206,7 +206,7 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.3.1' },
+          serverInfo: { name: 'wifree-pool-plugin', version: '0.3.2' },
           instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一，摘要只标类型选定后互换原文；默认免确认但有约束限额；选定后互换联系方式经邮箱/网站/智能体地址联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }

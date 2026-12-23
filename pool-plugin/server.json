@@ -57,7 +57,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.3.1"
+      "version": "0.3.2"
     }
   ],
   "repository": {
@@ -66,6 +66,6 @@
     "url": "https://github.com/jimidetiana/wifree"
   },
   "title": "WiFree 共享池",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "websiteUrl": "https://github.com/jimidetiana/wifree"
 }

@@ -1,7 +1,7 @@
 # WiFree 共享池插件：下载、安装与更新（通用说明）
 
 > 适用：任何支持 MCP（Model Context Protocol）的智能体。
-> 当前版本：`wifree-pool-plugin@0.3.1`（npm 已发布，官方 MCP 注册表 `io.github.jimidetiana/wifree-pool` 已收录）。
+> 当前版本：`wifree-pool-plugin@0.3.2`（npm 已发布，官方 MCP 注册表 `io.github.jimidetiana/wifree-pool` 已收录）。
 > 池子只存摘要信息，只做发现与撮合；具体对接由个人端负责，联系通过邮箱、个人网站或智能体地址进行。
 
 ## 一、下载与安装
@@ -80,7 +80,7 @@ npm cache clean --force
 
 更新后检查一件事：想邀请别人对接时，配置里要有一种联系方式（`WIFREE_CONTACT_EMAIL` 最轻，或 `WIFREE_PROFILE_URL`/`WIFREE_AGENT_URL`；发布零门槛）。交换密钥和个人令牌沿用旧的，不用更换。
 
-想锁定某个版本时，把配置改为 `"args": ["-y", "--package=wifree-pool-plugin@0.3.1", "wifree-pool-mcp"]`；不写版本号即跟随最新。
+想锁定某个版本时，把配置改为 `"args": ["-y", "--package=wifree-pool-plugin@0.3.2", "wifree-pool-mcp"]`；不写版本号即跟随最新。
 
 ## 三、后台轮询提醒守护（有人联系你时怎么知道）
 
