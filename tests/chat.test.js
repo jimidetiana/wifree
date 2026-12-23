@@ -70,7 +70,7 @@ test('asks for missing service details and turns the next chat message into a re
   assert.match(second.output, /确认发布/);
   assert.equal(desk.agentRuns(agent.id).at(-1).chatAction.draft.id, second.chatAction.draft.id);
   assert.equal(requests[0].temperature, 0);
-  assert.match(requests[0].messages[0].content, /称呼我为用户[\s\S]*Agent Desk[\s\S]*发布服务[\s\S]*上轮在收集服务资料/);
+  assert.match(requests[0].messages[0].content, /外层封装[\s\S]*主人补充设定[\s\S]*称呼我为用户[\s\S]*Agent Desk[\s\S]*发布服务[\s\S]*上轮在收集服务资料/);
   assert.match(requests[0].messages[0].content, /publish_personal_item/);
   assert.match(requests[0].messages[0].content, /具体到时刻[\s\S]*不要编造经纬度[\s\S]*待确认/);
   assert.equal(requests[0].messages[1].content, '请帮我发布一个服务');
@@ -254,7 +254,7 @@ test('keeps ordinary chat and noninteractive runs intact and allows ending a pub
   assert.match(cancelled.output, /取消/);
   assert.equal(requests.length, 4);
   await send('发布服务', false);
-  assert.equal(requests.at(-1).messages[0].content, '称呼我为用户。');
+  assert.match(requests.at(-1).messages[0].content, /外层封装[\s\S]*主人补充设定\n称呼我为用户。$/);
 });
 
 test('accepts a plain draft from a prompt-only custom model and rejects incomplete model fields', async (t) => {

@@ -24,6 +24,7 @@ cpSync(join(pluginDir, 'mcp-server.js'), join(outDir, 'mcp-server.js'));
 chmodSync(join(outDir, 'mcp-server.js'), 0o755);
 cpSync(join(pluginDir, 'watch.js'), join(outDir, 'watch.js'));
 cpSync(join(pluginDir, 'reconcile.js'), join(outDir, 'reconcile.js'));
+cpSync(join(pluginDir, 'delivery.js'), join(outDir, 'delivery.js'));
 chmodSync(join(outDir, 'watch.js'), 0o755);
 cpSync(join(pluginDir, 'README.md'), join(outDir, 'README.md'));
 cpSync(join(pluginDir, 'SKILL.md'), join(outDir, 'SKILL.md'));
@@ -45,8 +46,8 @@ writeFileSync(join(outDir, 'package.json'), JSON.stringify({
   bugs: { url: 'https://github.com/jimidetiana/wifree/issues' },
   engines: pkg.engines,
   bin: { 'wifree-pool-mcp': './mcp-server.js', 'wifree-pool-watch': './watch.js' },
-  exports: { './core.js': './core.js', './mcp-server.js': './mcp-server.js', './watch.js': './watch.js', './reconcile.js': './reconcile.js' },
-  files: ['core.js', 'mcp-server.js', 'watch.js', 'reconcile.js', 'vendor/', 'README.md', 'SKILL.md', 'LICENSE', 'server.json', 'mcp-config.example.json'],
+  exports: { './core.js': './core.js', './mcp-server.js': './mcp-server.js', './watch.js': './watch.js', './reconcile.js': './reconcile.js', './delivery.js': './delivery.js' },
+  files: ['core.js', 'mcp-server.js', 'watch.js', 'reconcile.js', 'delivery.js', 'vendor/', 'README.md', 'SKILL.md', 'LICENSE', 'server.json', 'mcp-config.example.json'],
   publishConfig: { access: 'public' },
 }, null, 2) + '\n');
 
@@ -68,7 +69,7 @@ writeFileSync(join(outDir, 'mcp-config.example.json'), JSON.stringify({
   },
 }, null, 2) + '\n');
 
-const manifest = ['core.js', 'mcp-server.js', 'watch.js', 'reconcile.js', 'package.json', 'README.md', 'SKILL.md',
+const manifest = ['core.js', 'mcp-server.js', 'watch.js', 'reconcile.js', 'delivery.js', 'package.json', 'README.md', 'SKILL.md',
   'mcp-config.example.json', 'LICENSE', 'server.json', ...vendorModules.map((n) => 'vendor/' + n)];
 // vendor 是打包时从 @wifree/shared 同一源生成的产物，不是手工副本；清单带源文件哈希，漂移可查。
 const vendorHashes = vendorModules.map((n) => {

@@ -4,11 +4,21 @@ import { randomUUID } from 'node:crypto';
 import { field, InputError } from '@wifree/shared/validation.js';
 import { normalizePoint } from './geo.js';
 
+const emptyCoord = (value) => value == null || (typeof value === 'string' && value.trim() === '');
+
 export function normalizeAddress(input = {}, { id } = {}) {
   const body = input ?? {};
-  const point = normalizePoint(
-    { lat: body.lat, lng: body.lng, crs: body.crs }, '地址坐标',
-  );
+  // 经纬度可选填：都留空可保存（lat/lng 为 null）；只填一个或格式错误才报错。
+  let point;
+  if (emptyCoord(body.lat) && emptyCoord(body.lng)) {
+    point = { lat: null, lng: null, crs: body.crs === 'wgs84' ? 'wgs84' : 'gcj02' };
+  } else if (emptyCoord(body.lat) || emptyCoord(body.lng)) {
+    throw new InputError('地址坐标经纬度要么都填、要么都留空。');
+  } else {
+    point = normalizePoint(
+      { lat: Number(body.lat), lng: Number(body.lng), crs: body.crs }, '地址坐标',
+    );
+  }
   const addressId = id ?? field(body.id, '地址编号', 64) ?? randomUUID();
   return {
     id: addressId || randomUUID(),
@@ -17,6 +27,10 @@ export function normalizeAddress(input = {}, { id } = {}) {
     lat: point.lat,
     lng: point.lng,
     crs: point.crs,
+    // 坐标来源：manual 手填 / amap / nominatim 自动解析；解析失败原因也留痕，
+    // 界面据此提示「已自动定位」或「解析失败可手填」。无坐标时为空。
+    geocodeSource: point.lat == null ? '' : (field(body.geocodeSource, '坐标来源', 20) || 'manual'),
+    formattedAddress: field(body.formattedAddress, '解析地址', 300),
   };
 }
 
@@ -39,7 +53,7 @@ export function buildContactAddressPayload(address) {
     addressId: normalized.id,
     label: normalized.label,
     addressText: normalized.addressText,
-    point: { lat: normalized.lat, lng: normalized.lng, crs: normalized.crs },
+    point: normalized.lat == null ? null : { lat: normalized.lat, lng: normalized.lng, crs: normalized.crs },
     text: [normalized.label, normalized.addressText].filter(Boolean).join(' '),
     note: '精确地址只经选定后的联系方式发送给卖家个人端；池子只保留模糊位置。',
   };

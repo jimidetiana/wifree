@@ -23,7 +23,12 @@ export function ShowcasePanel() {
   }, []);
 
   useEffect(() => {
-    void generate('');
+    // 联系方式默认复用个人信息里的邮箱/网址，可改。
+    api('profile').then((profile) => {
+      const value = profile.email || profile.website || '';
+      setContact(value);
+      void generate(value);
+    }).catch(() => void generate(''));
   }, [generate]);
 
   function download() {

@@ -11,7 +11,7 @@ import { Badge, Button, dateLabel, EmptyState, Field, Modal, Notice, PageHeader,
 
 export const poolTabs = [
   { id: 'publications', label: '共享条目' },
-  { id: 'messages', label: '对接消息' },
+  { id: 'messages', label: '定向联系' },
   { id: 'reconcile', label: '对账与发件' },
 ];
 
@@ -41,7 +41,7 @@ function PublicationsPanel({ self, contacts, invite, openContact }) {
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
   const kinds = type === 'abilities' ? ['skills', 'services'] : [type];
-  const existing = new Map(contacts.filter(({ requester }) => requester.id === self.id)
+  const existing = new Map(contacts.filter((c) => c.direction === 'sent' || c.requester.id === self.id)
     .map((contact) => [contact.publicationId, contact]));
 
   function apply(event) {
@@ -137,8 +137,15 @@ function PublicationResults({ kind, query, groupTitle, self, existing, invite, o
             <p className="muted">{task.publisher.name} · {dateLabel(task.createdAt)}{price != null && ' · ' + formatCents(price) + ' 元'}</p>
             {(item.category || timeWindow || place) && <p className="muted">{[item.category, timeWindow, place].filter(Boolean).join(' · ')}</p>}
             {item.description && <p className="exchange-description">{item.description}</p>}
-            {task.publisher.id === self.id ? <Badge label="我发布的" tone="green" />
-              : current ? <Button variant="secondary" icon={ArrowRight} onClick={() => openContact(current)}>查看对接</Button>
+            {(task.isMine || task.publisher.id === self.id) ? (
+              <span className="exchange-row">
+                <Badge label="我发布的" tone="green" />
+                {task.protocolVersion === 2 && <Button variant="quiet" onClick={async () => {
+                  await api('exchange/publications/' + task.id + '/withdraw', { method: 'POST', body: {} });
+                  setRequest({ ...request });
+                }}>撤回</Button>}
+              </span>
+            ) : current ? <Button variant="secondary" icon={ArrowRight} onClick={() => openContact(current)}>查看对接</Button>
                 : <Button variant="secondary" icon={Mail} onClick={() => invite(task)}>联系发布者</Button>}
           </article>
         );
@@ -168,7 +175,7 @@ function InviteDialog({ publication, onClose, onInvited }) {
         });
       }}>
         <div className="dialog-body fields">
-          <Field label="联系留言" hint="发布者同意后，双方可以继续聊天。">
+          <Field label="联系留言" hint="附上你的个人信息卡；发布者选定后互换联系方式，直接对接。">
             <textarea required autoFocus rows={4} maxLength={exchangeMessageLimit} value={message}
               onChange={(event) => setMessage(event.target.value)} />
           </Field>
@@ -196,7 +203,7 @@ function ContactDialog({ initial, self, onClose, onUpdated, onRead }) {
   const clientMessageId = useRef(null);
   const thread = useRef(null);
   const resource = 'exchange/contacts/' + initial.id;
-  const isPublisher = contact.publisher.id === self.id;
+  const isPublisher = contact.direction === 'received' || contact.publisher.id === self.id;
   const accepted = contact.acceptedAt != null;
   const other = isPublisher ? contact.requester : contact.publisher;
   const close = () => { if (!busy) onClose(); };
@@ -248,6 +255,15 @@ function ContactDialog({ initial, self, onClose, onUpdated, onRead }) {
     if (thread.current) thread.current.scrollTop = thread.current.scrollHeight;
   }, [messages.length]);
 
+  function decline() {
+    if (busy) return;
+    void perform('decline', async () => {
+      const updated = await api(resource + '/decline', { method: 'POST', body: {} });
+      setContact(updated);
+      onUpdated(updated);
+    });
+  }
+
   function accept() {
     if (busy) return;
     void perform('accept', async () => {
@@ -275,7 +291,9 @@ function ContactDialog({ initial, self, onClose, onUpdated, onRead }) {
     <Modal title={contact.title} description={'与 ' + other.name + ' 的对接'} onClose={close}>
       <div className="dialog-body fields">
         <div className="exchange-row">
-          <Badge label={accepted ? '已同意' : '待发布者同意'} tone={accepted ? 'green' : 'neutral'} />
+          <Badge label={contact.protocolVersion === 2
+            ? ({ pending: '待选定', selected: '已选定', expired: '已失效' }[contact.status] ?? contact.status)
+            : accepted ? '已同意' : '待发布者同意'} tone={accepted ? 'green' : 'neutral'} />
           <code className="exchange-id" title="对接 ID">{contact.id}</code>
         </div>
         <div className="exchange-thread" ref={thread} role="log" aria-label="对接消息">
@@ -289,7 +307,18 @@ function ContactDialog({ initial, self, onClose, onUpdated, onRead }) {
         <Notice message={error} />
         <Notice {...feedback} />
       </div>
-      {accepted ? (
+      {contact.protocolVersion === 2 ? (
+        <div className="dialog-footer">
+          <span className="muted">{accepted
+            ? '已选定，联系方式已互换，请经邮箱/个人网站/智能体地址直接联系。'
+            : contact.status === 'pending' && isPublisher ? '选定后互换联系方式并占用名额。' : '等待发布者选定。'}</span>
+          <Button variant="quiet" onClick={close}>关闭</Button>
+          {isPublisher && contact.status === 'pending' && <>
+            <Button variant="quiet" busy={busy === 'decline'} disabled={Boolean(busy)} onClick={decline}>婉拒</Button>
+            <Button icon={Check} busy={busy === 'accept'} disabled={Boolean(busy)} onClick={accept}>选定</Button>
+          </>}
+        </div>
+      ) : accepted ? (
         <form className="dialog-footer exchange-composer" onSubmit={send}>
           <textarea aria-label="对接消息" placeholder="输入消息…" maxLength={exchangeMessageLimit} rows={2}
             value={message} disabled={Boolean(busy)} onChange={(event) => {
@@ -340,15 +369,17 @@ export function ExchangePage({ tab, inbox, unread, children, state, refresh, fla
         {self && shared && <PublicationsPanel self={self} contacts={contacts} invite={setInvitation} openContact={setSelected} />}
         {self && !shared && !reconcileTab && (
           <section className="panel exchange-panel">
-            <div className="panel-heading"><h2>联系与消息</h2></div>
+            <div className="panel-heading"><h2>定向联系</h2></div>
             {!contacts.length && <EmptyState icon={Mail} title="暂无联系请求" compact />}
             {contacts.map((contact) => {
-              const incoming = contact.publisher.id === self.id;
+              const incoming = contact.direction === 'received' || contact.publisher.id === self.id;
               return (
                 <button type="button" className="exchange-contact" key={contact.id} onClick={() => setSelected(contact)}>
                   <span><strong>{contact.title}</strong><small>{incoming ? contact.requester.name + ' 发来请求' : '发给 ' + contact.publisher.name} · {dateLabel(contact.createdAt)}</small></span>
                   <span className="exchange-contact-status">
-                    <Badge label={contact.acceptedAt == null ? '待同意' : '已同意'} tone={contact.acceptedAt == null ? 'neutral' : 'green'} />
+                    <Badge label={contact.protocolVersion === 2
+                      ? ({ pending: '待选定', selected: '已选定', expired: '已失效' }[contact.status] ?? contact.status)
+                      : contact.acceptedAt == null ? '待同意' : '已同意'} tone={contact.acceptedAt == null ? 'neutral' : 'green'} />
                     <UnreadCount count={counts.get(contact.id)} />
                   </span>
                 </button>

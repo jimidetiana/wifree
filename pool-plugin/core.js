@@ -147,7 +147,7 @@ function toSummary(input, { kind, abilityType, profile }) {
 
 // selftest 钩子：检查项随发布内容/类型变化，可注册扩展。
 const builtinHooks = [
-  (summary) => summary.kind === 'products' && !summary.price
+  (summary) => summary.kind === 'products' && !summary.price && !/面议/.test(summary.summary)
     ? { name: 'content:price', ok: false, detail: '商品未填价格', hint: '补 price.amountCents，或在摘要里说明面议。' } : null,
   (summary) => summary.locations.some((l) => l.mode !== 'online' && l.latitude == null)
     ? { name: 'content:location', ok: false, detail: '线下地点缺坐标', hint: '请用户提供经纬度，不要编造。' } : null,

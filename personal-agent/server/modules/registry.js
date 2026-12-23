@@ -11,6 +11,8 @@ import { routes as pools } from './pools/routes.js';
 import { routes as shop } from './shop/routes.js';
 import { routes as delivery } from './delivery/routes.js';
 import { routes as dev_pages } from './dev-pages/routes.js';
+import { routes as profile } from './profile/routes.js';
+import { routes as memory } from './memory/routes.js';
 
 export const moduleRoutes = [
   { name: 'core', routes: core },
@@ -25,6 +27,8 @@ export const moduleRoutes = [
   { name: 'shop', routes: shop },
   { name: 'delivery', routes: delivery },
   { name: 'dev-pages', routes: dev_pages },
+  { name: 'profile', routes: profile },
+  { name: 'memory', routes: memory },
 ];
 
 export function allModuleRoutes(desk, ctx) {

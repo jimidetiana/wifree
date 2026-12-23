@@ -164,3 +164,56 @@ test('watch config reconcile defaults on, can disable', () => {
   assert.equal(watchConfigFromEnv({ WIFREE_WATCH_RECONCILE: '0' }).reconcile, null);
   assert.equal(watchConfigFromEnv({ WIFREE_READ_ONLY: '1' }).reconcile.readOnly, true);
 });
+
+test('delivery judge in daemon: in-range accept with fee, out-of-range decline, no address requests without killing', async () => {
+  const { judgeDirectedContact, loadDeliveryConfig } = await import('../pool-plugin/delivery.js');
+  const delivery = { center: { lat: 30.25, lng: 120.16, crs: 'gcj02' }, tiers: [{ maxKm: 3, feeCents: 0 }, { maxKm: 5, feeCents: 500 }] };
+  // 与个人端口径一致：近点 accept 带费，远点 decline，无地址 need_address
+  const near = judgeDirectedContact({ shop: { delivery }, buyerPoint: { lat: 30.26, lng: 120.17, crs: 'gcj02' } });
+  assert.equal(near.decision, 'accept');
+  assert.ok(near.replyText.includes('配送费'));
+  const far = judgeDirectedContact({ shop: { delivery }, buyerPoint: { lat: 30.45, lng: 120.16, crs: 'wgs84' } });
+  assert.equal(far.decision, 'decline');
+  assert.equal(judgeDirectedContact({ shop: { delivery }, buyerPoint: null }).decision, 'need_address');
+  // GCJ-02/WGS84 混合不误判：同物理点两种坐标距离接近
+  const { gcj02ToWgs84 } = await import('../pool-plugin/delivery.js');
+  const wgs = gcj02ToWgs84(30.26, 120.17);
+  const mixed = judgeDirectedContact({ shop: { delivery }, buyerPoint: { ...wgs, crs: 'wgs84' } });
+  assert.equal(mixed.decision, 'accept');
+  assert.ok(Math.abs(mixed.distanceKm - near.distanceKm) < 0.05);
+  // 配置来源：env JSON
+  assert.deepEqual(loadDeliveryConfig({ WIFREE_DELIVERY_CONFIG: JSON.stringify(delivery) }).tiers.length, 2);
+  assert.equal(loadDeliveryConfig({ WIFREE_DELIVERY_CONFIG_FILE: '/nonexistent/x.json' }), null);
+
+  const state = emptyDesiredState();
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-shop', summary });
+  const plugin = fakePlugin();
+  const mkInvite = (id) => ({ id, publicationId: 'pub-shop', status: 'pending', card: { name: '买家', contactTypes: ['agent'], contacts: [{ type: 'agent', value: 'https://buyer.example.com/agent' }] } });
+  const inbox = {
+    receivedInvites: [mkInvite('inv-near'), mkInvite('inv-far'), mkInvite('inv-noaddr')],
+    myPublications: [{ id: 'pub-shop', status: 'open', summary: { title: '店铺商品' }, capacity: { mode: 'unlimited', remaining: null } }],
+  };
+  const buyerPoints = {
+    'inv-near': { lat: 30.26, lng: 120.17, crs: 'gcj02' },
+    'inv-far': { lat: 30.45, lng: 120.16, crs: 'wgs84' },
+  };
+  const actions = await reconcileOnce({ plugin, poolId: 'main', state, inbox, delivery, buyerPoints, log: () => {} });
+  const kinds = actions.map((a) => a.action);
+  assert.ok(kinds.includes('invite_accepted') && kinds.includes('invite_cancelled') && kinds.includes('invite_need_address'));
+  const texts = plugin.calls.filter((c) => c[0] === 'agentMessage').map((c) => c[1].content.text);
+  assert.ok(texts.some((t) => t.includes('配送费')), 'accept reply carries fee');
+  assert.ok(texts.some((t) => t.includes('超出配送范围')), 'decline reply explains range');
+  assert.ok(texts.some((t) => t.includes('精确收货地址')), 'need-address reply asks for address');
+  // 无地址邀请保持待处理，不 select/decline；第二轮不重复请求
+  const noaddr = state.invites.find((i) => i.inviteId === 'inv-noaddr');
+  assert.equal(noaddr.decision, 'pending');
+  assert.ok(noaddr.addressRequestedAt);
+  const manageCount = plugin.calls.filter((c) => c[0] === 'manage').length;
+  const again = await reconcileOnce({ plugin, poolId: 'main', state, inbox, delivery, buyerPoints, log: () => {} });
+  assert.equal(again.filter((a) => a.action === 'invite_need_address').length, 0);
+  assert.equal(plugin.calls.filter((c) => c[0] === 'manage').length, manageCount);
+  // 买家补地址后下一轮判定接收
+  buyerPoints['inv-noaddr'] = { lat: 30.255, lng: 120.165, crs: 'gcj02' };
+  const third = await reconcileOnce({ plugin, poolId: 'main', state, inbox, delivery, buyerPoints, log: () => {} });
+  assert.ok(third.some((a) => a.action === 'invite_accepted' && a.inviteId === 'inv-noaddr'));
+});

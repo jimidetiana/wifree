@@ -1,0 +1,63 @@
+# WiFree 个人端预览版 Compose（服务器部署，供本人远程查看最新改动）
+# 独立容器与数据卷，演示数据，不碰主池/开发池/面板，也不连真实池子。
+# 前置条件：同目录 .env 里有 PREVIEW_KEY（预览口令，服务器本地生成）；
+# 可选 PREVIEW_PORT（默认 4185）/ PREVIEW_PROJECT（默认 wifree-preview）起多实例，如 4186 交互测试实例。
+#   docker compose -f compose.preview.yml up -d --build
+name: "${PREVIEW_PROJECT:-wifree-preview}"
+
+services:
+  personal-agent:
+    build:
+      context: .
+      target: personal-agent
+    environment:
+      AGENT_DESK_HOST: 0.0.0.0
+      AGENT_DESK_PORT: "${PREVIEW_PORT:-4185}"
+      AGENT_DESK_DATA_DIR: /var/lib/wifree/data
+      AGENT_DESK_REDIS_URL: redis://redis:6379
+      AGENT_DESK_PREVIEW_KEY: "${PREVIEW_KEY:?请在 .env 设置 PREVIEW_KEY（预览口令）}"
+      # 池中身份由个人信息/店铺名决定，不写死 preview；未填时回落此名。
+      AGENT_DESK_CLIENT_NAME: "${PREVIEW_CLIENT_NAME:-我的工作站}"
+    ports:
+      - "0.0.0.0:${PREVIEW_PORT:-4185}:${PREVIEW_PORT:-4185}"
+    volumes:
+      - preview-data:/var/lib/wifree
+    networks: [preview]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:'+process.env.AGENT_DESK_PORT+'/api/health',{headers:{Authorization:'Bearer '+process.env.AGENT_DESK_PREVIEW_KEY}}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: 512m
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  redis:
+    image: redis:7.4-alpine
+    user: redis
+    command: ["redis-server", "--bind", "0.0.0.0", "--protected-mode", "no", "--save", "", "--appendonly", "no", "--maxmemory", "128mb"]
+    tmpfs:
+      - /data
+    networks: [preview]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-e", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    mem_limit: 192m
+    restart: unless-stopped
+
+networks:
+  preview:
+    internal: false
+
+volumes:
+  preview-data:

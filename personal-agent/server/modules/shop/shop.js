@@ -1,6 +1,7 @@
 // 店铺模块：个人工作站「我的」之下的一个可开关功能，不是工作站中心。
 // 开启后店铺页成为对外展示中心；关闭不影响需求/特长/成长等其他功能。
-// 店铺资料存 app_settings 键 'shop'（JSON），不新增表；收款仅占位说明，不接真实支付。
+// 店铺资料存 app_settings 键 'shop'（JSON），不新增表。收款走店家自己的微信/支付宝
+// 收款码（免费、钱直达店家、平台不抽成、不碰资金），店家人工确认到账。
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 import { escapeHtml } from '../showcase/index.js';
 import { normalizePoint } from '../delivery/index.js';
@@ -21,12 +22,20 @@ function normalizeDeliveryCenter(input) {
   if (input == null) return null;
   const center = jsonObject(input, '配送中心');
   if (center.lat == null && center.lng == null && !center.addressText) return null;
+  const addressText = field(center.addressText, '配送中心地址文字', 200, { required: true });
+  // 只填地址也可保存：坐标由保存时自动解析回填（见 desk.saveShop）；
+  // 解析失败时 lat/lng 为 null，配送判定按未配置处理，界面提示手填兜底。
+  if (center.lat == null && center.lng == null) {
+    return { lat: null, lng: null, crs: center.crs === 'wgs84' ? 'wgs84' : 'gcj02', addressText, geocodeSource: '' };
+  }
   const point = normalizePoint({ lat: center.lat, lng: center.lng, crs: center.crs }, '配送中心坐标');
+  const geocodeSource = field(center.geocodeSource, '坐标来源', 20);
   return {
     lat: point.lat,
     lng: point.lng,
     crs: point.crs,
-    addressText: field(center.addressText, '配送中心地址文字', 200, { required: true }),
+    addressText,
+    ...(geocodeSource ? { geocodeSource } : {}),
   };
 }
 
@@ -51,6 +60,28 @@ function normalizeDeliveryTiers(input) {
   });
 }
 
+// 收款码：店家自己的微信/支付宝二维码（图片链接或上传的 data URL），存个人端。
+// 平台不经手资金；payeeName 为收款人姓名提示，顾客付款前核对。
+const maxQrLength = 700_000; // data URL 上限（约 500KB 图片），防设置 JSON 膨胀
+
+function normalizeQrCode(value, label) {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return '';
+  if (raw.length > maxQrLength) throw new InputError(label + '图片过大，请压缩后重试或改用图片链接。');
+  if (/^https?:\/\/\S+$/i.test(raw)) return raw;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/.test(raw)) return raw;
+  throw new InputError(label + '应为 http(s) 图片链接或上传的二维码图片。');
+}
+
+export function normalizePayment(input) {
+  const payment = input == null ? {} : jsonObject(input, '收款设置');
+  return {
+    wechatQr: normalizeQrCode(payment.wechatQr, '微信收款码'),
+    alipayQr: normalizeQrCode(payment.alipayQr, '支付宝收款码'),
+    payeeName: field(payment.payeeName, '收款人姓名', 40),
+  };
+}
+
 export function normalizeShop(input = {}) {
   const enabled = input.enabled === true;
   const contactType = input.contactType ?? 'email';
@@ -62,8 +93,9 @@ export function normalizeShop(input = {}) {
     intro: field(input.intro, '一句话介绍', 200),
     contactType,
     contactValue: field(input.contactValue, '联系方式', 200, { required: enabled }),
-    // 收款方式占位：只存说明文本（如「邮箱联系后发收款链接」），不存支付凭据、不接真实支付。
+    // 收款说明文本（补充说明，如「大额请先联系」）；收款码在 payment 里。
     paymentNote: field(input.paymentNote, '收款方式说明', 200),
+    payment: normalizePayment(input.payment),
     delivery: normalizeDelivery(input.delivery),
   };
   if (enabled && contactType === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(shop.contactValue)) {
@@ -78,6 +110,7 @@ export function normalizeShop(input = {}) {
 export function emptyShop() {
   return {
     enabled: false, name: '', category: '', intro: '', contactType: 'email', contactValue: '', paymentNote: '',
+    payment: { wechatQr: '', alipayQr: '', payeeName: '' },
     delivery: { center: null, tiers: [] },
   };
 }
@@ -87,7 +120,8 @@ export function parseShop(raw) {
   try { return normalizeShop(JSON.parse(raw)); } catch { return emptyShop(); }
 }
 
-const kindTitles = { products: '商品', services: '服务', skills: '特长' };
+// 商店只卖商品：服务与特长不进商店（在「我的 · 能力」）。
+const kindTitles = { products: '商品' };
 
 function contactHtml(shop) {
   const value = escapeHtml(shop.contactValue);
@@ -136,7 +170,7 @@ ${contactHtml(shop)}
 ${shop.paymentNote ? `<p>收款：${escapeHtml(shop.paymentNote)}</p>` : ''}
 ${deliveryHtml(shop.delivery)}
 </header>
-<main>${cards || '<p>暂无上架商品或特长。</p>'}</main>
+<main>${cards || '<p>暂无上架商品。</p>'}</main>
 <footer><p>由 WiFree 个人工作站生成 · 需求对接请通过上方联系方式</p></footer>
 </body></html>`;
 }

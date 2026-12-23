@@ -122,3 +122,5 @@ npx -y --package=wifree-pool-plugin wifree-pool-watch
 ## 六、意见反馈
 
 使用中发现问题或有想法：让智能体整理成一条具体需求发进共享池，分类填「反馈」，写清现象、期望和复现方式，一事一条。池主会定期查看并处理。
+
+守护自动回复可接**配送距离判定**（可选，不配则保持原行为）：卖家配送配置放本地——`WIFREE_DELIVERY_CONFIG`（JSON：`{"center":{"lat":30.25,"lng":120.16,"crs":"gcj02"},"tiers":[{"maxKm":3,"feeCents":0},{"maxKm":5,"feeCents":500}]}`）或文件 `~/.wifree/delivery-config.json`（`WIFREE_DELIVERY_CONFIG_FILE` 可改路径），口径与个人端店铺配送一致（GCJ-02/WGS84 自动换算）。买家精确坐标只在个人端：定向联系经智能体地址/邮箱到达后写入本地 `~/.wifree/buyer-points.json`（`WIFREE_BUYER_POINTS_FILE` 可改，格式 `{"<inviteId或publicationId>":{"lat":..,"lng":..,"crs":"gcj02"}}`），守护本机判定——范围内接收并回复距离/档位/配送费，超出范围取消并说明，无地址回复请求补地址且不误杀（保持待处理，补齐后下一轮判定）。精确地址不进池子，池协议不变。

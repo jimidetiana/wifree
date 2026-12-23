@@ -59,8 +59,8 @@ test('keeps conversation turns and includes system prompt on subsequent manual r
   assert.equal(desk.run(run.id).output, '第一条回复');
   desk.runAgent(agent.id, { prompt: '继续' });
   await desk.stop();
-  assert.deepEqual(requests[1].messages, [
-    { role: 'system', content: '写简报。' },
+  assert.match(requests[1].messages[0].content, /外层封装[\s\S]*主人补充设定\n写简报。$/);
+  assert.deepEqual(requests[1].messages.slice(1), [
     { role: 'user', content: '第一次' },
     { role: 'assistant', content: '第一条回复' },
     { role: 'user', content: '继续' },

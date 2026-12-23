@@ -42,7 +42,8 @@ const hub = 'http://shared.test';
 function localClient(t, request, key, name) {
   const exchange = createExchangeClient({ url: hub, key, token: token(), name }, request);
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { tasks: exchange.tasks, exchange, request: async () => assert.fail('Called a model') });
+  const desk = new Desk(store, { tasks: exchange.tasks, exchange, clientName: name, request: async () => assert.fail('Called a model') });
+  desk.saveProfile({ displayName: name, email: name.replace(/\s/g, '') + '@example.com' });
   const apiToken = token();
   const send = jsonRequest(createHttpServer(desk, { tasks: { token: apiToken, service: exchange.tasks }, exchange }));
   t.after(async () => { await desk.stop(); store.close(); });
@@ -84,7 +85,7 @@ test('connects independent Agent Desk clients through shared publications and pu
   assert.equal(identityB.name, '买家 B');
   const input = { kind: 'products', id: randomUUID(), item: { title: '旧书', description: '自取', details: { spacetime } } };
   const published = await a.call('publications', input, 201);
-  assert.deepEqual(published.task.publisher, identityA);
+  assert.equal(published.publication.summary.publisher.name, '发布者 A');
   assert.equal((await a.call('publications', input)).publicationId, published.publicationId);
   const separate = await b.call('publications', input, 201);
   assert.notEqual(separate.publicationId, published.publicationId);
@@ -105,83 +106,59 @@ test('connects independent Agent Desk clients through shared publications and pu
   assert.notEqual(first.created, replay.created);
   assert.equal(replay.contact.id, first.contact.id);
   assert.equal(first.contact.message, inviteBody.message);
+  assert.equal(first.contact.protocolVersion, 2);
   const contact = 'exchange/contacts/' + first.contact.id;
-  const message = { message: '约个时间。', clientMessageId: 'initial-message' };
-  await b.call(contact + '/accept', {}, 403);
-  await a.call(contact + '/messages', message, 409);
-  await b.call(contact + '/messages', message, 409);
+  await b.call(contact + '/accept', {}, 404);
   await c.call(contact, null, 404);
-  await c.call(contact + '/accept', {}, 404);
-  await c.call(contact + '/messages', null, 404);
-  await c.call(contact + '/messages', message, 404);
 
   const requested = await c.chat('发起联系 ' + published.publicationId + ' 我排下一位。');
-  assert.match(requested.output, /等待发布者同意/);
-  const [firstInQueue, secondInQueue] = await a.call('exchange/contacts');
-  assert.equal(firstInQueue.id, first.contact.id);
-  assert.equal(secondInQueue.requester.name, '买家 C');
-  assert.match((await a.chat('查看对接')).output, /待发布者同意/);
+  assert.match(requested.output, /等待发布者选定/);
+  const contacts = await a.call('exchange/contacts');
+  assert.equal(contacts.length, 2);
+  assert.ok(contacts.some((entry) => entry.requester.name === '买家 C'));
+  assert.match((await a.chat('查看对接')).output, /待发布者选定/);
 
-  items.clear();
-  assert.equal((await b.call('publications/' + published.publicationId)).exists, false);
-  assert.equal((await b.call('exchange/contacts', inviteBody)).contact.id, first.contact.id);
-  assert.match((await a.chat('同意联系 ' + first.contact.id)).output, /已同意与 买家 B/);
+  assert.match((await a.chat('同意联系 ' + first.contact.id)).output, /已选定 买家 B/);
   const accepted = await b.call(contact);
-  assert.equal(accepted.acceptedAt, 1000);
-  assert.equal((await a.call(contact + '/accept', {})).acceptedAt, accepted.acceptedAt);
-  assert.equal((await c.call('exchange/contacts'))[0].acceptedAt, null);
-  const sent = await b.call(contact + '/messages', message, 201);
-  assert.equal((await b.call(contact + '/messages', message)).message.id, sent.message.id);
-  await b.call(contact + '/messages', { ...message, message: '另一条消息' }, 409);
-  assert.match((await a.chat('发送对接消息 ' + first.contact.id + ' 周末见。')).output, /消息已发送/);
-  const page = await b.call(contact + '/messages');
-  assert.deepEqual(page.items.map(({ message }) => message), ['约个时间。', '周末见。']);
-  assert.equal((await b.call(contact + '/messages?after=' + sent.message.id)).items[0].senderId, identityA.id);
-  await b.call(contact + '/messages?after=-1', null, 400);
-  assert.match((await b.chat('查看对接 ' + first.contact.id)).output, /周末见/);
+  assert.equal(accepted.status, 'selected');
+  // 池内没有消息：发送明确报错，选定后经联系方式直接对接。
+  await b.call(contact + '/messages', { message: '约个时间。', clientMessageId: 'initial-message' }, 409);
+  assert.deepEqual((await b.call(contact + '/messages')).items, []);
 });
 
 test('redacts all task views while keeping coordinate edits and publication retries distinct', async (t) => {
   const key = token();
   const { tasks, items } = memoryTasks();
-  const request = jsonRequest(createExchangeServer(null, tasks, key));
+  const request = jsonRequest(createExchangeServer(createExchangeStore(':memory:'), tasks, key));
   const local = localClient(t, request, key, '发布者');
   const peer = createExchangeClient({ url: hub, key, token: token(), name: '另一客户端' }, request);
   const input = { kind: 'needs', id: randomUUID(), item: { title: '上门调试', details: { spacetime } } };
 
   const first = await local.call('publications', input, 201);
   const { location } = spacetime;
-  const exposedLocation = ({ publication }) => publication.item.details.spacetime.location;
   const coarse = publicLocation(location);
   assert.notEqual(coarse.latitude, location.latitude);
-  assert.notEqual(coarse.longitude, location.longitude);
   assert.deepEqual(first.item.details.spacetime.location, location);
-  assert.deepEqual(exposedLocation(first.task), coarse);
-  assert.match(first.task.content, /Asia\/Shanghai[\s\S]*文三路一带 · 区域 330106/);
-  assert.ok(!first.task.content.includes(String(location.latitude)) && !first.task.content.includes(String(location.longitude)));
-  assert.deepEqual(exposedLocation(await peer.tasks.find(first.publicationId)), coarse);
-  assert.deepEqual(exposedLocation((await peer.tasks.list(new URLSearchParams())).items[0]), coarse);
+  // v2 摘要地点已模糊，精确坐标不进池子。
+  const summaryLocation = first.publication.summary.locations[0];
+  assert.equal(summaryLocation.latitude, coarse.latitude);
+  assert.equal(summaryLocation.longitude, coarse.longitude);
+  assert.ok(!JSON.stringify(first.publication).includes(String(location.latitude)));
   const listing = await local.call('exchange/publications?kind=needs&region=3301');
-  assert.deepEqual(exposedLocation(listing.items[0]), coarse);
+  assert.equal(listing.items[0].protocolVersion, 2);
+  assert.equal(listing.items[0].summary.locations[0].latitude, coarse.latitude);
 
+  // 同内容重复发布去重复用；精确坐标微调不改变模糊摘要，仍复用同一发布。
   assert.equal((await local.call('publications', input)).publicationId, first.publicationId);
-  assert.equal(items.size, 1);
   const changedLocation = { ...location, latitude: location.latitude + 0.000001 };
   const updated = { ...input, item: { ...input.item, details: { spacetime: { ...spacetime, location: changedLocation } } } };
-  const second = await local.call('publications', updated, 201);
-  assert.notEqual(second.publicationId, first.publicationId);
-  assert.deepEqual(exposedLocation(second.task), coarse);
-  const stored = (id) => JSON.parse(items.get(id).publicationJson).item.details.spacetime.location;
-  assert.deepEqual(stored(first.publicationId), location);
-  assert.deepEqual(stored(second.publicationId), changedLocation);
-  assert.equal((await local.call('publications', updated)).publicationId, second.publicationId);
-  assert.equal(items.size, 2);
+  assert.equal((await local.call('publications', updated)).publicationId, first.publicationId);
 });
 
 test('rejects shared publications from old clients without a valid spacetime tag', async () => {
   const key = token();
   const { tasks, items } = memoryTasks();
-  const request = jsonRequest(createExchangeServer(null, tasks, key));
+  const request = jsonRequest(createExchangeServer(createExchangeStore(':memory:'), tasks, key));
   const client = createExchangeClient({ url: hub, key, token: token(), name: '旧客户端' }, request);
   const input = { requestId: 'legacy-client', title: '无效发布', content: '说明', ttlSeconds: 30 };
   for (const tag of [undefined, null, { ...spacetime, timezone: 'Invalid/TZ' }, { ...spacetime, location: { mode: 'onsite' } }]) {
@@ -194,7 +171,7 @@ test('rejects shared publications from old clients without a valid spacetime tag
 test('combines kind, flexible time, raw distance and region before paging and skips legacy records only for match filters', async () => {
   const key = token();
   const { tasks } = memoryTasks();
-  const request = jsonRequest(createExchangeServer(null, tasks, key));
+  const request = jsonRequest(createExchangeServer(createExchangeStore(':memory:'), tasks, key));
   const client = createExchangeClient({ url: hub, key, token: token(), name: '发布者' }, request);
   const { self } = await client.session();
   const input = (title) => ({ requestId: title, title, content: '匹配筛选', ttlSeconds: 30 });

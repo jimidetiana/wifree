@@ -142,10 +142,16 @@ export function createExchangeStore(filename, clock = Date.now) {
         expiresAt: row.expiresAt, lockExpiresAt: row.lockExpiresAt,
         createdAt: row.createdAt, updatedAt: row.updatedAt, publisherId: row.publisherId,
       };
-      const viewInvite = (row, revealContacts = false) => row && {
-        id: row.id, publicationId: row.publicationId, status: row.status, reason: row.reason,
-        card: sanitizeCard(JSON.parse(row.cardJson), revealContacts), message: row.message,
-        createdAt: row.createdAt, updatedAt: row.updatedAt,
+      const viewInvite = (row, revealContacts = false) => {
+        if (!row) return row;
+        const pub = db.prepare('SELECT summaryJson FROM publications_v2 WHERE id=?').get(row.publicationId);
+        const summary = pub ? JSON.parse(pub.summaryJson) : null;
+        return {
+          id: row.id, publicationId: row.publicationId, status: row.status, reason: row.reason,
+          publicationTitle: summary?.title ?? '', publisherName: summary?.publisher?.name ?? '',
+          card: sanitizeCard(JSON.parse(row.cardJson), revealContacts), message: row.message,
+          createdAt: row.createdAt, updatedAt: row.updatedAt,
+        };
       };
       // 惰性 sweep：过期摘要、锁定超时释放名额。
       function sweep() {

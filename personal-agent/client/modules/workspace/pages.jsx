@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight, Bell, Bot, CalendarClock, Cable, CheckCheck, ChevronRight, Pencil, Play, Plus, Trash2,
 } from 'lucide-react';
@@ -186,5 +186,66 @@ export function InboxPage({ state, openRun, refresh, flash }) {
           <EmptyState icon={Bell} title="暂无任务通知" description="可在「设置」中配置推送渠道。" compact />
         )}
     </section>
+  );
+}
+
+// 地图服务：地址自动解析坐标。配高德 key 用高德（国内地址准），
+// 没配用 OpenStreetMap 免 key 兜底（门牌精度有限）。key 只存个人端加密。
+export function GeocodeSettingsPage({ flash }) {
+  const [settings, setSettings] = useState(null);
+  const [key, setKey] = useState('');
+  const [testAddress, setTestAddress] = useState('');
+  const [testResult, setTestResult] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api('settings/geocode').then(setSettings).catch((error) => flash(error.message, true));
+  }, []);
+  async function save(body) {
+    setBusy(true);
+    try {
+      setSettings(await api('settings/geocode', { method: 'PUT', body }));
+      setKey('');
+      flash('地图服务设置已保存。');
+    } catch (error) { flash(error.message, true); } finally { setBusy(false); }
+  }
+  async function test() {
+    setBusy(true);
+    try {
+      const result = await api('geocode', { method: 'POST', body: { addressText: testAddress } });
+      setTestResult('解析成功：' + (result.formattedAddress || testAddress)
+        + '（' + result.lat + ', ' + result.lng + '，来源 '
+        + (result.provider === 'amap' ? '高德' : 'OpenStreetMap')
+        + (result.precision ? '，精度 ' + result.precision : '') + '）');
+    } catch (error) { setTestResult(error.message); } finally { setBusy(false); }
+  }
+  return (
+    <>
+      <PageHeader title="地图服务" description="填地址自动解析经纬度，下单和配送判定不用手填坐标。" />
+      <section className="panel">
+        <p className="muted">
+          当前：{settings ? settings.providerLabel : '加载中…'}。
+          高德地图个人开发者可免费申请 WebService key，国内小区/门牌地址解析更准；
+          没配 key 时用 OpenStreetMap 免 key 兜底。地址只发给所选地图服务解析，不进共享池。
+        </p>
+        <div className="shop-form-stack">
+          <label className="field"><span>高德 WebService key</span>
+            <input type="password" value={key} placeholder={settings?.hasAmapKey ? '已保存（留空不改）' : '粘贴高德 key'}
+              onChange={(e) => setKey(e.target.value)} /></label>
+          <div className="shop-form-actions">
+            <Button busy={busy} disabled={!key.trim()} onClick={() => void save({ amapKey: key })}>保存 key</Button>
+            {settings?.hasAmapKey && (
+              <Button variant="quiet" busy={busy} onClick={() => void save({ clear: true })}>清除 key，改用免 key 兜底</Button>
+            )}
+          </div>
+          <label className="field"><span>试解析一条地址</span>
+            <input value={testAddress} placeholder="例如 杭州市西湖区文三路 100 号"
+              onChange={(e) => setTestAddress(e.target.value)} /></label>
+          <div className="shop-form-actions">
+            <Button variant="secondary" busy={busy} disabled={!testAddress.trim()} onClick={() => void test()}>解析</Button>
+            {testResult && <span className="muted">{testResult}</span>}
+          </div>
+        </div>
+      </section>
+    </>
   );
 }

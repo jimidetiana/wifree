@@ -14,7 +14,7 @@ import { jsonRequest } from './helpers/json-request.js';
 
 function app(t) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { env: {} });
+  const desk = new Desk(store, { env: { WIFREE_GEOCODE: 'off' } });
   const request = jsonRequest(createHttpServer(desk, {}));
   t.after(() => store.close());
   async function call(path, { method = 'GET', body, status = 200 } = {}) {
@@ -218,6 +218,37 @@ test('buyer addresses API: add/list/update/delete plus contact payload', async (
   await call('addresses/' + created.id, { method: 'DELETE' });
   assert.deepEqual(await call('addresses'), []);
   await call('addresses/' + created.id, { method: 'DELETE', status: 404 });
+});
+
+test('address lat/lng optional: blank saves, one-sided or invalid rejected', async (t) => {
+  const { call } = app(t);
+  // 经纬度都留空（null / 空串 / 不传）可保存
+  const noCoord = await call('addresses', { method: 'POST', status: 201, body: {
+    label: '家', addressText: '幸福小区 3 栋', lat: null, lng: null,
+  } });
+  assert.equal(noCoord.lat, null);
+  assert.equal(noCoord.lng, null);
+  const blank = await call('addresses', { method: 'POST', status: 201, body: {
+    label: '公司', addressText: '文二路 8 号', lat: '', lng: '',
+  } });
+  assert.equal(blank.lat, null);
+  assert.equal(buildContactAddressPayload(noCoord).point, null);
+  assert.equal((await call('addresses')).length, 2);
+  // 只填一个报错
+  await call('addresses', { method: 'POST', status: 400, body: {
+    label: 'x', addressText: 'y', lat: 30.26, lng: null,
+  } });
+  await call('addresses', { method: 'POST', status: 400, body: {
+    label: 'x', addressText: 'y', lat: '', lng: 120.13,
+  } });
+  // 格式错误/超范围报错
+  await call('addresses', { method: 'POST', status: 400, body: {
+    label: 'x', addressText: 'y', lat: 'abc', lng: 120.13,
+  } });
+  await call('addresses', { method: 'POST', status: 400, body: {
+    label: 'x', addressText: 'y', lat: 91, lng: 120.13,
+  } });
+  assert.equal((await call('addresses')).length, 2);
 });
 
 test('E2E: directed contact with precise address accepts, far address declines, missing address asks for it', async (t) => {

@@ -1,0 +1,157 @@
+// 助手数据接口：工作站每个数据域给 AI 一个调用工具。
+// 模型接口无原生 function calling，沿用现有 JSON 工具协议：
+// 模型输出 {"tool":"workstation_tool","arguments":{"name":"list_orders","args":{}}}
+// 工作台执行后把结果回喂，模型再用人话回答（见 chat.js 工具循环）。
+// 约束：读全覆盖；写默认免确认但限额（每轮对话写≤10、发布/邀请≤5）；
+// 删除类危险操作必须 args.confirm=true（主人明确确认后模型才可带上）；
+// 密钥原文永不进工具结果（设置只回概览、池子只回公开字段、收款码图片剥掉）。
+import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
+
+const kinds = ['needs', 'skills', 'services', 'products'];
+
+export const ASSISTANT_TOOLS = [
+  // ---- 读 ----
+  { name: 'overview', write: false, desc: '全站概览：个人信息是否已填、各条目数、店铺状态、订单待处理数、池子连接、未读消息', args: '{}' },
+  { name: 'get_profile', write: false, desc: '个人信息（姓名/称呼/电话/邮箱/网址/简介/地区）', args: '{}' },
+  { name: 'list_addresses', write: false, desc: '常用地址列表（含精确地址，仅个人端）', args: '{}' },
+  { name: 'list_items', write: false, desc: '列条目 kind=needs需求/skills特长/services服务/products商品', args: '{"kind":"needs"}' },
+  { name: 'get_item', write: false, desc: '单条条目详情', args: '{"kind":"products","id":"..."}' },
+  { name: 'get_shop', write: false, desc: '店铺资料（开关/店名/配送档位/收款人，收款码图片不回）', args: '{}' },
+  { name: 'list_orders', write: false, desc: '店铺订单，可按 status/paymentStatus 过滤', args: '{"status":"pending"}' },
+  { name: 'list_pools', write: false, desc: '已连接的池子清单（不含密钥）', args: '{}' },
+  { name: 'pool_my_publications', write: false, desc: '我在池子里的发布与收到的邀请摘要', args: '{}' },
+  { name: 'pool_inbox', write: false, desc: '池子定向联系收件箱（邀请/选定状态）', args: '{}' },
+  { name: 'pool_search', write: false, desc: '搜池子摘要，默认5条最多20', args: '{"q":"关键词","kind":"needs","limit":5}' },
+  { name: 'delivery_judge', write: false, desc: '配送距离判定：给收货地址或坐标，按店铺档位返回接受/取消、距离与配送费', args: '{"addressText":"杭州市西湖区文三路100号"}' },
+  { name: 'agent_inbox', write: false, desc: '智能体定向联系收件箱', args: '{}' },
+  { name: 'list_dev_pages', write: false, desc: 'AI开发项目列表（不含HTML源码）', args: '{}' },
+  { name: 'get_dev_page', write: false, desc: '单个开发项目版本信息（不含HTML源码）', args: '{"id":"..."}' },
+  { name: 'showcase_info', write: false, desc: '展示页构成（各条目数与联系方式）', args: '{}' },
+  { name: 'settings_overview', write: false, desc: '设置概览：模型连接/Agent/定时任务/通知（不含密钥原文）', args: '{}' },
+  { name: 'memory_search', write: false, desc: '搜长期记忆（偏好/决定/关系/待办/禁忌/事实）', args: '{"query":"香菜","limit":5}' },
+  { name: 'memory_list', write: false, desc: '列长期记忆，可按 category 过滤', args: '{"category":"preference"}' },
+  // ---- 写 ----
+  { name: 'update_profile', write: true, desc: '更新个人信息（只改传入字段）', args: '{"displayName":"称呼","phone":"...","email":"..."}' },
+  { name: 'save_address', write: true, desc: '新增/修改常用地址（带id为修改）', args: '{"label":"家","addressText":"...","lat":30.2,"lng":120.1,"crs":"gcj02"}' },
+  { name: 'delete_address', write: true, danger: true, desc: '删除常用地址（需主人确认 confirm=true）', args: '{"id":"...","confirm":true}' },
+  { name: 'create_item', write: true, desc: '新建需求/特长/服务/商品，item含title/description/category/details（金额用分）', args: '{"kind":"needs","item":{"title":"...","description":"..."}}' },
+  { name: 'update_item', write: true, desc: '修改条目（整条覆盖，先get_item再改）', args: '{"kind":"products","id":"...","item":{}}' },
+  { name: 'delete_item', write: true, danger: true, desc: '删除条目（需主人确认 confirm=true）', args: '{"kind":"needs","id":"...","confirm":true}' },
+  { name: 'set_item_solved', write: true, desc: '标记需求已解决/未解决（本地）', args: '{"kind":"needs","id":"...","solved":true}' },
+  { name: 'publish_item', write: true, pool: true, desc: '把已有条目发布到池子（摘要，免确认受限额）', args: '{"kind":"products","id":"..."}' },
+  { name: 'update_shop', write: true, desc: '更新店铺资料（只改传入字段，如enabled/name/intro）', args: '{"enabled":true,"name":"..."}' },
+  { name: 'update_order', write: true, desc: '订单流转 status=confirmed/completed/cancelled 或 paymentStatus=paid（确认已收款）', args: '{"id":"...","status":"confirmed"}' },
+  { name: 'mark_agent_message_read', write: true, desc: '智能体消息标已读', args: '{"id":"..."}' },
+  { name: 'pool_manage', write: true, pool: true, desc: '管理池中发布 action=withdraw/complete/reopen/select/decline（select/decline带inviteId）', args: '{"publicationId":"...","action":"withdraw"}' },
+  { name: 'pool_invite', write: true, pool: true, desc: '邀请池中某条发布（附主人联系方式，选定后互换原文）', args: '{"publicationId":"...","message":"来意"}' },
+  { name: 'memory_save', write: true, memory: true, desc: '记一条长期记忆 category=preference偏好/decision决定/relationship关系/todo待办/taboo禁忌/fact事实；与旧记忆冲突时带 supersedesId 取代旧的', args: '{"content":"主人不吃香菜","category":"taboo"}' },
+  { name: 'memory_delete', write: true, danger: true, desc: '删除一条长期记忆（需主人确认 confirm=true）', args: '{"id":"...","confirm":true}' },
+];
+
+const toolByName = new Map(ASSISTANT_TOOLS.map((tool) => [tool.name, tool]));
+
+export function assistantToolInstructions() {
+  const lines = ASSISTANT_TOOLS.map((tool) => `- ${tool.name} ${tool.args} ${tool.desc}`);
+  return [
+    '## 工作站数据工具',
+    '你能调用工具读写主人整个工作站的数据。需要查主人自己的数据（订单/商品/需求/地址/店铺/池子等）或执行操作时，先调用工具，不要凭记忆编造。',
+    '调用格式：只输出一个 JSON 对象 {"tool":"workstation_tool","arguments":{"name":"工具名","args":{参数}}}，不要带其他文字。工作台执行后会把结果发给你，你再用人话回答主人；一轮最多调用几次，够用就停。',
+    '普通聊天、咨询不用工具，直接自然语言回答。发布新需求/能力/商品仍可用原来的发布草稿格式；已有条目发布到池子用 publish_item。',
+    '池子意图优先调工具，不要回套话、不要追问已给的信息：主人说买/找/搜某物、问池子里有没有、附近谁卖——立刻 pool_search（q 用主人给的关键词，买商品 kind=products、找服务 kind=services、找人帮忙 kind=skills）；搜到合适的就汇报并在主人要求或已明确要下单时 pool_invite 定向联系；问有没有人联系我用 pool_inbox。主人已说清要什么时不要再问「你想解决什么问题」。',
+    '删除类工具必须先问主人确认，主人明确同意后才带 confirm=true。写操作默认免确认但受限额，超限会报错，如实告诉主人。',
+    '长期记忆：主人透露长期有用的偏好、决定、关系、待办、禁忌或事实时，顺带用 memory_save 记下（克制，只记长期有用的，不记流水账和一次性细节，每轮最多 3 条）；新说法与旧记忆冲突时先 memory_search 找到旧的，带 supersedesId 取代。系统已注入相关记忆，细节不够再 memory_search。',
+    '工具清单：',
+    ...lines,
+  ].join('\n');
+}
+
+function stripShop(shop) {
+  if (!shop) return shop;
+  const { payment, ...rest } = shop;
+  return { ...rest, payment: payment ? { payeeName: payment.payeeName ?? '', hasWechatQr: Boolean(payment.wechatQr), hasAlipayQr: Boolean(payment.alipayQr) } : undefined };
+}
+
+function requireKind(args) {
+  if (!kinds.includes(args.kind)) throw new InputError('kind 应为 needs、skills、services 或 products。');
+  return args.kind;
+}
+
+export async function assistantOverview(host) {
+  const profile = host.profile();
+  const counts = Object.fromEntries(kinds.map((kind) => [kind, host.listPersonal(kind).length]));
+  const orders = host.shopOrders();
+  const shop = host.shop();
+  const pools = host.listPools();
+  return {
+    profileFilled: Boolean(profile.name || profile.displayName || profile.phone || profile.email),
+    displayName: profile.displayName || profile.name || '',
+    counts,
+    shop: { enabled: shop.enabled, name: shop.name },
+    orders: {
+      total: orders.length,
+      pending: orders.filter((o) => o.status === 'pending').length,
+      claimedPaid: orders.filter((o) => o.paymentStatus === 'claimed_paid').length,
+    },
+    pools: { connected: pools.pools.length, currentPoolId: pools.currentPoolId },
+    agentUnread: host.agentInbox().unread,
+    devPages: host.listDevPages().length,
+    memories: host.memoryCounts ? (host.memoryCounts().active ?? 0) : 0,
+  };
+}
+
+// limits: { writes, poolWrites } 本轮对话计数，由 chat 循环持有并跨工具调用累计。
+export async function executeAssistantTool(host, name, rawArgs, limits = { writes: 0, poolWrites: 0 }) {
+  const tool = toolByName.get(name);
+  if (!tool) throw new InputError('未知工具：' + name);
+  const args = jsonObject(rawArgs ?? {}, '工具参数');
+  if (tool.danger && args.confirm !== true) {
+    return { needsConfirmation: true, message: '这是删除操作，请先向主人确认，确认后再带 confirm=true 调用。' };
+  }
+  if (tool.write) {
+    if (limits.writes >= 10) throw new InputError('本轮写操作已达上限（10 次），请主人确认后再继续。', 429);
+    if (tool.pool && limits.poolWrites >= 5) throw new InputError('本轮池子写操作已达上限（5 次）。', 429);
+    if (tool.memory && (limits.memoryWrites ?? 0) >= 3) throw new InputError('本轮记忆写入已达上限（3 条），克制抽取防污染。', 429);
+    limits.writes += 1;
+    if (tool.pool) limits.poolWrites += 1;
+    if (tool.memory) limits.memoryWrites = (limits.memoryWrites ?? 0) + 1;
+  }
+  switch (name) {
+    case 'overview': return assistantOverview(host);
+    case 'get_profile': return host.profile();
+    case 'list_addresses': return host.addresses();
+    case 'list_items': return host.listPersonal(requireKind(args)).slice(0, 50);
+    case 'get_item': return host.getPersonal(requireKind(args), field(args.id, '条目编号', 64, { required: true }));
+    case 'get_shop': return stripShop(host.shop());
+    case 'list_orders': return host.shopOrders()
+      .filter((o) => (!args.status || o.status === args.status) && (!args.paymentStatus || o.paymentStatus === args.paymentStatus))
+      .slice(0, 50);
+    case 'list_pools': return host.listPools();
+    case 'pool_my_publications': return host.poolMyPublications();
+    case 'pool_inbox': return host.poolInbox();
+    case 'pool_search': return host.poolSearch(args);
+    case 'delivery_judge': return host.judgeDelivery(args);
+    case 'agent_inbox': return host.agentInbox();
+    case 'list_dev_pages': return host.listDevPages();
+    case 'get_dev_page': return host.getDevPage(field(args.id, '项目编号', 64, { required: true }));
+    case 'showcase_info': return host.showcaseInfo();
+    case 'settings_overview': return host.settingsOverview();
+    case 'update_profile': return host.saveProfile({ ...host.profile(), ...args });
+    case 'save_address': return host.saveAddress(args, args.id || undefined);
+    case 'delete_address': host.deleteAddress(field(args.id, '地址编号', 64, { required: true })); return { deleted: true };
+    case 'create_item': return host.savePersonal(requireKind(args), jsonObject(args.item, '条目'));
+    case 'update_item': return host.savePersonal(requireKind(args), jsonObject(args.item, '条目'), field(args.id, '条目编号', 64, { required: true }));
+    case 'delete_item': host.deletePersonal(requireKind(args), field(args.id, '条目编号', 64, { required: true })); return { deleted: true };
+    case 'set_item_solved': return host.setPersonalSolved(requireKind(args), field(args.id, '条目编号', 64, { required: true }), args.solved === true);
+    case 'publish_item': return host.publishItem(requireKind(args), field(args.id, '条目编号', 64, { required: true }));
+    case 'update_shop': return stripShop(await host.saveShop({ ...host.shop(), ...args }));
+    case 'update_order': return host.updateShopOrder(field(args.id, '订单编号', 64, { required: true }), args);
+    case 'mark_agent_message_read': return host.readAgentMessage(field(args.id, '消息编号', 64, { required: true }));
+    case 'pool_manage': return host.poolManage(args);
+    case 'pool_invite': return host.poolInvite(args);
+    case 'memory_search': return host.memorySearch(field(args.query, '搜索词', 200), { limit: args.limit, category: args.category });
+    case 'memory_list': return host.memoryList({ category: args.category, limit: args.limit });
+    case 'memory_save': return host.memorySave({ ...args, source: 'chat' });
+    case 'memory_delete': return host.memoryDelete(field(args.id, '记忆编号', 64, { required: true }));
+    default: throw new InputError('未知工具：' + name);
+  }
+}

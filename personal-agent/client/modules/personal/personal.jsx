@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Award, ChevronRight, Circle, CircleCheck, ClipboardList, CodeXml, HandHelping, Package, Pencil, Plus,
-  RefreshCw, Search, Send, Trash2,
+  Award, Brain, ChevronRight, Circle, CircleCheck, ClipboardList, CodeXml, Eye, HandHelping, MapPin, Package, Pencil, Plus,
+  RefreshCw, Search, Send, Settings2, Store, Trash2, UserRound,
 } from 'lucide-react';
 import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications, publicationMessage } from '@wifree/shared/personal.js';
 import { formatSpacetimeWindow, spacetimeLocationLabel, spacetimeModes } from '@wifree/shared/spacetime.js';
@@ -9,9 +9,9 @@ import { api, save } from '../core/index.js';
 import { DeleteEditor, EditorFooter, useAction } from '../core/index.js';
 import { spacetimeForm, spacetimeFromForm } from '../core/index.js';
 import { ShowcasePanel } from './showcase.jsx';
-import { ShopPanel } from '../shop/index.js';
+import { ShopManagePanel, ShopStorefront } from '../shop/index.js';
 import { DevPagePanel } from '../dev/index.js';
-import { Badge, Button, EmptyState, Field, Mark, Modal, Notice, PageHeader, SectionTabs } from '../core/index.js';
+import { Badge, Button, EmptyState, Field, Mark, Modal, Notice, PageHeader } from '../core/index.js';
 
 const views = {
   needs: { icon: ClipboardList, tone: 'green', label: '需求', example: '例如 更换家里的路由器' },
@@ -22,12 +22,35 @@ const views = {
 
 const personalLinks = Object.entries(views).map(([id, { icon, tone }]) => ({ id, icon, tone, label: personalModules[id].label }));
 
+// 「我的」子菜单：每个板块独立一页，不堆叠。商品/店铺/店铺管理已移到最外层「店铺」菜单下。
 export const personalTabs = [
-  { id: 'needs', label: '需求', kinds: ['needs'], icon: ClipboardList },
-  { id: 'abilities', label: '能力', kinds: ['skills', 'services'], icon: HandHelping },
-  { id: 'products', label: '商品', kinds: ['products'], icon: Package },
-  { id: 'dev', label: '开发', kinds: [], icon: CodeXml },
+  { id: 'profile', label: '个人信息', kinds: [], icon: UserRound, description: '姓名、联系方式与常用地址，只存个人端，助手可读。' },
+  { id: 'memory', label: '记忆', kinds: [], icon: Brain, description: '助手对你的长期记忆：偏好、决定、关系、待办、禁忌。对你完全透明，可改可删。' },
+  { id: 'needs', label: '需求', kinds: ['needs'], icon: ClipboardList, description: '我需要的帮助，发布后到池子里匹配。' },
+  { id: 'abilities', label: '能力', kinds: ['skills', 'services'], icon: HandHelping, description: '我的特长与能提供的服务。' },
+  { id: 'showcase', label: '展示页', kinds: [], icon: Eye, description: '生成我的对外展示页。' },
+  { id: 'dev', label: '开发', kinds: [], icon: CodeXml, description: '一句话生成页面，沙箱预览。' },
 ];
+
+// 最外层「店铺」菜单的子菜单：优先展示顾客店铺页，商品放最下方。
+// 点最外层「店铺」（#shop）时 App 取第一项，因此默认进入店铺页。
+export const shopTabs = [
+  { id: 'storefront', label: '店铺', title: '店铺', kinds: [], icon: Store, description: '顾客看到的店铺页：店招、商品与联系入口。' },
+  { id: 'manage', label: '店铺管理', title: '店铺管理', kinds: [], icon: Settings2, description: '开关店、上架、配送范围与发布。' },
+  { id: 'products', label: '商品', title: '店铺 · 商品', kinds: ['products'], icon: Package, description: '我要出售的商品。' },
+];
+
+// 窄屏页内子菜单（桌面用侧栏子菜单，CSS 控制显隐）。
+export function PersonalSubmenu({ active, section = 'personal', tabs = personalTabs, label = '我的子菜单' }) {
+  return (
+    <nav className="personal-submenu" aria-label={label}>
+      {tabs.map(({ id, label: tabLabel, icon: Icon }) => (
+        <a key={id} href={'#' + section + '/' + id} className={id === active ? 'active' : ''}
+          aria-current={id === active ? 'page' : undefined}><Icon size={15} />{tabLabel}</a>
+      ))}
+    </nav>
+  );
+}
 
 const currency = new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY' });
 
@@ -158,6 +181,8 @@ export function PersonalEditor({ kind, item, publicationDraft, resource, onClose
       }));
       const tag = spacetimeFromForm(spacetime, source?.details?.spacetime);
       if (tag) details.spacetime = tag;
+      // 商品详情在店铺管理里维护，这里保存时原样带回，不丢弃。
+      if (source?.details?.productInfo) details.productInfo = source.details.productInfo;
       const values = { ...draft, status: source?.status ?? Object.keys(module.statuses)[0], details };
       const saved = publication
         ? await publishItem(kind, publicationDraft.id, hours, values)
@@ -269,8 +294,219 @@ function PersonalCard({ item, onEdit, onDelete, onPublish, onToggleSolved, solvi
   );
 }
 
-export function PersonalPage({ tab, providers = [], refresh, flash, navigate, openPublication }) {
-  const { kinds, label, icon } = personalTabs.find(({ id }) => id === tab);
+// 个人信息：只存个人端；电话/邮箱/精确地址不进池摘要，发布/下单/展示页复用，助手可读。
+export function ProfilePanel({ flash }) {
+  const [form, setForm] = useState(null);
+  const [addresses, setAddresses] = useState([]);
+  const [addressForm, setAddressForm] = useState({ label: '', addressText: '', lat: '', lng: '', crs: 'gcj02' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([api('profile'), api('addresses')]).then(([profile, list]) => {
+      if (!alive) return;
+      setForm(profile); setAddresses(list);
+    }).catch((failure) => { if (alive) setError(failure.message); });
+    return () => { alive = false; };
+  }, []);
+
+  if (error) return <section className="panel personal-feedback"><Notice message={error} /></section>;
+  if (!form) return <section className="panel personal-feedback"><p className="muted" role="status">正在加载…</p></section>;
+
+  const set = (key) => (event) => setForm({ ...form, [key]: event.target.value });
+  async function saveProfile() {
+    setBusy(true);
+    try {
+      setForm(await api('profile', { method: 'PUT', body: form }));
+      flash('个人信息已保存（只存个人端）。');
+    } catch (failure) { flash(failure.message, true); } finally { setBusy(false); }
+  }
+  async function addAddress() {
+    setBusy(true);
+    try {
+      const body = { ...addressForm, lat: addressForm.lat === '' ? null : Number(addressForm.lat), lng: addressForm.lng === '' ? null : Number(addressForm.lng) };
+      const saved = await api('addresses', { method: 'POST', body });
+      setAddresses([...addresses, saved]);
+      setAddressForm({ label: '', addressText: '', lat: '', lng: '', crs: 'gcj02' });
+      flash('地址已保存（精确地址只存个人端）。');
+    } catch (failure) { flash(failure.message, true); } finally { setBusy(false); }
+  }
+  async function removeAddress(id) {
+    try {
+      await api('addresses/' + id, { method: 'DELETE' });
+      setAddresses(addresses.filter((address) => address.id !== id));
+    } catch (failure) { flash(failure.message, true); }
+  }
+
+  return (
+    <>
+      <section className="panel profile-panel">
+        <div className="panel-heading"><h2>基本信息</h2></div>
+        <p className="muted">助手能读到这些信息帮你办事；电话、邮箱、精确地址不会进共享池摘要，选定对接后才互换联系方式。</p>
+        <div className="profile-grid">
+          <Field label="姓名"><input maxLength={60} value={form.name} onChange={set('name')} placeholder="例如 张三" /></Field>
+          <Field label="称呼"><input maxLength={60} value={form.displayName} onChange={set('displayName')} placeholder="助手和对外怎么称呼你" /></Field>
+          <Field label="电话"><input maxLength={30} value={form.phone} onChange={set('phone')} placeholder="例如 13800000000" /></Field>
+          <Field label="邮箱"><input maxLength={200} value={form.email} onChange={set('email')} placeholder="you@example.com" /></Field>
+          <Field label="个人网址"><input maxLength={500} value={form.website} onChange={set('website')} placeholder="https://…" /></Field>
+          <Field label="所在地区"><input maxLength={80} value={form.region} onChange={set('region')} placeholder="例如 杭州西湖区" /></Field>
+          <Field label="简介" className="profile-wide"><textarea maxLength={500} rows={3} value={form.bio} onChange={set('bio')} placeholder="一句话介绍自己，邀请别人时附在信息卡上" /></Field>
+        </div>
+        <Button busy={busy} onClick={() => void saveProfile()}>保存个人信息</Button>
+      </section>
+      <section className="panel profile-panel">
+        <div className="panel-heading"><h2>常用地址</h2></div>
+        <p className="muted">只填详细地址即可，保存时自动解析坐标（经纬度留空自动填）；多条精确地址只存个人端，下单和配送判定复用。</p>
+        {addresses.length ? (
+          <ul className="profile-address-list">
+            {addresses.map((address) => (
+              <li key={address.id}>
+                <MapPin size={15} />
+                <span><strong>{address.label}</strong><small>{address.addressText}</small></span>
+                <Button icon={Trash2} variant="quiet" onClick={() => void removeAddress(address.id)}>删除</Button>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="muted">还没有常用地址。</p>}
+        <div className="profile-grid">
+          <Field label="标签"><input maxLength={40} value={addressForm.label} placeholder="家 / 公司"
+            onChange={(e) => setAddressForm({ ...addressForm, label: e.target.value })} /></Field>
+          <Field label="详细地址"><input maxLength={200} value={addressForm.addressText} placeholder="小区、楼栋、门牌"
+            onChange={(e) => setAddressForm({ ...addressForm, addressText: e.target.value })} /></Field>
+          <Field label="纬度（可选，自动解析）"><input type="number" step="any" value={addressForm.lat}
+            onChange={(e) => setAddressForm({ ...addressForm, lat: e.target.value })} /></Field>
+          <Field label="经度（可选，自动解析）"><input type="number" step="any" value={addressForm.lng}
+            onChange={(e) => setAddressForm({ ...addressForm, lng: e.target.value })} /></Field>
+        </div>
+        <Button icon={Plus} busy={busy} disabled={!addressForm.label || !addressForm.addressText}
+          onClick={() => void addAddress()}>添加地址</Button>
+      </section>
+    </>
+  );
+}
+
+const memoryCategoryLabels = {
+  preference: '偏好', decision: '决定', relationship: '关系', todo: '待办', taboo: '禁忌', fact: '事实',
+};
+const memorySourceLabels = { chat: '对话抽取', owner: '主人明说', tool: '工具写入' };
+
+// 记忆：助手长期记忆对主人透明，可查看/搜索/编辑/删除，被取代的历史单独看。
+export function MemoryPanel({ flash }) {
+  const [items, setItems] = useState(null);
+  const [query, setQuery] = useState('');
+  const [showHistory, setShowHistory] = useState(false);
+  const [form, setForm] = useState({ content: '', category: 'fact' });
+  const [editing, setEditing] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function load(nextQuery = query, history = showHistory) {
+    try {
+      const params = new URLSearchParams({ status: history ? 'all' : 'active' });
+      if (nextQuery.trim()) params.set('q', nextQuery.trim());
+      const { results } = await api('memories?' + params);
+      setItems(results);
+      setError('');
+    } catch (failure) { setError(failure.message); }
+  }
+  useEffect(() => { void load('', false); }, []);
+
+  async function submit() {
+    setBusy(true);
+    try {
+      if (editing) {
+        await api('memories/' + editing, { method: 'PUT', body: form });
+        flash('记忆已更新。');
+      } else {
+        await api('memories', { method: 'POST', body: form });
+        flash('已记下。');
+      }
+      setForm({ content: '', category: 'fact' });
+      setEditing(null);
+      await load();
+    } catch (failure) { flash(failure.message, true); } finally { setBusy(false); }
+  }
+  async function remove(id) {
+    try {
+      await api('memories/' + id, { method: 'DELETE' });
+      flash('记忆已删除。');
+      await load();
+    } catch (failure) { flash(failure.message, true); }
+  }
+
+  if (error) return <section className="panel personal-feedback"><Notice message={error} /></section>;
+  if (!items) return <section className="panel personal-feedback"><p className="muted" role="status">正在加载…</p></section>;
+
+  return (
+    <>
+      <section className="panel profile-panel">
+        <div className="panel-heading"><h2>{editing ? '编辑记忆' : '记一条'}</h2></div>
+        <p className="muted">对话里说「记住…」或助手抽取的长期事实都会存到这里，只存个人端。记错了直接改或删。</p>
+        <div className="profile-grid">
+          <Field label="内容" className="profile-wide">
+            <input maxLength={500} value={form.content} placeholder="例如 不吃香菜"
+              onChange={(e) => setForm({ ...form, content: e.target.value })} />
+          </Field>
+          <Field label="类别">
+            <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+              {Object.entries(memoryCategoryLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </Field>
+        </div>
+        <div className="memory-actions">
+          <Button icon={Plus} busy={busy} disabled={!form.content.trim()} onClick={() => void submit()}>
+            {editing ? '保存修改' : '记下'}
+          </Button>
+          {editing && <Button variant="quiet" onClick={() => { setEditing(null); setForm({ content: '', category: 'fact' }); }}>取消编辑</Button>}
+        </div>
+      </section>
+      <section className="panel profile-panel">
+        <div className="panel-heading"><h2>全部记忆</h2></div>
+        <div className="memory-toolbar">
+          <label className="personal-search">
+            <Search size={17} aria-hidden="true" />
+            <input type="search" aria-label="搜索记忆" placeholder="搜索记忆" value={query}
+              onChange={(e) => { setQuery(e.target.value); void load(e.target.value); }} />
+          </label>
+          <label className="memory-history-toggle">
+            <input type="checkbox" checked={showHistory}
+              onChange={(e) => { setShowHistory(e.target.checked); void load(query, e.target.checked); }} />
+            显示已被取代的历史
+          </label>
+        </div>
+        {items.length ? (
+          <ul className="memory-list">
+            {items.map((item) => (
+              <li key={item.id} className={item.status === 'superseded' ? 'memory-superseded' : ''}>
+                <span className="memory-main">
+                  <strong>{item.content}</strong>
+                  <small>
+                    {memoryCategoryLabels[item.category] ?? item.category} · {memorySourceLabels[item.source] ?? item.source}
+                    {' · '}{new Date(item.updatedAt).toLocaleString('zh-CN')}
+                    {item.status === 'superseded' && ' · 已被取代'}
+                  </small>
+                </span>
+                {item.status === 'active' && (
+                  <>
+                    <Button icon={Pencil} variant="quiet" onClick={() => {
+                      setEditing(item.id); setForm({ content: item.content, category: item.category });
+                    }}>编辑</Button>
+                    <Button icon={Trash2} variant="quiet" onClick={() => void remove(item.id)}>删除</Button>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="muted">还没有记忆。对话里说「记住我不吃香菜」试试。</p>}
+      </section>
+    </>
+  );
+}
+
+export function PersonalPage({ tab, section = 'personal', tabs = personalTabs, providers = [], refresh, flash, navigate, openPublication }) {
+  const { kinds, label, title, icon, description } = tabs.find(({ id }) => id === tab);
+  const pageTitle = title ?? ('我的 · ' + label);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -340,18 +576,32 @@ export function PersonalPage({ tab, providers = [], refresh, flash, navigate, op
     }
   }
 
-  // 「开发」标签使用独立面板，不展示需求/能力/商品的增删改。
+  // 店铺 / 展示页 / 开发各是子菜单独立一页。
   if (!kinds.length) {
-    return <DevPagePanel providers={providers} tabs={personalTabs} navigate={navigate} refresh={refresh} flash={flash} />;
+    return (
+      <>
+        <PageHeader title={pageTitle} description={description} />
+        <PersonalSubmenu active={tab} section={section} tabs={tabs} label={section === 'shop' ? '店铺子菜单' : '我的子菜单'} />
+        {tab === 'profile' && <ProfilePanel flash={flash} />}
+        {tab === 'memory' && <MemoryPanel flash={flash} />}
+        {tab === 'storefront' && <ShopStorefront />}
+        {tab === 'manage' && <ShopManagePanel onPublishItem={(kind, item) => setDialog({ mode: 'publish', kind, item })} />}
+        {tab === 'showcase' && <ShowcasePanel />}
+        {tab === 'dev' && <DevPagePanel providers={providers} navigate={navigate} refresh={refresh} flash={flash} />}
+        {dialog?.mode === 'publish' && <PublishPersonalDialog kind={dialog.kind} item={dialog.item} onClose={close} onPublished={(result) => {
+          complete(publicationMessage(dialog.kind, result));
+        }} />}
+      </>
+    );
   }
 
   return (
     <>
-      <PageHeader title="我的" description="管理自己的需求、能力和商品。">
+      <PageHeader title={pageTitle} description={description}>
         <Button icon={Search} variant="quiet" onClick={() => openPublication()}>查询发布状态</Button>
       </PageHeader>
+      <PersonalSubmenu active={tab} section={section} tabs={tabs} label={section === 'shop' ? '店铺子菜单' : '我的子菜单'} />
       <div className="section-switcher">
-        <SectionTabs section="personal" label="我的条目分类" active={tab} tabs={personalTabs} />
         <div className="page-actions">
           {kinds.map((kind, index) => <Button icon={Plus} key={kind} variant={index === 0 ? 'primary' : 'secondary'}
             disabled={loading || Boolean(error)} onClick={() => setDialog({ mode: 'edit', kind })}>新建{views[kind].label}</Button>)}
@@ -388,8 +638,6 @@ export function PersonalPage({ tab, providers = [], refresh, flash, navigate, op
           </EmptyState>
         </section>
       ))}
-      <ShopPanel onPublishItem={(kind, item) => setDialog({ mode: 'publish', kind, item })} />
-      <ShowcasePanel />
       {dialog?.mode === 'edit' && <PersonalEditor kind={dialog.kind} item={dialog.item} resource={resource} onClose={close} onSaved={(item) => {
         setItems((current) => [item, ...current.filter(({ id }) => id !== item.id)]);
         setQuery('');
