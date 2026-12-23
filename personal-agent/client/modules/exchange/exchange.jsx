@@ -7,11 +7,13 @@ import { api } from '../core/index.js';
 import { EditorFooter, useAction } from '../core/index.js';
 import { PoolsPanel } from '../pools/index.js';
 import { PoolStatusPanel } from './reconcile.jsx';
+import { NegotiationPanel } from './negotiation.jsx';
 import { Badge, Button, dateLabel, EmptyState, Field, Modal, Notice, PageHeader, SectionTabs, UnreadCount } from '../core/index.js';
 
 export const poolTabs = [
   { id: 'publications', label: '共享条目' },
   { id: 'messages', label: '定向联系' },
+  { id: 'negotiation', label: '需求协商' },
   { id: 'reconcile', label: '对账与发件' },
 ];
 
@@ -343,6 +345,7 @@ export function ExchangePage({ tab, inbox, unread, children, state, refresh, fla
   const [selected, setSelected] = useState(null);
   const shared = tab === 'publications';
   const reconcileTab = tab === 'reconcile';
+  const negotiationTab = tab === 'negotiation';
 
   // 切换当前池后关闭上一个池的对接/邀请弹窗，避免把旧联系人带进新池。
   useEffect(() => {
@@ -359,15 +362,16 @@ export function ExchangePage({ tab, inbox, unread, children, state, refresh, fla
       </div>
       <div className="pool-content">
         {error && <Notice message={error} />}
-        {!self && !error && !reconcileTab && (enabled ? <p className="muted" role="status">正在连接共享后台…</p> : (
+        {!self && !error && !reconcileTab && !negotiationTab && (enabled ? <p className="muted" role="status">正在连接共享后台…</p> : (
           <section className="panel">
             <EmptyState icon={Handshake} title="尚未连接共享池"
               description="先在上方填写池子网址和交换密钥，保存后即可查找发布和接收联系请求。" compact={!shared} />
           </section>
         ))}
         {reconcileTab && <PoolStatusPanel />}
+        {negotiationTab && <NegotiationPanel />}
         {self && shared && <PublicationsPanel self={self} contacts={contacts} invite={setInvitation} openContact={setSelected} />}
-        {self && !shared && !reconcileTab && (
+        {self && !shared && !reconcileTab && !negotiationTab && (
           <section className="panel exchange-panel">
             <div className="panel-heading"><h2>定向联系</h2></div>
             {!contacts.length && <EmptyState icon={Mail} title="暂无联系请求" compact />}
@@ -387,7 +391,7 @@ export function ExchangePage({ tab, inbox, unread, children, state, refresh, fla
             })}
           </section>
         )}
-        {!shared && !reconcileTab && children}
+        {!shared && !reconcileTab && !negotiationTab && children}
       </div>
       {self && invitation && <InviteDialog publication={invitation} onClose={() => setInvitation(null)} onInvited={(contact) => {
         update(contact);

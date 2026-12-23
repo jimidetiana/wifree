@@ -111,8 +111,8 @@ test('v2 modify, withdraw, unlimited capacity and invite cap', async (t) => {
   const selected = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: inv.invite.id });
   assert.equal(selected.publication.status, 'open');
 
-  // 待处理邀请上限 5
-  for (let i = 0; i < 5; i++) {
+  // 待处理邀请上限 8（协商分支上限，docs/need-conversation.md）
+  for (let i = 0; i < 8; i++) {
     await make('买家' + i).invite({ publicationId: published.publicationId, message: '咨询' });
   }
   await assert.rejects(make('买家X').invite({ publicationId: published.publicationId, message: '咨询' }), /待处理邀请已满/);

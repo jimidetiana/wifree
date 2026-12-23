@@ -3,3 +3,4 @@ export * from './exchange.jsx';
 export * from './reconcile.jsx';
 export * from './exchange-inbox.js';
 export * from './publication.jsx';
+export * from './negotiation.jsx';

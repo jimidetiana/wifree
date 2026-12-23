@@ -149,6 +149,11 @@ export function createHttpServer(desk, {
     hits.push(now);
     agentHits.set(key, hits);
     const message = verifyAgentMessage(body);
+    // 协商信封：引擎校验后落个人端协商表，不进普通收件箱；
+    // 收敛拦截（重复报价等）以结构化错误码拒收，发送方据此修正。
+    if (message.type === 'negotiate' && message.content?.negotiation) {
+      return desk.receiveNegotiation(message);
+    }
     const result = desk.store.insertAgentMessage(message, now);
     return { ok: true, queued: result.created, duplicate: result.duplicate, messageId: message.id };
   }, 202]);

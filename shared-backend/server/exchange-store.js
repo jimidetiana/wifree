@@ -81,6 +81,12 @@ const messageColumns = 'sequence AS id, senderId, message, createdAt';
 export function createExchangeStore(filename, clock = Date.now) {
   const db = new DatabaseSync(filename);
   db.exec(schema);
+  // 协商信号列（docs/need-conversation.md）：池只存参与者数/阶段/活动时间/
+  // 未读哈希，消息原文永不进池。旧库 ALTER 兼容。
+  const pubColumns = db.prepare('PRAGMA table_info(publications_v2)').all();
+  if (!pubColumns.some(({ name }) => name === 'conversationJson')) {
+    db.exec('ALTER TABLE publications_v2 ADD COLUMN conversationJson TEXT');
+  }
 
   function existingContact(publicationId, requesterId) {
     return viewContact(db.prepare('SELECT * FROM contacts WHERE publicationId = ? AND requesterId = ?')
@@ -139,6 +145,7 @@ export function createExchangeStore(filename, clock = Date.now) {
       const viewPub = (row, revealContacts = false) => row && {
         id: row.id, status: row.status, summary: sanitizeSummary(JSON.parse(row.summaryJson), revealContacts),
         capacity: { mode: row.capacityMode, total: row.capacityTotal, remaining: row.capacityRemaining },
+        conversation: row.conversationJson ? JSON.parse(row.conversationJson) : null,
         expiresAt: row.expiresAt, lockExpiresAt: row.lockExpiresAt,
         createdAt: row.createdAt, updatedAt: row.updatedAt, publisherId: row.publisherId,
       };
@@ -146,10 +153,18 @@ export function createExchangeStore(filename, clock = Date.now) {
         if (!row) return row;
         const pub = db.prepare('SELECT summaryJson FROM publications_v2 WHERE id=?').get(row.publicationId);
         const summary = pub ? JSON.parse(pub.summaryJson) : null;
+        const allContacts = summary?.publisher?.contacts ?? [];
         return {
           id: row.id, publicationId: row.publicationId, status: row.status, reason: row.reason,
           publicationTitle: summary?.title ?? '', publisherName: summary?.publisher?.name ?? '',
           card: sanitizeCard(JSON.parse(row.cardJson), revealContacts), message: row.message,
+          // 协商通道：邀请成立即互换智能体/网站地址；邮箱选定后才互换。
+          counterpart: {
+            name: summary?.publisher?.name ?? '',
+            contacts: row.status === 'selected'
+              ? allContacts : allContacts.filter((c) => c.type === 'agent' || c.type === 'website'),
+            contactTypes: summary?.publisher?.contactTypes ?? [],
+          },
           createdAt: row.createdAt, updatedAt: row.updatedAt,
         };
       };
@@ -268,12 +283,24 @@ export function createExchangeStore(filename, clock = Date.now) {
           if (existing) return { created: false, invite: viewInvite(existing, true) };
           const pending = db.prepare("SELECT COUNT(*) AS n FROM invites_v2 WHERE publicationId=? AND status='pending'")
             .get(publicationId).n;
-          if (pending >= 5) return { error: 'invite_full' };
+          if (pending >= 8) return { error: 'invite_full' };
           const row = db.prepare(`INSERT INTO invites_v2
             (id, publicationId, publisherId, requesterId, cardJson, message, status, createdAt, updatedAt)
             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`)
             .get(randomUUID(), publicationId, pub.publisherId, requesterId, JSON.stringify(card), message, now, now);
           return { created: true, invite: viewInvite(row, true) };
+        },
+        // conversation 信号：发布者或该发布邀请参与者可更新；只存白名单字段。
+        conversationSignal(id, actorId, signal) {
+          sweep();
+          const pub = getPub(id);
+          if (!pub) return { error: 'not_found' };
+          const participant = pub.publisherId === actorId || db.prepare(
+            'SELECT 1 AS ok FROM invites_v2 WHERE publicationId=? AND requesterId=?').get(id, actorId);
+          if (!participant) return { error: 'not_participant' };
+          db.prepare('UPDATE publications_v2 SET conversationJson=?, updatedAt=? WHERE id=?')
+            .run(JSON.stringify(signal), clock(), id);
+          return { conversation: signal };
         },
         inbox(actorId) {
           sweep();
@@ -282,16 +309,18 @@ export function createExchangeStore(filename, clock = Date.now) {
           const sent = db.prepare('SELECT * FROM invites_v2 WHERE requesterId=? ORDER BY sequence DESC LIMIT 50')
             .all(actorId).map((row) => {
               const invite = viewInvite(row, true);
-              if (row.status === 'selected') {
-                const pub = getPub(row.publicationId);
-                if (pub) {
-                  const summary = JSON.parse(pub.summaryJson);
-                  invite.counterpart = {
-                    name: summary.publisher?.name,
-                    contacts: summary.publisher?.contacts ?? [],
-                    contactTypes: summary.publisher?.contactTypes ?? [],
-                  };
-                }
+              const pub = getPub(row.publicationId);
+              if (pub) {
+                const summary = JSON.parse(pub.summaryJson);
+                const all = summary.publisher?.contacts ?? [];
+                // 协商通道：邀请成立即互换智能体/网站地址（谈判直连用）；
+                // 邮箱等原文仍选定后才互换，公开摘要只标类型不变。
+                invite.counterpart = {
+                  name: summary.publisher?.name,
+                  contacts: row.status === 'selected'
+                    ? all : all.filter((c) => c.type === 'agent' || c.type === 'website'),
+                  contactTypes: summary.publisher?.contactTypes ?? [],
+                };
               }
               return invite;
             });
