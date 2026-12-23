@@ -1,14 +1,14 @@
 // 同一条需求上的多 AI 协商引擎（docs/need-conversation.md 最小版）。
-// 纯函数校验：目的必填（type 即目的）、阶段单调、让步真让步、
+// 纯函数校验：目的必填（type 即目的）、阶段单调、一口价不还价（无 counter）、
 // 信息增量、硬帽兜底。消息本体只存双方个人端，池子只挂信号。
 import { createHash } from 'node:crypto';
 import { field, InputError, jsonObject } from './validation.js';
 
-export const negotiationTypes = ['quote', 'counter', 'question', 'answer', 'confirm', 'accept', 'decline'];
+// 一口价：报价即最终价，买家只比价选优/接受/拒绝，没有还价（counter 已移除，旧消息仅兼容读取）。
+export const negotiationTypes = ['quote', 'question', 'answer', 'confirm', 'accept', 'decline'];
 export const negotiationStages = ['invited', 'quoted', 'negotiating', 'confirming', 'agreed', 'accepted', 'deal', 'closed'];
 export const negotiationLimits = { maxBranches: 8, maxMessagesPerBranch: 20, maxUnansweredQuestions: 3, noteMax: 200 };
 export const declineReasons = ['price', 'time', 'distance', 'taken', 'no_stock', 'other'];
-export const counterReasons = ['over_budget', 'time_mismatch', 'quantity_change', 'other'];
 
 export class NegotiationError extends InputError {
   constructor(code, message, status = 409) {
@@ -49,6 +49,9 @@ export function normalizeCostBreakdown(input) {
 const exactAddressPattern = /(?:\d+\s*号(?:楼|单元|室)?|\d+\s*栋|\d+\s*单元\s*\d+)/u;
 
 export function normalizeNegotiationPayload(type, input) {
+  if (type === 'counter') {
+    throw new NegotiationError('no_counter', '不还价：报价即一口价，买家只比价选优、接受或拒绝。', 400);
+  }
   if (!negotiationTypes.includes(type)) {
     throw new NegotiationError('bad_type', '协商消息类型应为 ' + negotiationTypes.join('、') + '；无目的的客套话不是合法消息。', 400);
   }
@@ -68,13 +71,6 @@ export function normalizeNegotiationPayload(type, input) {
         conditions: field(body.conditions, '条件', 200),
       };
     }
-    case 'counter':
-      return {
-        priceCents: cents(body.priceCents, '还价', { required: true }),
-        reason: counterReasons.includes(body.reason) ? body.reason : 'other',
-        costBreakdown: normalizeCostBreakdown(body.costBreakdown),
-        conditions: field(body.conditions, '条件', 200),
-      };
     case 'question':
       return { field: field(body.field, '问题字段', 60, { required: true }) };
     case 'answer':
@@ -127,6 +123,9 @@ const terminal = ['deal', 'closed'];
 // messages: 本分支已有消息（按 seq）。from: 'publisher'|'responder'（相对发布者）。
 // 返回 {stage, belowCost, needsOwner, ownerReason, agreedPriceCents}。
 export function validateNegotiationMessage({ branch, messages = [], from, type, payload, note = '', now = Date.now() }) {
+  if (type === 'counter') {
+    throw new NegotiationError('no_counter', '不还价：报价即一口价，买家只比价选优、接受或拒绝。', 400);
+  }
   const stage = branch.stage ?? 'invited';
   if (terminal.includes(stage)) {
     throw new NegotiationError('branch_closed', '该协商分支已' + (stage === 'deal' ? '成交' : '关闭') + '，不能再发消息。');
@@ -156,49 +155,19 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
 
   switch (type) {
     case 'quote': {
-      if (from !== 'responder') throw new NegotiationError('bad_role', '只有应答者能报价，发布者还价请用 counter。');
-      if (!['invited', 'quoted'].includes(stage)) {
-        throw new NegotiationError('bad_stage', '当前阶段（' + stage + '）不能重新报价，改价请用 counter 让步。');
+      if (from !== 'responder') throw new NegotiationError('bad_role', '只有应答者能报价；发布者不还价，只比价选优、接受或拒绝。');
+      if (stage !== 'invited' || ownPrice != null) {
+        throw new NegotiationError('no_requote', '报价即一口价：每个分支只能报一次价，不能改价或还价（当前阶段 ' + stage + '）。');
       }
       if (payload.validUntil != null && payload.validUntil <= now) {
         throw new NegotiationError('quote_expired', '报价已过期（validUntil 已过去），请重新报价。');
-      }
-      if (ownPrice != null && payload.priceCents === ownPrice) {
-        throw new NegotiationError('no_increment', '重复报价：与上一轮报价相同，没有新信息，已拦截。');
       }
       belowCost = payload.costBreakdown.totalCents > payload.priceCents;
       nextStage = 'quoted';
       break;
     }
-    case 'counter': {
-      if (!['quoted', 'negotiating', 'confirming'].includes(stage)) {
-        throw new NegotiationError('bad_stage', '还没有报价可还（当前阶段 ' + stage + '），先等对方报价。');
-      }
-      if (peerPrice == null) throw new NegotiationError('bad_stage', '对方还没有出价，不能还价。');
-      if (ownPrice != null) {
-        // 让步真让步：新价必须比本方上一轮更接近对方价，步长有下限；
-        // 直接接受对方价（相等）视为达成一致，允许。
-        const gapBefore = Math.abs(ownPrice - peerPrice);
-        const gapAfter = Math.abs(payload.priceCents - peerPrice);
-        const movedToward = gapAfter < gapBefore
-          && Math.sign(payload.priceCents - ownPrice) === Math.sign(peerPrice - ownPrice);
-        if (!movedToward) {
-          throw new NegotiationError('no_concession', '还价必须真让步：新价格要比上一轮更接近对方报价，不让步的还价已拦截。');
-        }
-        const step = Math.abs(payload.priceCents - ownPrice);
-        const minStep = Math.min(gapBefore, Math.max(100, Math.ceil(gapBefore * 0.05)));
-        if (payload.priceCents !== peerPrice && step < minStep) {
-          throw new NegotiationError('step_too_small', '让步步长太小（至少 ' + minStep + ' 分或直接接受对方价），小步拉扯已拦截。');
-        }
-      } else if (payload.priceCents === peerPrice) {
-        throw new NegotiationError('no_increment', '还价与对方报价相同即已达成一致，请直接 confirm/accept，不要用 counter 重复。');
-      }
-      belowCost = Boolean(payload.costBreakdown && payload.costBreakdown.totalCents > payload.priceCents);
-      nextStage = 'negotiating';
-      break;
-    }
     case 'question': {
-      if (!['invited', 'quoted', 'negotiating'].includes(stage)) {
+      if (!['invited', 'quoted'].includes(stage)) {
         throw new NegotiationError('bad_stage', '当前阶段（' + stage + '）不能再提问。');
       }
       if (open.length >= negotiationLimits.maxUnansweredQuestions) {
@@ -216,7 +185,7 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
       break;
     }
     case 'confirm': {
-      if (!['quoted', 'negotiating', 'confirming'].includes(stage)) {
+      if (!['quoted', 'confirming'].includes(stage)) {
         throw new NegotiationError('bad_stage', '当前阶段（' + stage + '）不能确认条件。');
       }
       if (open.length) {
@@ -232,7 +201,7 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
     }
     case 'accept': {
       if (from === 'publisher') {
-        if (!['quoted', 'negotiating', 'confirming', 'agreed'].includes(stage)) {
+        if (!['quoted', 'confirming', 'agreed'].includes(stage)) {
           throw new NegotiationError('bad_stage', '当前阶段（' + stage + '）不能选定成交。');
         }
         if (branch.belowCost && !branch.ownerApprovedBelowCost) {
@@ -255,26 +224,26 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
       throw new NegotiationError('bad_type', '不支持的协商消息类型。', 400);
   }
 
-  // 超预算主人介入：发布者分支预算已知且报价/还价超预算 → 暂停等拍板。
+  // 超预算主人介入：发布者分支预算已知且一口价报价超预算 → 暂停等拍板。
   const price = payload.priceCents;
   if (branch.role === 'publisher' && branch.budgetCents != null && price != null
-    && ['quote', 'counter'].includes(type) && price > branch.budgetCents && !branch.ownerApproved) {
+    && type === 'quote' && price > branch.budgetCents && !branch.ownerApproved) {
     needsOwner = true;
     ownerReason = '报价 ¥' + (price / 100).toFixed(2) + ' 超出预算 ¥' + (branch.budgetCents / 100).toFixed(2) + '，请主人拍板。';
   }
-  if (needsOwner && from === 'publisher' && ['counter', 'accept', 'confirm'].includes(type)
+  if (needsOwner && from === 'publisher' && ['accept', 'confirm'].includes(type)
     && !branch.ownerApproved && type !== 'decline') {
     throw new NegotiationError('needs_owner', '协商已暂停等待主人拍板：' + ownerReason);
   }
 
   return {
     stage: nextStage,
-    belowCost: type === 'quote' || type === 'counter' ? belowCost : Boolean(branch.belowCost),
+    belowCost: type === 'quote' ? belowCost : Boolean(branch.belowCost),
     needsOwner,
     ownerReason,
     agreedPriceCents: nextStage === 'deal' || nextStage === 'accepted' || nextStage === 'agreed'
       ? (payload.priceCents ?? currentPrice) : null,
-    currentPriceCents: type === 'quote' || type === 'counter' ? price : currentPrice,
+    currentPriceCents: type === 'quote' ? price : currentPrice,
   };
 }
 

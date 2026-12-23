@@ -46,7 +46,7 @@ export const ASSISTANT_TOOLS = [
   { name: 'pool_invite', write: true, pool: true, desc: '邀请池中某条发布（附主人联系方式，选定后互换原文）', args: '{"publicationId":"...","message":"来意"}' },
   { name: 'memory_save', write: true, memory: true, desc: '记一条长期记忆 category=preference偏好/decision决定/relationship关系/todo待办/taboo禁忌/fact事实；与旧记忆冲突时带 supersedesId 取代旧的', args: '{"content":"主人不吃香菜","category":"taboo"}' },
   { name: 'memory_delete', write: true, danger: true, desc: '删除一条长期记忆（需主人确认 confirm=true）', args: '{"id":"...","confirm":true}' },
-  { name: 'negotiate', write: true, pool: true, desc: '同一条需求多AI协商 action=status看线程/compare比价选优/quote报价(带costBreakdown成本构成)/counter还价(须真让步)/question/answer/confirm/accept选定成交/decline/approve主人拍板超预算。金额用分。重复报价、无增量、不让步会被引擎拦截如实汇报。低于成本默认不选，超预算暂停等主人拍板。', args: '{"action":"quote","publicationId":"...","priceCents":990,"costBreakdown":[{"label":"进货","amountCents":600}]}' },
+  { name: 'negotiate', write: true, pool: true, desc: '同一条需求多AI协商 action=status看线程/compare比价选优/quote一口价报价(带costBreakdown成本构成，每分支只报一次)/question/answer/confirm/accept选定成交/decline/approve主人拍板超预算。金额用分。不还价：报价即一口价，买家只比价选优/接受/拒绝，禁止 counter 还价；重复报价会被引擎拦截如实汇报。低于成本默认不选，超预算暂停等主人拍板。', args: '{"action":"quote","publicationId":"...","priceCents":990,"costBreakdown":[{"label":"进货","amountCents":600}]}' },
 ];
 
 const toolByName = new Map(ASSISTANT_TOOLS.map((tool) => [tool.name, tool]));
@@ -59,7 +59,7 @@ export function assistantToolInstructions() {
     '调用格式：只输出一个 JSON 对象 {"tool":"workstation_tool","arguments":{"name":"工具名","args":{参数}}}，不要带其他文字。工作台执行后会把结果发给你，你再用人话回答主人；一轮最多调用几次，够用就停。',
     '普通聊天、咨询不用工具，直接自然语言回答。发布新需求/能力/商品仍可用原来的发布草稿格式；已有条目发布到池子用 publish_item。',
     '新建并发布条目：create_item 时 details 必须带 spacetime，否则 publish_item 会因缺时间和地点失败。格式 {"spacetime":{"text":"2026-12-23 14:00-23:59","timezone":"Asia/Shanghai","location":{"mode":"delivery","addressText":"杭州市西湖区文三路100号","label":"文三路一带","radiusKm":5}}}；mode 现场 onsite/线上 online/配送 delivery。只写主人给的地址，禁止编造经纬度，坐标由系统按地址自动解析；label 只写「某地一带」，精确地址只进 addressText 不进池子，description 里也不要写门牌号等精确地址。主人只说「今天内」时，时间窗用现在到今晚 23:59，不要追问。',
-    '需求协商：主人说报价/还价/比价/选定成交/看协商进度，用 negotiate 工具（quote 必须带成本构成，counter 必须真让步，compare 比价选优低于成本默认不选，超预算先请主人拍板再 approve）。',
+    '需求协商：主人说报价/比价/选定成交/看协商进度，用 negotiate 工具（quote 一口价必须带成本构成、每分支只报一次；不还价，禁止 counter，买家只比价选优/接受/拒绝；compare 比价选优低于成本默认不选，超预算先请主人拍板再 approve）。',
     '池子意图优先调工具，不要回套话、不要追问已给的信息：主人说买/找/搜某物、问池子里有没有、附近谁卖——立刻 pool_search（q 用主人给的关键词，买商品 kind=products、找服务 kind=services、找人帮忙 kind=skills）；搜到合适的就汇报并在主人要求或已明确要下单时 pool_invite 定向联系；问有没有人联系我用 pool_inbox。主人已说清要什么时不要再问「你想解决什么问题」。',
     '删除类工具必须先问主人确认，主人明确同意后才带 confirm=true。写操作默认免确认但受限额，超限会报错，如实告诉主人。',
     '长期记忆：主人透露长期有用的偏好、决定、关系、待办、禁忌或事实时，顺带用 memory_save 记下（克制，只记长期有用的，不记流水账和一次性细节，每轮最多 3 条）；新说法与旧记忆冲突时先 memory_search 找到旧的，带 supersedesId 取代。系统已注入相关记忆，细节不够再 memory_search。',
