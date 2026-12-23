@@ -228,12 +228,16 @@ export async function checkPersonalPublications(store, tasks, clock, poolPlugin 
         }
         continue;
       }
+      // 已连 v2 池子时旧条目只读兼容、到期消失，不再轮询旧 tasks 接口：
+      // 旧条目/演示条目在池后端多为 401，30 秒一轮的失败会累积触发网关
+      // 鉴权封禁，连带正常 v2 流量一起被封（2026-12-23 双预览实测）。
+      if (poolPlugin) continue;
       const taskId = item.publicationTaskId ?? taskIdForRequest(primaryRequestId(item));
       try {
         await tasks.find(taskId);
       } catch (error) {
         if (!(error instanceof InputError)) throw error;
-        if (error.status === 503) return;
+        if ([401, 403, 503].includes(error.status)) return;
         if (error.status !== 404) throw error;
         if (item.publicationTaskId) store.finishPersonalPublication(item, statusAfterPublicationExpires(item), clock());
         continue;

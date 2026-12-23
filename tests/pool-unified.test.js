@@ -163,3 +163,59 @@ test('buildPoolSummary strips product detail and keeps capacity/contact rules', 
   assert.equal(need.budgetCents, 3000);
   assert.equal(need.locations[0].role, 'destination');
 });
+
+test('marking a need solved cancels its pool summary immediately', async (t) => {
+  const { key, makeDesk } = setup(t);
+  const buyer = makeDesk('preview');
+  const peer = makeDesk('preview');
+  buyer.desk.saveProfile({ displayName: '买家小王', email: 'buyer@example.com', region: '文三路一带' });
+  await joinPool(buyer, key);
+  await joinPool(peer, key);
+  const need = buyer.desk.savePersonal('needs', {
+    title: '买可乐和抽纸', description: '买2瓶可乐和1提抽纸，今天内配送。', category: '日用品',
+    details: { budgetCents: 5000, spacetime: future() },
+  });
+  const published = await publishPersonal(buyer.desk, buyer.desk.tasks, { kind: 'needs', id: need.id });
+  const peerHost = peer.desk.assistantHost(() => { throw new Error('unused'); });
+  assert.equal((await peerHost.poolSearch({ q: '可乐' })).items.length, 1);
+
+  const solved = await buyer.call('personal/needs/' + need.id + '/solved', {
+    method: 'PATCH', body: { solved: true },
+  });
+  assert.equal(solved.solved, true);
+  assert.equal(solved.poolSync, 'withdrawn');
+  // 池摘要已取消：对方搜不到，自己 my-publications 为 withdrawn。
+  assert.equal((await peerHost.poolSearch({ q: '可乐' })).items.length, 0);
+  const mine = await buyer.desk.poolPlugin().myPublications();
+  assert.equal(mine.items.find((pub) => pub.id === published.publicationId).status, 'withdrawn');
+});
+
+test('publication check does not poll legacy tasks when a v2 pool is connected', async (t) => {
+  const { key, makeDesk } = setup(t);
+  const deskSide = makeDesk('preview');
+  await joinPool(deskSide, key);
+  // 演示/旧条目：状态 active 但无 v2 发布编号，旧逻辑每 30 秒 tasks.find，
+  // 池后端回 401 累积触发网关封禁。连池后应完全跳过旧轮询。
+  deskSide.desk.savePersonal('needs', {
+    title: '演示需求：找人修水管', status: 'active', description: '厨房水管漏水。',
+    details: { spacetime: future() },
+  });
+  let finds = 0;
+  const tasks = { find: async () => { finds += 1; throw new Error('should not poll'); } };
+  const { checkPersonalPublications } = await import(
+    '../personal-agent/server/modules/publications/index.js');
+  await checkPersonalPublications(
+    deskSide.desk.store, tasks, Date.now, deskSide.desk.poolPlugin());
+  assert.equal(finds, 0);
+});
+
+test('spacetime addressText stays local and never enters the pool summary', () => {
+  const spacetime = future();
+  spacetime.location.addressText = '杭州市西湖区文三路100号';
+  const summary = buildPoolSummary(
+    { id: 'n1', kind: 'needs', title: '买可乐', description: '买2瓶可乐，今天内配送。', category: '日用品', details: { budgetCents: 5000, spacetime } },
+    { publisher: { name: '买家', profileUrl: null, contacts: [] } },
+  );
+  assert.ok(!JSON.stringify(summary).includes('文三路100号'));
+  assert.equal(summary.locations[0].label, '幸福小区一带');
+});

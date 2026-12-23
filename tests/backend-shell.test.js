@@ -267,6 +267,17 @@ test('gateway counts upstream 401 responses and clears the failure streak on suc
   assert.equal((await gateway.call({ headers: credentials })).statusCode, 403);
 });
 
+test('gateway does not ban on upstream 401 when the exchange key already verified locally', async () => {
+  // 正常客户端轮询旧条目拿到资源级 401，不该累积成 IP 封禁连带正常流量。
+  const gateway = gatewayFixture({
+    exchangeKey, authFailureThreshold: 2, request: async () => upstreamReply(401),
+  });
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal((await gateway.call({ headers: credentials })).statusCode, 401);
+  }
+  assert.equal(gateway.forwarded.length, 5);
+});
+
 test('monitor exposes status and independent liveness across down and up transitions', async () => {
   let time = 0;
   const logs = [];

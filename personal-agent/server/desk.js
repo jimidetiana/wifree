@@ -23,7 +23,7 @@ import {
 import {
   geocodeAddressText, normalizeAddress, parseAddresses, parseGeocodeCache, withGeocodeCache,
 } from './modules/delivery/index.js';
-import { judgeDirectedContact } from './modules/delivery/index.js';
+import { judgeDirectedContact, pointToWgs84 } from './modules/delivery/index.js';
 import {
   buildDevMessages, devLimits, devPageFilename, devProjectDetail, devProjectSummary,
   extractDevHtml, normalizeDevName, normalizeDevPrompt, parseDevPages, validateDevHtml,
@@ -294,7 +294,29 @@ export class Desk {
       },
       showcaseInfo: () => desk.showcaseInfo(),
       settingsOverview: () => desk.settingsOverview(),
-      publishItem: (kind, id) => publish({ kind, id }),
+      publishItem: async (kind, id) => {
+        // 助手建条目时只写地址不写经纬度：发布前自动解析坐标回填，
+        // 不让模型编造坐标（2026-12-23 实测模型自编经纬度）。
+        const item = desk.getPersonal(kind, id);
+        const location = item.details?.spacetime?.location;
+        if (location?.addressText && location.latitude == null && location.mode !== 'online') {
+          const resolved = await desk.#tryGeocode(location.addressText);
+          if (resolved) {
+            const point = pointToWgs84({ lat: resolved.lat, lng: resolved.lng, crs: resolved.crs });
+            desk.savePersonal(kind, {
+              ...item,
+              details: {
+                ...item.details,
+                spacetime: {
+                  ...item.details.spacetime,
+                  location: { ...location, latitude: point.lat, longitude: point.lng },
+                },
+              },
+            }, id);
+          }
+        }
+        return publish({ kind, id });
+      },
       // 个人 agent 池工具全部经内嵌池插件核心，与外部 agent 同一协议。
       poolMyPublications: () => desk.#requirePoolPlugin().myPublications(),
       poolInbox: () => desk.#requirePoolPlugin().inbox(),
@@ -355,11 +377,36 @@ export class Desk {
     requiredItem(this.store.deletePersonal(kind, id), '记录');
   }
 
-  // 本地已解决标记：只写本地 solved 列，不进入发布摘要，也不调用池子。
-  setPersonalSolved(kind, id, solved) {
+  // 已解决标记：本地 solved 列为准，不进入发布摘要；条目已发 v2 池子时
+  // 同步期望状态清单并立即取消池中摘要（open 撤回 / locked 完成），不等
+  // 守护下一轮——否则解决掉的需求还挂在池子里被继续邀请。池同步失败不
+  // 回滚本地标记，返回 poolSync 说明，守护对账会兜底。
+  async setPersonalSolved(kind, id, solved) {
     requirePersonalModule(kind);
     if (typeof solved !== 'boolean') throw new InputError('请选择已解决或未解决。');
-    return requiredItem(this.store.setPersonalSolved(kind, id, solved), '记录');
+    const item = requiredItem(this.store.setPersonalSolved(kind, id, solved), '记录');
+    const publicationId = item.publicationTaskId;
+    const plugin = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(publicationId ?? '')
+      ? this.poolPlugin() : null;
+    if (!plugin) return item;
+    try {
+      try {
+        plugin.desiredState({
+          action: solved ? 'mark_solved' : 'mark_unsolved', publicationId, localId: item.id,
+        });
+      } catch { /* 期望清单未登记该条目时忽略，下面直接动池中摘要。 */ }
+      if (!solved) return { ...item, poolSync: 'marked_unsolved' };
+      const mine = await plugin.myPublications();
+      const pub = (mine.items ?? []).find((entry) => entry.id === publicationId);
+      if (!pub || ['withdrawn', 'expired', 'completed'].includes(pub.status)) {
+        return { ...item, poolSync: 'already_closed' };
+      }
+      const action = pub.status === 'locked' ? 'complete' : 'withdraw';
+      await plugin.myPublications({ action, publicationId });
+      return { ...item, poolSync: action === 'complete' ? 'completed' : 'withdrawn' };
+    } catch (error) {
+      return { ...item, poolSync: 'failed', poolSyncError: error.message };
+    }
   }
 
   allPersonalItems() {

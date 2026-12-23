@@ -159,6 +159,8 @@ function recentMessages(messages, system) {
 
 // 解析模型的工作站工具调用；不是工具调用返回 null。
 function decodeToolCall(output) {
+  const dsml = decodeDsmlToolCall(output);
+  if (dsml) return dsml;
   let value;
   try { value = parseModelObject(output); } catch {
     // 模型常把工具 JSON 裹在解释文字里：截取首个完整对象再试，避免工具调用丢失。
@@ -171,6 +173,28 @@ function decodeToolCall(output) {
   const name = value.arguments?.name;
   if (typeof name !== 'string' || !name) return null;
   return { name, args: value.arguments?.args ?? {} };
+}
+
+// DeepSeek 等模型会把工具调用写成 DSML 标记而不是 JSON（2026-12-23 实测
+// 原始标记直接漏给了用户、邀请没发出去）。解析 invoke/parameter 里的
+// arguments JSON，与 workstation_tool 同口径执行。
+function decodeDsmlToolCall(output) {
+  if (!output.includes('DSML')) return null;
+  // 两种实测写法：arguments 里装 {name,args}；或 name 与 arguments 两个
+  // parameter 分开写、arguments 直接是参数对象。都解析，别漏给用户。
+  const params = {};
+  for (const match of output.matchAll(/parameter\s+name="(\w+)"[^>]*>([\s\S]*?)<\//gu)) {
+    params[match[1]] = match[2].trim();
+  }
+  if (!params.arguments) return null;
+  try {
+    const value = JSON.parse(params.arguments);
+    if (typeof value?.name === 'string' && value.name) {
+      return { name: value.name, args: value.args ?? {} };
+    }
+    if (params.name) return { name: params.name, args: value ?? {} };
+    return null;
+  } catch { return null; }
 }
 
 const rememberRequest = /^(?:请)?记住[：:\s]*(.+)$/su;
@@ -200,7 +224,8 @@ export async function runChat(provider, agent, messages, previousAction, { reque
     const limits = { writes: 0, poolWrites: 0, memoryWrites: 0 };
     const tool = (name, args) => executeAssistantTool(host, name, args, limits);
     try {
-      if (/(池子|共享池)/u.test(prompt) && /(找|搜|买|有没有|谁卖)/u.test(prompt) && !/发布/u.test(prompt)) {
+      // 「联系发布者」里的发布不是发布意图，不能挡搜索路由（2026-12-23 实测）。
+      if (/(池子|共享池)/u.test(prompt) && /(找|搜|买|有没有|谁卖)/u.test(prompt) && !/发布(?!者)/u.test(prompt)) {
         const raw = /(?:找|搜|买|购买)([^，。！？\n]{1,24})/u.exec(prompt)?.[1] ?? '';
         const keyword = raw.replace(/^\d+\s*[提个包件瓶盒袋]/u, '').replace(/^(?:一下|一个|个)/u, '').trim();
         if (keyword) {
@@ -213,8 +238,12 @@ export async function runChat(provider, agent, messages, previousAction, { reque
           if (/(定向联系|联系卖家|联系发布者|下单)/u.test(prompt)) {
             const target = items[0];
             const message = /留言说明([^。\n]+)/u.exec(prompt)?.[1] ?? ('想买' + keyword + '，请联系我确认配送。');
-            await tool('pool_invite', { publicationId: target.id, message: message.trim() });
-            extra = '\n已定向联系「' + (target.summary.publisher?.name ?? '发布者') + '」，留言：' + message.trim() + '。等对方选定后互换联系方式。';
+            const invited = await tool('pool_invite', { publicationId: target.id, message: message.trim() });
+            // 同一发布重复邀请会去重返回已有联系：如实说状态，别假装新发了一条。
+            extra = invited.created === false
+              ? '\n之前已定向联系过「' + (target.summary.publisher?.name ?? '发布者') + '」，当前状态：'
+                + ({ pending: '待对方选定', selected: '对方已选定，联系方式已互换', expired: '已失效' }[invited.invite?.status] ?? invited.invite?.status ?? '未知') + '，没有重复发送。'
+              : '\n已定向联系「' + (target.summary.publisher?.name ?? '发布者') + '」，留言：' + message.trim() + '。等对方选定后互换联系方式。';
           }
           return { output: '池子里找到 ' + items.length + ' 条：\n' + lines.join('\n') + extra };
         }
@@ -329,18 +358,25 @@ export async function runChat(provider, agent, messages, previousAction, { reque
     try { overviewText = '## 当前工作站概览（实时）\n' + JSON.stringify(await assistantOverview(host)); } catch { overviewText = ''; }
     try { memoryText = host.memoryContext ? host.memoryContext(prompt) : ''; } catch { memoryText = ''; }
   }
+  // 注入当前时间：模型不知道今天日期时会把「今天下午」算成过去的时间窗，
+  // 发布被拒（2026-12-23 实测）。
+  const nowText = '## 当前时间\n' + new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23',
+  }).format(new Date()) + '（Asia/Shanghai）';
   const system = [DEFAULT_ASSISTANT_PROMPT, agent.systemPrompt && '## 主人补充设定\n' + agent.systemPrompt,
-    memoryText, overviewText, instructions, host && assistantToolInstructions()].filter(Boolean).join('\n\n');
+    nowText, memoryText, overviewText, instructions, host && assistantToolInstructions()].filter(Boolean).join('\n\n');
   const history = recentMessages(messages, system);
   if (provider.format === 'custom' && kind) {
     history[history.length - 1] = { role: 'user', content: prompt + '\n\n工作台回复格式\n' + instructions };
   }
   let output = await callProvider(provider, { system, messages: history, temperature: kind ? 0 : agent.temperature }, request);
-  // 工具循环：模型发 workstation_tool 调用 → 执行 → 结果回喂 → 再回答，最多 4 次。
+  // 工具循环：模型发 workstation_tool 调用 → 执行 → 结果回喂 → 再回答，最多 6 次
+  // （建条目+发布+失败修正至少 3-4 次，4 次常不够用完就回兜底话术）。
   if (host && !direct) {
     const limits = { writes: 0, poolWrites: 0, memoryWrites: 0 };
     const toolHistory = [...history];
-    for (let round = 0; round < 4; round += 1) {
+    for (let round = 0; round < 6; round += 1) {
       const call = decodeToolCall(output);
       if (!call) break;
       let toolResult;

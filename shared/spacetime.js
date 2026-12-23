@@ -93,6 +93,9 @@ function normalizeLocation(input) {
     precisionMeters: numberField(input.precisionMeters, '披露精度（米）', 1, 50_000, true) ?? publicPrecisionMeters,
     regionCode,
     label: field(input.label, '地点名称', 80),
+    // 精确地址只留个人端：发布前据此自动解析坐标，池摘要白名单不带此字段。
+    ...(field(input.addressText, '精确地址', 200)
+      ? { addressText: field(input.addressText, '精确地址', 200) } : {}),
     radiusKm: numberField(input.radiusKm, '可达半径（公里）', 0.1, 500) ?? 5,
   };
 }
