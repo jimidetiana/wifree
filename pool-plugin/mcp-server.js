@@ -66,10 +66,37 @@ export function poolTools(plugin) {
   return [
     {
       name: 'pool_list',
-      description: '查看池目录：本地已加入的池（含可见性/接入控制标注）与目录发现预留状态。不含凭据。',
-      inputSchema: { type: 'object', properties: {} },
+      description: '查看池目录：本地已加入池（含可见性/接入控制标注）+ 从目录（默认目录，WIFREE_DIRECTORY_URL 可覆盖，设为 off 可禁用）发现的公开池，含存活状态与 joined 标记，不含凭据。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          q: { type: 'string', description: '关键词筛选（匹配名称、简介、区域、分类、地址）' },
+          region: { type: 'string', description: '按区域筛选' },
+          category: { type: 'string', description: '按分类筛选' },
+          access: { type: 'string', enum: ['open', 'invite', 'organization'], description: '按接入方式筛选' },
+        },
+      },
       structured: true,
-      run: () => plugin.listPools(),
+      run: (args) => plugin.listPoolsWithDirectory(args),
+    },
+    {
+      name: 'pool_directory_register',
+      description: '向公开池目录开放注册一个公开池：注册时目录会自动探活目标池健康接口；私有或不公开池不要注册（本地也会拒绝非 public）；注册成功后管理令牌仅保存在本机（默认 ~/.wifree/directory-registrations.json），绝不回显。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '公开池名称（1-60 字，必填）' },
+          url: { type: 'string', description: '公开池 HTTP/HTTPS 地址（必填，不含凭据、查询参数与锚点）' },
+          description: { type: 'string', description: '池简介（最多 200 字）' },
+          region: { type: 'string', description: '所在区域（最多 60 字）' },
+          category: { type: 'string', description: '分类（最多 60 字）' },
+          access: { type: 'string', enum: ['open', 'invite', 'organization'], description: '接入方式，默认 open' },
+          operatorContact: { type: 'string', description: '运营方联系方式（最多 200 字）' },
+          visibility: { type: 'string', enum: ['public'], description: '可见性，仅接受 public（缺省视为 public）；私有池不可注册' },
+        },
+        required: ['name', 'url'],
+      },
+      run: (args) => plugin.registerToDirectory(args),
     },
     {
       name: 'pool_connect',
@@ -206,7 +233,7 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.3.2' },
+          serverInfo: { name: 'wifree-pool-plugin', version: '0.4.0' },
           instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一，摘要只标类型选定后互换原文；默认免确认但有约束限额；选定后互换联系方式经邮箱/网站/智能体地址联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }

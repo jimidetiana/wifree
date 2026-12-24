@@ -5,7 +5,10 @@ import { providerTimeout } from '../shared/providers.js';
 import { DEFAULT_ASSISTANT_PROMPT, runChat } from './modules/chat/index.js';
 import { createEmbeddedPoolPlugin, createPoolService, runExchangeCommand } from './modules/exchange/index.js';
 import {
-  normalizePoolUrl, parsePools, poolKeyCipher, poolMetadata, poolTokenCipher, probePool as probePoolHealth, publicPool,
+  canonicalPoolUrl, fetchDirectoryPools, normalizeDirectoryUrl, normalizePoolUrl,
+  parseDirectoryRegistrations, parsePools, poolKeyCipher, poolMetadata, poolTokenCipher,
+  probePool as probePoolHealth, publicDirectoryRegistration, publicPool,
+  registerPoolInDirectory, resolveDefaultDirectoryUrl, unregisterPoolInDirectory,
 } from './modules/pools/index.js';
 import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
 import { callProvider, normalizeProvider } from './modules/providers/index.js';
@@ -33,6 +36,7 @@ import { createNegotiationService } from './modules/negotiation/index.js';
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
 const publicationCheckIntervalMs = 30_000;
+const poolHealthTtlMs = 60_000;
 const personalKinds = ['needs', 'skills', 'services', 'products'];
 
 function requiredItem(item, label) {
@@ -362,6 +366,13 @@ export class Desk {
       shopOrders: () => desk.shopOrders(),
       updateShopOrder: (id, input) => desk.updateShopOrder(id, input),
       listPools: () => desk.listPools(),
+      directoryConfig: () => desk.directoryConfig(),
+      saveDirectoryConfig: (input) => desk.saveDirectoryConfig(input),
+      resetDirectoryConfig: () => desk.resetDirectoryConfig(),
+      discoverPools: (filters) => desk.discoverPools(filters),
+      registerPoolToDirectory: (input) => desk.registerPoolToDirectory(input),
+      listDirectoryRegistrations: () => desk.listDirectoryRegistrations(),
+      unregisterFromDirectory: (id) => desk.unregisterFromDirectory(id),
       judgeDelivery: (args) => desk.judgeDelivery(args),
       agentInbox: () => desk.agentInbox(),
       readAgentMessage: (id) => desk.readAgentMessage(id),
@@ -527,6 +538,38 @@ export class Desk {
     return { pools: pools.map((pool) => publicPool(pool, currentPoolId)), currentPoolId };
   }
 
+  // 列表接口前按 TTL 复探：health 缺失或 checkedAt 超过 60 秒时并行重探并写回，
+  // 探活失败同样更新 checkedAt，避免每次打开列表都触发 5 秒超时。
+  async listPoolsFresh() {
+    const pools = this.#pools();
+    const now = this.clock();
+    const stale = pools.filter((pool) =>
+      !pool.health || !Number.isFinite(pool.health.checkedAt) || now - pool.health.checkedAt > poolHealthTtlMs);
+    if (stale.length > 0) {
+      const probed = await Promise.all(stale.map(async (pool) => {
+        let health;
+        try {
+          health = await probePoolHealth(pool.url, this.request);
+        } catch {
+          health = { reachable: false, error: '无法连接到池子。' };
+        }
+        return [pool.id, { verified: health.reachable === true, health: { ...health, checkedAt: this.clock() } }];
+      }));
+      const updates = new Map(probed);
+      const latest = this.#pools();
+      let changed = false;
+      const merged = latest.map((pool) => {
+        const update = updates.get(pool.id);
+        if (!update) return pool;
+        if (Number.isFinite(pool.health?.checkedAt) && pool.health.checkedAt >= update.health.checkedAt) return pool;
+        changed = true;
+        return { ...pool, verified: update.verified, health: update.health };
+      });
+      if (changed) this.#savePools(merged);
+    }
+    return this.listPools();
+  }
+
   // 探活：只请求公开的 GET /api/tasks/health，不带任何凭据。
   async probePool(url) {
     return probePoolHealth(url, this.request);
@@ -541,6 +584,13 @@ export class Desk {
     const url = normalizePoolUrl(body.url ?? previous?.url);
     const { name, visibility, access } = poolMetadata(body, previous, url);
     const keyCipher = poolKeyCipher(body, previous, this.store.encryptSecret);
+    if (!previous) {
+      const targetUrl = canonicalPoolUrl(url.toString());
+      const existing = pools.find((pool) => canonicalPoolUrl(pool.url) === targetUrl);
+      if (existing) {
+        return { ...publicPool(existing, this.#storedCurrentPoolId()), alreadyJoined: true };
+      }
+    }
     const tokenCipher = poolTokenCipher(previous, this.store.encryptSecret);
     const now = this.clock();
     const health = await probePoolHealth(url.toString(), this.request);
@@ -563,6 +613,82 @@ export class Desk {
       this.store.saveAppSetting('currentPoolId', entry.id);
     }
     return publicPool(entry, this.#storedCurrentPoolId());
+  }
+
+  // ---- 公开池目录：默认目录可改，管理令牌加密存本机，绝不回传原文 ----
+  #directoryRegistrations() {
+    return parseDirectoryRegistrations(this.store.appSetting('directoryRegistrations'));
+  }
+
+  #saveDirectoryRegistrations(list) {
+    this.store.saveAppSetting('directoryRegistrations', JSON.stringify(list));
+  }
+
+  directoryConfig() {
+    const defaultUrl = resolveDefaultDirectoryUrl(this.env);
+    const saved = (this.store.appSetting('directoryUrl') || '').trim();
+    if (saved) return { url: saved, defaultUrl, isCustom: true };
+    return { url: defaultUrl, defaultUrl, isCustom: false };
+  }
+
+  saveDirectoryConfig(input) {
+    const url = normalizeDirectoryUrl(input?.url, '目录地址');
+    this.store.saveAppSetting('directoryUrl', url);
+    return this.directoryConfig();
+  }
+
+  resetDirectoryConfig() {
+    this.store.saveAppSetting('directoryUrl', '');
+    return this.directoryConfig();
+  }
+
+  async discoverPools(filters = {}) {
+    const directory = this.directoryConfig();
+    const result = await fetchDirectoryPools(directory.url, filters ?? {}, this.request);
+    const joinedUrls = new Set(this.#pools().map((pool) => canonicalPoolUrl(pool.url)));
+    const pools = result.pools.map((entry) => ({
+      ...entry,
+      joined: joinedUrls.has(canonicalPoolUrl(entry.url)),
+    }));
+    return { directory, pools, total: result.total };
+  }
+
+  async registerPoolToDirectory(input) {
+    const directory = this.directoryConfig();
+    const { pool, manageToken } = await registerPoolInDirectory(directory.url, input, this.request);
+    const tokenCipher = this.store.encryptSecret(manageToken);
+    const record = {
+      id: pool.id,
+      name: pool.name,
+      url: pool.url,
+      directoryUrl: directory.url,
+      tokenCipher,
+      registeredAt: pool.registeredAt ?? this.clock(),
+    };
+    const list = this.#directoryRegistrations().filter((item) => item.id !== record.id);
+    list.push(record);
+    this.#saveDirectoryRegistrations(list);
+    return { pool, registered: true };
+  }
+
+  listDirectoryRegistrations() {
+    return { registrations: this.#directoryRegistrations().map(publicDirectoryRegistration) };
+  }
+
+  async unregisterFromDirectory(id) {
+    const targetId = field(id, '注册编号', 128, { required: true });
+    const list = this.#directoryRegistrations();
+    const record = list.find((item) => item.id === targetId);
+    if (!record) throw new InputError('目录注册记录不存在。', 404);
+    let manageToken;
+    try {
+      manageToken = this.store.decryptSecret(record.tokenCipher);
+    } catch {
+      throw new InputError('无法解密本地保存的管理令牌。', 500);
+    }
+    await unregisterPoolInDirectory(record.directoryUrl, record.id, manageToken, this.request);
+    this.#saveDirectoryRegistrations(list.filter((item) => item.id !== targetId));
+    return { ok: true };
   }
 
   selectPool(id) {

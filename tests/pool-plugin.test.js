@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
-import { createPoolPlugin, poolPluginFromEnv } from '../pool-plugin/core.js';
+import { createPoolPlugin, DEFAULT_DIRECTORY_URL, poolPluginFromEnv } from '../pool-plugin/core.js';
 import { createMcpHandler } from '../pool-plugin/mcp-server.js';
 
 const key = 'a'.repeat(64);
@@ -39,7 +42,8 @@ test('pool directory lists pools with visibility/access, without credentials', (
   assert.deepEqual(directory.pools, [{
     id: 'main', name: '主池', url: 'http://127.0.0.1:4180/', visibility: 'public', access: 'open', isDefault: true,
   }]);
-  assert.ok(directory.directory.note.includes('预留'));
+  assert.equal(directory.directory.url, DEFAULT_DIRECTORY_URL);
+  assert.ok(directory.directory.note.includes('私有池不进目录'));
   assert.ok(!JSON.stringify(directory).includes(key));
   assert.ok(!JSON.stringify(directory).includes(token));
 });
@@ -145,14 +149,14 @@ test('errors never leak credentials; missing config is readable', async () => {
   await assert.rejects(empty.search({}), /尚未配置共享池/);
 });
 
-test('MCP exposes exactly the 9 v2 tools', async () => {
+test('MCP exposes exactly the 11 v2 tools', async () => {
   const { plugin } = mockPlugin(() => ({ items: [{ title: '具体需求' }] }));
   const handle = createMcpHandler(plugin);
   const init = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } });
-  assert.equal(init.result.serverInfo.version, '0.3.2');
+  assert.equal(init.result.serverInfo.version, '0.4.0');
   const list = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   assert.deepEqual(list.result.tools.map((t) => t.name), [
-    'pool_list', 'pool_connect', 'pool_selftest', 'pool_publish',
+    'pool_list', 'pool_directory_register', 'pool_connect', 'pool_selftest', 'pool_publish',
     'pool_my_publications', 'pool_search', 'pool_invite', 'pool_agent_message', 'pool_desired_state', 'pool_inbox',
   ]);
   const call = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'pool_search', arguments: { kind: 'needs' } } });
@@ -181,4 +185,215 @@ test('429 surfaces Retry-After suggestion', async () => {
     credentials: { exchangeKey: key, clientToken: token, profileUrl: 'https://example.com/me' }, request,
   });
   await assert.rejects(plugin.search({ q: 'x' }), /建议 7 秒后重试/);
+});
+
+test('directory: default URL, env override, and off disable', async () => {
+  const seenUrls = [];
+  const fakeReq = async (url) => {
+    seenUrls.push(String(url));
+    return new Response(JSON.stringify({ pools: [], total: 0 }), {
+      status: 200, headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const def = poolPluginFromEnv({}, fakeReq);
+  assert.equal(def.listPools().directory.url, DEFAULT_DIRECTORY_URL);
+  const defRes = await def.discoverDirectory({ q: '社区', region: '北京', category: '互助', access: 'open' });
+  assert.equal(defRes.url, DEFAULT_DIRECTORY_URL);
+  assert.equal(seenUrls[0], DEFAULT_DIRECTORY_URL + '/api/directory/pools?q=%E7%A4%BE%E5%8C%BA&region=%E5%8C%97%E4%BA%AC&category=%E4%BA%92%E5%8A%A9&access=open');
+
+  const custom = poolPluginFromEnv({ WIFREE_DIRECTORY_URL: 'https://dir.example.com/custom/' }, fakeReq);
+  assert.equal(custom.listPools().directory.url, 'https://dir.example.com/custom');
+  const customRes = await custom.discoverDirectory();
+  assert.equal(customRes.url, 'https://dir.example.com/custom');
+  assert.equal(seenUrls[1], 'https://dir.example.com/custom/api/directory/pools');
+
+  const disabled = poolPluginFromEnv({ WIFREE_DIRECTORY_URL: 'off' }, fakeReq);
+  assert.equal(disabled.listPools().directory.url, null);
+  const offRes = await disabled.discoverDirectory();
+  assert.deepEqual(offRes, { url: null, pools: [], total: 0, note: '目录发现已禁用（WIFREE_DIRECTORY_URL=off）' });
+  assert.equal(seenUrls.length, 2, 'off mode must not issue network requests');
+});
+
+test('directory: joined marker matches normalized local pool URLs and MCP pool_list uses it', async () => {
+  const { plugin } = mockPlugin(() => ({
+    pools: [
+      { id: 'd1', name: '主池', url: 'http://127.0.0.1:4180', alive: true, access: 'open' },
+      { id: 'd2', name: '其他公开池', url: 'https://other.example.com/', alive: true, access: 'invite' },
+    ],
+    total: 2,
+  }));
+  const handle = createMcpHandler(plugin);
+  const reply = await handle({
+    jsonrpc: '2.0', id: 10, method: 'tools/call',
+    params: { name: 'pool_list', arguments: { region: '杭州' } },
+  });
+  assert.ok(!reply.result.isError);
+  const data = reply.result.structuredContent;
+  assert.equal(data.pools.length, 1);
+  assert.equal(data.defaultPoolId, 'main');
+  assert.equal(data.directory.url, DEFAULT_DIRECTORY_URL);
+  assert.equal(data.directory.total, 2);
+  assert.equal(data.directory.pools[0].joined, true);
+  assert.equal(data.directory.pools[1].joined, false);
+});
+
+test('directory: unreachable or non-200 still returns local pools with error', async () => {
+  const unreachable = createPoolPlugin({
+    pools: [{ id: 'main', name: '主池', url: 'http://127.0.0.1:4180' }],
+    request: async () => { throw new Error('ECONNREFUSED'); },
+  });
+  const res1 = await unreachable.listPoolsWithDirectory();
+  assert.equal(res1.pools.length, 1);
+  assert.equal(res1.directory.url, DEFAULT_DIRECTORY_URL);
+  assert.deepEqual(res1.directory.pools, []);
+  assert.equal(res1.directory.total, 0);
+  assert.match(res1.directory.error, /无法连接/);
+
+  const badStatus = createPoolPlugin({
+    pools: [{ id: 'main', name: '主池', url: 'http://127.0.0.1:4180' }],
+    request: async () => new Response(JSON.stringify({ error: '服务维护中' }), {
+      status: 503, headers: { 'Content-Type': 'application/json' },
+    }),
+  });
+  const handle = createMcpHandler(badStatus);
+  const reply = await handle({
+    jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'pool_list', arguments: {} },
+  });
+  assert.ok(!reply.result.isError);
+  assert.equal(reply.result.structuredContent.pools.length, 1);
+  assert.match(reply.result.structuredContent.directory.error, /503.*服务维护中/);
+});
+
+test('directory register: saves manageToken with 0600, omits token from result, overwrites same id', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'wifree-dir-reg-'));
+  try {
+    const regDir = join(tmp, 'nested');
+    const regFile = join(regDir, 'directory-registrations.json');
+    const secretToken1 = 'c'.repeat(64);
+    const secretToken2 = 'd'.repeat(64);
+    let callCount = 0;
+    const plugin = createPoolPlugin({
+      request: async (url, init) => {
+        callCount += 1;
+        assert.equal(String(url), 'https://dir.example.com/api/directory/pools');
+        assert.equal(init.method, 'POST');
+        const body = JSON.parse(init.body);
+        assert.equal(body.visibility, 'public');
+        return new Response(JSON.stringify({
+          pool: { id: 'pool-uuid-1', name: body.name, url: body.url, alive: true, registeredAt: 1700000000000 },
+          manageToken: callCount === 1 ? secretToken1 : secretToken2,
+          note: '请保存管理令牌',
+        }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+      },
+      options: { directoryUrl: 'https://dir.example.com', directoryRegistrationsPath: regFile },
+    });
+
+    const handle = createMcpHandler(plugin);
+    const reply = await handle({
+      jsonrpc: '2.0', id: 12, method: 'tools/call',
+      params: {
+        name: 'pool_directory_register',
+        arguments: {
+          name: '社区公开池', url: 'https://pool.example.com/', description: '邻里互助',
+          region: '杭州', category: '社区', access: 'open', operatorContact: 'ops@example.com',
+        },
+      },
+    });
+    assert.ok(!reply.result.isError);
+    const text = reply.result.content[0].text;
+    assert.ok(!text.includes(secretToken1), 'manageToken must never be echoed in tool result');
+    const parsed = JSON.parse(text);
+    assert.equal(parsed.registered, true);
+    assert.equal(parsed.pool.id, 'pool-uuid-1');
+    assert.equal(parsed.manageToken, undefined);
+    assert.match(parsed.note, /未回显/);
+
+    const dirMode = statSync(regDir).mode & 0o777;
+    const fileMode = statSync(regFile).mode & 0o777;
+    assert.equal(dirMode, 0o700);
+    assert.equal(fileMode, 0o600);
+    const saved1 = JSON.parse(readFileSync(regFile, 'utf8'));
+    assert.equal(saved1.length, 1);
+    assert.equal(saved1[0].id, 'pool-uuid-1');
+    assert.equal(saved1[0].manageToken, secretToken1);
+    assert.equal(saved1[0].directoryUrl, 'https://dir.example.com');
+
+    // Same id overwrites existing entry
+    await plugin.registerToDirectory({ name: '社区公开池v2', url: 'https://pool.example.com' });
+    const saved2 = JSON.parse(readFileSync(regFile, 'utf8'));
+    assert.equal(saved2.length, 1);
+    assert.equal(saved2[0].name, '社区公开池v2');
+    assert.equal(saved2[0].manageToken, secretToken2);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('directory register: rejects non-public locally, propagates 409/422, blocks read-only, reports disk failure clearly', async () => {
+  let called = 0;
+  const plugin = createPoolPlugin({
+    request: async () => {
+      called += 1;
+      return new Response(JSON.stringify({ error: '该池子地址已注册。' }), {
+        status: 409, headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  });
+  await assert.rejects(
+    plugin.registerToDirectory({ name: '私有池', url: 'https://priv.example.com', visibility: 'private' }),
+    (err) => err.status === 400 && /私有/.test(err.message),
+  );
+  await assert.rejects(
+    plugin.registerToDirectory({ name: '未列出池', url: 'https://unlisted.example.com', visibility: 'unlisted' }),
+    (err) => err.status === 400 && /私有/.test(err.message),
+  );
+  assert.equal(called, 0, 'non-public pools must be rejected locally without network request');
+
+  await assert.rejects(
+    plugin.registerToDirectory({ name: '重复池', url: 'https://dup.example.com' }),
+    (err) => err.status === 409 && /已注册/.test(err.message),
+  );
+  assert.equal(called, 1);
+
+  const probeFail = createPoolPlugin({
+    request: async () => new Response(JSON.stringify({ error: '目标池探活失败。' }), {
+      status: 422, headers: { 'Content-Type': 'application/json' },
+    }),
+  });
+  await assert.rejects(
+    probeFail.registerToDirectory({ name: '坏池', url: 'https://bad.example.com' }),
+    (err) => err.status === 422 && /探活失败/.test(err.message),
+  );
+
+  let roCalled = 0;
+  const readOnly = poolPluginFromEnv({ WIFREE_READ_ONLY: '1' }, async () => {
+    roCalled += 1;
+    return new Response('{}', { status: 201 });
+  });
+  await assert.rejects(
+    readOnly.registerToDirectory({ name: '公开池', url: 'https://pub.example.com' }),
+    (err) => err.status === 403 && /只读暂停/.test(err.message),
+  );
+  assert.equal(roCalled, 0);
+
+  // Disk write failure: file path collides with an existing regular file as parent directory
+  const tmp = mkdtempSync(join(tmpdir(), 'wifree-dir-fail-'));
+  try {
+    const blocker = join(tmp, 'not-a-dir');
+    writeFileSync(blocker, 'x');
+    const secret = 'e'.repeat(64);
+    const badDisk = createPoolPlugin({
+      request: async () => new Response(JSON.stringify({
+        pool: { id: 'pool-disk-fail', name: '公开池', url: 'https://pub.example.com', registeredAt: 1700000000000 },
+        manageToken: secret,
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } }),
+      options: { directoryRegistrationsPath: join(blocker, 'registrations.json') },
+    });
+    await assert.rejects(
+      badDisk.registerToDirectory({ name: '公开池', url: 'https://pub.example.com' }),
+      (err) => /已在目录生效/.test(err.message) && /令牌未保存/.test(err.message) && !err.message.includes(secret),
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

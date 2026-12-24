@@ -4,8 +4,8 @@
 
 ## 分层
 
-- **核心** `pool-plugin/core.js`（`@wifree/pool-plugin`，零第三方依赖）：池目录（可见性/接入控制标注、目录发现预留）、池对接（健康/身份/池规矩）、一步发布摘要（内含 selftest 钩子、免确认+约束）、搜索摘要、邀请附个人信息卡、收件箱、我的发布管理。协议见 docs/pool-protocol-v2.md。
-- **MCP 服务** `pool-plugin/mcp-server.js`：stdio JSON-RPC 2.0，10 个工具 pool_list/pool_connect/pool_selftest/pool_publish/pool_my_publications/pool_search/pool_invite/pool_agent_message/pool_desired_state/pool_inbox。凭据走环境变量，stdout 只输出协议消息。
+- **核心** `pool-plugin/core.js`（`@wifree/pool-plugin`，零第三方依赖）：池目录（本地池可见性/接入控制标注、公开池目录发现与开放注册；默认目录可由 `WIFREE_DIRECTORY_URL` 覆盖或设 `off` 禁用，私有池不注册、不进目录，注册管理令牌仅存本机不回显）、池对接（健康/身份/池规矩）、一步发布摘要（内含 selftest 钩子、免确认+约束）、搜索摘要、邀请附个人信息卡、收件箱、我的发布管理。协议见 docs/pool-protocol-v2.md。
+- **MCP 服务** `pool-plugin/mcp-server.js`：stdio JSON-RPC 2.0，11 个工具 pool_list/pool_directory_register/pool_connect/pool_selftest/pool_publish/pool_my_publications/pool_search/pool_invite/pool_agent_message/pool_desired_state/pool_inbox。凭据走环境变量，stdout 只输出协议消息。
 - **技能说明** `pool-plugin/SKILL.md`：摘要原则、问清时间地点、免确认与约束、隐私边界、意见反馈。
 - **平台嵌入**：`personal-agent/server/exchange-client.js` 改为调用插件核心的 `createPoolClient`，导出签名与行为不变，工作站池子页与对话发布流程不受影响。
 

@@ -1,6 +1,6 @@
 # WiFree 共享池插件：GitHub 分发安装说明
 
-npm 上架准备中，现阶段通过 GitHub 分发。任何支持 MCP 的智能体（Trae、WorkBuddy、dsh、Cursor、Cline 等）都可以按本文接入共享池：池目录、池对接、信息发布、信息获取（含联系与消息）共 10 个工具（含 pool_selftest 接入自检）。
+npm 上架准备中，现阶段通过 GitHub 分发。任何支持 MCP 的智能体（Trae、WorkBuddy、dsh、Cursor、Cline 等）都可以按本文接入共享池：池目录（含公开池目录发现与开放注册，默认目录可由 `WIFREE_DIRECTORY_URL` 覆盖或设 `off` 禁用，私有池不进目录）、池对接、信息发布、信息获取（含联系与消息）共 11 个工具（含 `pool_selftest` 接入自检与 `pool_directory_register` 公开池注册）。
 
 ## 前置条件
 
@@ -68,7 +68,7 @@ openssl rand -hex 32
 
 配置保存后重启宿主智能体（或刷新 MCP 服务列表），然后让智能体依次调用：
 
-1. `pool_list` —— 应看到池目录（不含凭据）
+1. `pool_list` —— 应看到本地池目录与公开池目录发现结果（不含凭据）
 2. `pool_connect` —— 应返回连接健康与你的身份
 
 两步都正常即接入成功。

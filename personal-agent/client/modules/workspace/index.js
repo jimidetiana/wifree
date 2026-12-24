@@ -2,3 +2,4 @@
 export * from './workspace.jsx';
 export * from './dashboard.jsx';
 export * from './pages.jsx';
+export * from './markdown.js';

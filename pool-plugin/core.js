@@ -3,6 +3,9 @@
 // 原则：池里只有具体需求、能力、商品；人没有状态，状态由个人 AI 分析；
 // 池子只存摘要、不存详情与消息；默认免确认+约束兜底；精确坐标不进摘要。
 import { createHash, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { tokenPattern } from '@wifree/shared/credentials.js';
 import { requirePublication } from '@wifree/shared/personal-item.js';
 import { normalizeContactCard, normalizeContacts, normalizeSummary } from '@wifree/shared/pool-summary.js';
@@ -13,6 +16,53 @@ import {
 } from './reconcile.js';
 
 export const poolKinds = ['needs', 'skills', 'services', 'products'];
+export const DEFAULT_DIRECTORY_URL = 'http://118.89.137.41:4187';
+
+export function defaultDirectoryRegistrationsPath(env = process.env) {
+  return env.WIFREE_DIRECTORY_REGISTRATIONS_PATH || join(homedir(), '.wifree', 'directory-registrations.json');
+}
+
+function resolveDirectoryUrl(raw) {
+  if (raw == null || String(raw).trim() === '') return DEFAULT_DIRECTORY_URL;
+  const text = String(raw).trim();
+  if (text.toLowerCase() === 'off') return null;
+  const parsed = httpUrl(text, '目录服务地址');
+  if (parsed.search) throw new InputError('目录服务地址不能包含查询参数。');
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+}
+
+function canonicalPoolUrl(raw) {
+  try {
+    const parsed = new URL(String(raw ?? '').trim());
+    return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return String(raw ?? '').trim().replace(/\/+$/, '');
+  }
+}
+
+function saveDirectoryRegistration(filePath, record) {
+  const dir = dirname(filePath);
+  const createdDir = !existsSync(dir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (createdDir) {
+    try { chmodSync(dir, 0o700); } catch { /* 忽略不支持 chmod 的文件系统 */ }
+  }
+  let list = [];
+  if (existsSync(filePath)) {
+    const raw = readFileSync(filePath, 'utf8');
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch { /* 旧文件损坏时按空数组重写 */ }
+  }
+  const index = list.findIndex((item) => item && typeof item === 'object' && item.id === record.id);
+  if (index >= 0) list[index] = record;
+  else list.push(record);
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmp, JSON.stringify(list, null, 2) + '\n', { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, filePath);
+}
 
 function querySuffix(query) {
   return query?.size ? '?' + query.toString() : '';
@@ -160,8 +210,10 @@ export const defaultLimits = { publishPerDay: 20, invitePerDay: 30, writePerDay:
 
 // 插件核心。pools: [{id,name,url,key?,token?,clientName?,visibility?,access?}]
 // credentials: {exchangeKey, clientToken, clientName, profileUrl}
-// options: {requireConfirm, readOnly, limits, selftestHooks, directoryUrl, desiredStatePath}
+// options: {requireConfirm, readOnly, limits, selftestHooks, directoryUrl, directoryRegistrationsPath, desiredStatePath}
 export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, request = fetch, options = {} } = {}) {
+  const effectiveDirectoryUrl = resolveDirectoryUrl(options.directoryUrl);
+  const directoryRegistrationsPath = options.directoryRegistrationsPath || defaultDirectoryRegistrationsPath();
   const directory = new Map();
   for (const pool of pools) {
     const id = field(pool?.id, '池编号', 60, { required: true });
@@ -279,9 +331,126 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
           id, name, url, visibility, access, isDefault: id === currentId,
         })),
         defaultPoolId: currentId,
-        directory: options.directoryUrl
-          ? { url: options.directoryUrl, note: '目录发现接口预留：目录服务未上线前只回本地池。' }
-          : { url: null, note: '未配置目录服务（预留 WIFREE_DIRECTORY_URL）；私有池不进目录。' },
+        directory: effectiveDirectoryUrl
+          ? { url: effectiveDirectoryUrl, note: '默认公开池目录（WIFREE_DIRECTORY_URL 可覆盖，设为 off 禁用）；私有池不进目录。' }
+          : { url: null, note: '目录发现已禁用（WIFREE_DIRECTORY_URL=off）；私有池不进目录。' },
+      };
+    },
+    async discoverDirectory({ q, region, category, access } = {}) {
+      if (!effectiveDirectoryUrl) {
+        return { url: null, pools: [], total: 0, note: '目录发现已禁用（WIFREE_DIRECTORY_URL=off）' };
+      }
+      const target = new URL(effectiveDirectoryUrl + '/api/directory/pools');
+      for (const [k, v] of [['q', q], ['region', region], ['category', category], ['access', access]]) {
+        if (typeof v === 'string' && v.trim()) target.searchParams.set(k, v.trim());
+      }
+      let response;
+      try {
+        response = await request(target, {
+          method: 'GET',
+          signal: AbortSignal.timeout(5000),
+          redirect: 'error',
+        });
+      } catch {
+        return { url: effectiveDirectoryUrl, pools: [], total: 0, error: '无法连接到目录服务（网络不可达或请求超时）。' };
+      }
+      const payload = await response.json().catch(() => null);
+      if (response.status !== 200) {
+        const detail = typeof payload?.error === 'string' && payload.error.trim() ? payload.error.trim() : '';
+        return {
+          url: effectiveDirectoryUrl,
+          pools: [],
+          total: 0,
+          error: detail ? `目录服务返回 ${response.status}：${detail}` : `目录服务返回异常状态（HTTP ${response.status}）。`,
+        };
+      }
+      if (!payload || !Array.isArray(payload.pools)) {
+        return { url: effectiveDirectoryUrl, pools: [], total: 0, error: '目录服务响应格式无效。' };
+      }
+      const localUrls = new Set([...directory.values()].map((p) => canonicalPoolUrl(p.url)));
+      const discovered = payload.pools.map((item) => ({
+        ...item,
+        joined: localUrls.has(canonicalPoolUrl(item?.url)),
+      }));
+      return {
+        url: effectiveDirectoryUrl,
+        pools: discovered,
+        total: typeof payload.total === 'number' ? payload.total : discovered.length,
+      };
+    },
+    async listPoolsWithDirectory(args = {}) {
+      const local = this.listPools();
+      const discovered = await this.discoverDirectory(args);
+      return {
+        ...local,
+        directory: discovered,
+      };
+    },
+    async registerToDirectory(input = {}) {
+      guardWrite('register');
+      if (!effectiveDirectoryUrl) {
+        throw new InputError('目录发现已禁用（WIFREE_DIRECTORY_URL=off），无法注册到目录。', 503);
+      }
+      const body = jsonObject(input, '目录注册信息');
+      const visibility = body.visibility == null || body.visibility === '' ? 'public' : body.visibility;
+      if (typeof visibility !== 'string' || visibility.trim() !== 'public') {
+        throw new InputError('私有或不公开的池子不注册、不进目录，仅接受 visibility 为 public 的公开池。', 400);
+      }
+      const name = field(body.name, '池名称', 60, { required: true });
+      const parsedUrl = httpUrl(field(body.url, '共享池地址', 500, { required: true }), '共享池地址');
+      if (parsedUrl.search) throw new InputError('共享池地址不能包含查询参数。');
+      const normalizedUrl = `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}`;
+      const reqBody = {
+        name,
+        url: normalizedUrl,
+        visibility: 'public',
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(body.region !== undefined ? { region: body.region } : {}),
+        ...(body.category !== undefined ? { category: body.category } : {}),
+        ...(body.access !== undefined ? { access: body.access } : {}),
+        ...(body.operatorContact !== undefined ? { operatorContact: body.operatorContact } : {}),
+      };
+      let response;
+      try {
+        response = await request(new URL(effectiveDirectoryUrl + '/api/directory/pools'), {
+          method: 'POST',
+          signal: AbortSignal.timeout(10000),
+          redirect: 'error',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqBody),
+        });
+      } catch {
+        throw new InputError('无法连接到目录服务，注册失败。', 503);
+      }
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        const detail = typeof payload?.error === 'string' && payload.error.trim() ? payload.error.trim() : '';
+        throw new InputError(detail || `目录注册失败（HTTP ${response.status}）。`, response.status);
+      }
+      if (!payload || typeof payload !== 'object' || !payload.pool || typeof payload.manageToken !== 'string' || !payload.manageToken) {
+        throw new InputError('目录服务返回的注册信息不完整。', 502);
+      }
+      countWrite('register');
+      const record = {
+        id: payload.pool.id,
+        name: payload.pool.name ?? name,
+        url: payload.pool.url ?? normalizedUrl,
+        directoryUrl: effectiveDirectoryUrl,
+        manageToken: payload.manageToken,
+        registeredAt: payload.pool.registeredAt ?? Date.now(),
+      };
+      try {
+        saveDirectoryRegistration(directoryRegistrationsPath, record);
+      } catch (error) {
+        throw new InputError(
+          `注册已在目录生效（池编号 ${record.id ?? '未知'}），但管理令牌写入本机文件（${directoryRegistrationsPath}）失败，令牌未保存：${error?.message || '写入失败'}。`,
+          500,
+        );
+      }
+      return {
+        pool: payload.pool,
+        registered: true,
+        note: `管理令牌已保存在本机 ${directoryRegistrationsPath}，未回显。`,
       };
     },
     selectPool(poolId) {
@@ -554,6 +723,7 @@ export function poolPluginFromEnv(env = process.env, request = fetch) {
       requireConfirm: env.WIFREE_REQUIRE_CONFIRM === '1',
       readOnly: env.WIFREE_READ_ONLY === '1',
       directoryUrl: env.WIFREE_DIRECTORY_URL,
+      directoryRegistrationsPath: env.WIFREE_DIRECTORY_REGISTRATIONS_PATH,
       desiredStatePath: defaultDesiredStatePath(env),
       limits,
     },

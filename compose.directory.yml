@@ -1,0 +1,38 @@
+# WiFree 公开池目录服务独立 Compose
+# 零第三方依赖，仅启动目录服务，使用命名卷持久化 SQLite 数据。
+# 在仓库根目录运行：
+#   docker compose -f compose.directory.yml up -d --build
+# 默认只绑定本机回环 127.0.0.1:4187；如需对外暴露可在 .env 设置
+# DIRECTORY_BIND=0.0.0.0（建议前方配合反向代理与 HTTPS）。
+name: wifree-directory
+
+services:
+  directory:
+    build:
+      context: .
+      target: directory
+    environment:
+      WIFREE_DIRECTORY_HOST: 0.0.0.0
+      WIFREE_DIRECTORY_PORT: "4187"
+      WIFREE_DIRECTORY_DB: /var/lib/wifree/data/directory.sqlite
+      WIFREE_DIRECTORY_PROBE_MS: "${WIFREE_DIRECTORY_PROBE_MS:-300000}"
+      WIFREE_DIRECTORY_ADMIN_TOKEN: "${WIFREE_DIRECTORY_ADMIN_TOKEN:-}"
+    ports:
+      - "${DIRECTORY_BIND:-127.0.0.1}:4187:4187"
+    volumes:
+      - directory-data:/var/lib/wifree
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4187/api/directory/health').then(response => process.exit(response.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    mem_limit: 256m
+    restart: unless-stopped
+
+volumes:
+  directory-data:

@@ -47,9 +47,10 @@ test('分发包自包含：干净目录仅 node 可启动 MCP', async () => {
       { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
       { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
       { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'pool_list', arguments: {} } },
-    ]);
+    ], { WIFREE_DIRECTORY_URL: 'off' });
     assert.equal(replies[0].result.serverInfo.name, 'wifree-pool-plugin');
-    assert.equal(replies[1].result.tools.length, 10);
+    assert.equal(replies[0].result.serverInfo.version, '0.4.0');
+    assert.equal(replies[1].result.tools.length, 11);
     assert.ok(!replies[2].result.isError);
   } finally {
     rmSync(tmp, { recursive: true, force: true });

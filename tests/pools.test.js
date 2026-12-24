@@ -53,9 +53,9 @@ function routedRequest(backends) {
   };
 }
 
-function app(t, { request, exchange, env = {}, tasks, clientName } = {}) {
+function app(t, { request, exchange, env = {}, tasks, clientName, clock } = {}) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { request, exchange, env, tasks, clientName });
+  const desk = new Desk(store, { request, exchange, env, tasks, clientName, clock });
   const server = createHttpServer(desk, { tasks: tasks && { service: tasks, token: token() } });
   const send = jsonRequest(server);
   t.after(async () => {
@@ -315,4 +315,65 @@ test('adds a manually entered pool through the personal API, publishes, searches
   assert.equal(removed.currentPoolId, null);
   assert.equal((await call('state')).exchangeEnabled, false);
   await call('exchange/publications', { status: 503 });
+});
+
+test('re-probes stale pool health on GET /api/pools and skips fresh pools', async (t) => {
+  let now = 1_000_000;
+  let healthy = false;
+  const probedHosts = [];
+  const request = async (target) => {
+    const url = new URL(target);
+    probedHosts.push(url.host);
+    if (url.host === 'recover.test') {
+      return healthy
+        ? Response.json({ ok: true, version: '2.0.0', gridMeters: 500 })
+        : new Response('Forbidden', { status: 403 });
+    }
+    if (url.host === 'down.test') {
+      return new Response('Forbidden', { status: 403 });
+    }
+    return Response.json({ ok: true, version: '1.0.0' });
+  };
+  const { call, store } = app(t, { request, clock: () => now });
+
+  // 首次保存时 recover.test 返回 403，记录为未验证。
+  const added = await call('pools', { method: 'POST', status: 201, body: { url: 'http://recover.test' } });
+  const down = await call('pools', { method: 'POST', status: 201, body: { url: 'http://down.test' } });
+  assert.equal(added.verified, false);
+  assert.match(added.health.error, /403/);
+  assert.equal(down.verified, false);
+  probedHosts.length = 0;
+
+  // 60 秒内 health 新鲜：GET /api/pools 不发探活请求。
+  healthy = true;
+  now += 30_000;
+  const freshList = await call('pools');
+  assert.deepEqual(probedHosts, []);
+  assert.equal(freshList.pools.find((p) => p.id === added.id).verified, false);
+
+  // 超过 60 秒后：GET /api/pools 并行复探并写回存储；恢复的池子变为 verified=true，
+  // 仍失败的池子也更新 checkedAt，避免下次列表继续打超时。
+  now += 31_000;
+  const refreshed = await call('pools');
+  assert.deepEqual([...probedHosts].sort(), ['down.test', 'recover.test']);
+  const recoveredPool = refreshed.pools.find((p) => p.id === added.id);
+  const stillDownPool = refreshed.pools.find((p) => p.id === down.id);
+  assert.equal(recoveredPool.verified, true);
+  assert.equal(recoveredPool.health.version, '2.0.0');
+  assert.equal(recoveredPool.health.checkedAt, now);
+  assert.equal(stillDownPool.verified, false);
+  assert.equal(stillDownPool.health.checkedAt, now);
+
+  // 存储已同步更新。
+  const stored = JSON.parse(store.appSetting('pools'));
+  const storedRecovered = stored.find((p) => p.id === added.id);
+  assert.equal(storedRecovered.verified, true);
+  assert.equal(storedRecovered.health.checkedAt, now);
+  assert.equal(stored.find((p) => p.id === down.id).health.checkedAt, now);
+
+  // 复探后 60 秒内再次 GET /api/pools 不再发探活请求（含失败池子）。
+  probedHosts.length = 0;
+  now += 10_000;
+  await call('pools');
+  assert.deepEqual(probedHosts, []);
 });
