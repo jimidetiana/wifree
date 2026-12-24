@@ -111,3 +111,22 @@ docker exec wifree-personal-agent-1 node -e "fetch('http://host.docker.internal:
 - 暂停用 `docker compose stop`；移除容器和网络用 `docker compose down`。两者都保留命名卷；不要用 `down -v`，除非确定要删除持久化数据。
 - 升级前备份，更新仓库源码后执行 `docker compose up -d --build`，保持同一 Compose 项目名以复用原有命名卷。
 - 共享模式下继续使用两个 Compose 文件并注入密钥。如需切回独立模式，先按共享模式执行 `down`（不加 `-v`），再用默认命令启动。
+
+## 服务器池子重建（主池 / 开发池）
+
+服务器上有两个完全隔离的池子实例，映射只写在护栏脚本一处，**重建只走护栏，禁止手敲 `docker compose`**（2026-12-23 曾因漏带 `--env-file .env.devpool` 让开发池网关误用主池密钥，双预览轮询 401 并触发 IP 封禁）：
+
+| 实例 | 项目名 | Compose 文件 | 环境文件 | 网关端口 |
+|---|---|---|---|---|
+| 主池 `main` | `wifree-pool` | `compose.pool.yml` | `.env` | 4181（监控 4182、面板 4184 同项目） |
+| 开发池 `dev` | `wifree-devpool` | `compose.devpool.yml` | `.env.devpool` | 4183 |
+
+在服务器仓库根目录运行（默认 dry-run 只打印命令，加 `--execute` 才真正重建）：
+
+```bash
+python3 scripts/deploy-pool-guard.py --instance dev
+python3 scripts/deploy-pool-guard.py --instance dev --execute
+python3 scripts/deploy-pool-guard.py --instance main --execute
+```
+
+护栏在重建前检查：环境文件与 Compose 文件存在、Compose 项目名与映射一致、主池与开发池交换密钥指纹不同（只比哈希，密钥不回显），任一不过拒绝重建；重建后自动冒烟（`/api/tasks/health` 应 200、未授权 `/api/tasks` 应 401）。

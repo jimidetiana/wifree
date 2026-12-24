@@ -1,0 +1,65 @@
+# WiFree 开发池 Compose（与主池 compose.pool.yml 完全隔离的第二实例）
+# 2026-12-24 从服务器 /root/wifree 纳入仓库，与线上实测布局一致：
+# 项目 wifree-devpool、网关 4183、独立卷 devpool-*、密钥在 .env.devpool。
+# 重建只走护栏脚本，禁止手敲 docker compose（漏带 --env-file 会误用主池密钥）：
+#   python3 scripts/deploy-pool-guard.py --instance dev --execute
+name: wifree-devpool
+services:
+  redis:
+    image: redis:7.4-alpine
+    user: redis
+    command: ["redis-server","--bind","0.0.0.0","--protected-mode","no","--appendonly","yes","--maxmemory","128mb","--maxmemory-policy","noeviction"]
+    volumes: [devpool-redis-data:/data]
+    networks: [devpool]
+    healthcheck:
+      test: ["CMD","redis-cli","-e","ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+    mem_limit: 192m
+    restart: unless-stopped
+  shared-backend:
+    build:
+      context: .
+      target: shared-backend
+    environment:
+      AGENT_DESK_EXCHANGE_HOST: 0.0.0.0
+      AGENT_DESK_EXCHANGE_PORT: "4180"
+      AGENT_DESK_EXCHANGE_DATA_DIR: /var/lib/wifree/data
+      AGENT_DESK_EXCHANGE_KEY: &exchange-key "${AGENT_DESK_EXCHANGE_KEY:?missing}"
+      AGENT_DESK_REDIS_URL: redis://redis:6379
+    volumes: [devpool-exchange-data:/var/lib/wifree]
+    networks: [devpool]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:4180/api/tasks/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    mem_limit: 384m
+    restart: unless-stopped
+  gateway:
+    image: node:24-bookworm-slim
+    user: node
+    command: ["node","/shell/start-gateway.js"]
+    environment:
+      WIFREE_SHELL_GATEWAY_HOST: 0.0.0.0
+      WIFREE_SHELL_GATEWAY_PORT: "4181"
+      WIFREE_SHELL_UPSTREAM: http://shared-backend:4180
+      AGENT_DESK_EXCHANGE_KEY: *exchange-key
+    volumes:
+      - ./backend-shell:/shell:ro
+    ports:
+      - "0.0.0.0:4183:4181"
+    networks: [devpool]
+    depends_on: [shared-backend]
+    mem_limit: 192m
+    restart: unless-stopped
+volumes:
+  devpool-redis-data:
+  devpool-exchange-data:
+networks:
+  devpool:
