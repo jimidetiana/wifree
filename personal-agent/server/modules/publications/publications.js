@@ -7,7 +7,7 @@ import { callProvider } from '../providers/index.js';
 import { buildDeliveryLocation } from '../delivery/index.js';
 import { taskIdForRequest } from '@wifree/shared/tasks.js';
 import { normalizeSummary } from '@wifree/shared/pool-summary.js';
-import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
+import { field, InputError, jsonObject, uuidPattern } from '@wifree/shared/validation.js';
 
 const draftIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const jsonFence = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/i;
@@ -208,15 +208,13 @@ export function statusAfterPublicationExpires(item) {
   return item.status === publishedStatus ? draftStatus : item.status;
 }
 
-const v2PublicationId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 export async function checkPersonalPublications(store, tasks, clock, poolPlugin = null) {
   let mine = null;
   for (const [kind, { publishedStatus }] of Object.entries(personalPublications)) {
     for (const item of store.personalItems(kind)) {
       if (!item.publicationTaskId && item.status !== publishedStatus) continue;
       // v2 发布：以池中 my-publications 为准，撤回/过期/完成都回落本地状态。
-      if (item.publicationTaskId && v2PublicationId.test(item.publicationTaskId)) {
+      if (item.publicationTaskId && uuidPattern.test(item.publicationTaskId)) {
         if (!poolPlugin) continue;
         if (!mine) {
           try { mine = new Map((await poolPlugin.myPublications()).items.map((pub) => [pub.id, pub])); }

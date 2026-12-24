@@ -2,7 +2,7 @@
 // 开启后店铺页成为对外展示中心；关闭不影响需求/特长/成长等其他功能。
 // 店铺资料存 app_settings 键 'shop'（JSON），不新增表。收款走店家自己的微信/支付宝
 // 收款码（免费、钱直达店家、平台不抽成、不碰资金），店家人工确认到账。
-import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
+import { emailPattern, field, InputError, jsonObject } from '@wifree/shared/validation.js';
 import { escapeHtml } from '../showcase/index.js';
 import { normalizePoint } from '../delivery/index.js';
 
@@ -98,7 +98,7 @@ export function normalizeShop(input = {}) {
     payment: normalizePayment(input.payment),
     delivery: normalizeDelivery(input.delivery),
   };
-  if (enabled && contactType === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(shop.contactValue)) {
+  if (enabled && contactType === 'email' && !emailPattern.test(shop.contactValue)) {
     throw new InputError('请填写有效的联系邮箱。');
   }
   if (enabled && contactType !== 'email' && !/^https?:\/\//i.test(shop.contactValue)) {

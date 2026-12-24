@@ -185,6 +185,38 @@ export function appendShopOrder(orders, order) {
   return [order, ...orders].slice(0, maxOrders);
 }
 
+// 需求协商成交生成的订单草稿（纯函数）：进既有订单流，金额=成交价，
+// 备注标明协商来源；付款仍走收款码直达，协商层不碰资金。
+export function buildNegotiationOrderDraft({ branch, agreedPriceCents, paymentNote = '', now = Date.now(), id = randomUUID() }) {
+  return {
+    id,
+    code: id.replace(/-/g, '').slice(0, 8).toUpperCase(),
+    status: 'pending',
+    source: 'negotiation',
+    negotiation: { threadId: branch.threadId, branchId: branch.branchId },
+    items: [{
+      kind: 'products', itemId: branch.threadId, title: branch.title || '协商成交',
+      unit: '', unitPriceCents: agreedPriceCents, quantity: 1,
+      subtotalCents: agreedPriceCents,
+    }],
+    customer: { name: branch.peerName || '协商对方', contact: '' },
+    fulfillment: 'delivery',
+    addressText: '',
+    point: null,
+    note: '需求协商成交自动生成订单草稿（' + branch.title + '），请核对配送与付款。',
+    knownGoodsCents: agreedPriceCents ?? 0,
+    hasUnpriced: agreedPriceCents == null,
+    delivery: { status: 'pending_manual', feeCents: null, distanceKm: null, tierMaxKm: null },
+    totalCents: null,
+    paymentStatus: 'unpaid',
+    claimedPaidAt: null,
+    paidAt: null,
+    paymentNote: paymentNote ?? '',
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 // 状态流转（纯函数）：返回 { order, restoreLines }；取消时 restoreLines 为需回补库存的行。
 export function transitionShopOrder(order, nextStatus, now = Date.now()) {
   if (!shopOrderStatuses.includes(nextStatus)) throw new InputError('订单状态无效。');

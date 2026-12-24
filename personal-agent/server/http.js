@@ -138,14 +138,29 @@ export function createHttpServer(desk, {
     : () => Boolean(agentEndpoint.enabled);
   const agentRateLimit = agentEndpoint.rateLimitPerMinute ?? 30;
   const agentHits = new Map();
+  let lastAgentHitsSweep = 0;
+  const sweepAgentHits = (now) => {
+    for (const [k, times] of agentHits) {
+      const fresh = times.filter((t) => now - t < 60_000);
+      if (fresh.length === 0) agentHits.delete(k);
+      else if (fresh.length !== times.length) agentHits.set(k, fresh);
+    }
+    lastAgentHitsSweep = now;
+  };
   // 路由始终注册，处理时再检查开关；关闭时行为与「接口不存在」一致。
   routes.push(['POST', /^\/agent$/, (_, body, { request }) => {
     if (!agentEnabled()) throw new InputError('智能体端点未开启。', 404);
     const now = Date.now();
+    if (now - lastAgentHitsSweep >= 60_000 || (agentHits.size > 1000 && now - lastAgentHitsSweep >= 5_000)) {
+      sweepAgentHits(now);
+    }
     const ip = request?.socket?.remoteAddress ?? 'unknown';
     const key = ip + '|' + String(body?.sender?.publicKey ?? '').slice(0, 64);
     const hits = (agentHits.get(key) ?? []).filter((t) => now - t < 60_000);
-    if (hits.length >= agentRateLimit) throw new InputError('智能体消息太频繁，请稍后再试。', 429);
+    if (hits.length >= agentRateLimit) {
+      if (hits.length === 0) agentHits.delete(key);
+      throw new InputError('智能体消息太频繁，请稍后再试。', 429);
+    }
     hits.push(now);
     agentHits.set(key, hits);
     const message = verifyAgentMessage(body);
