@@ -112,3 +112,24 @@ test('DSML split name/arguments parameters are executed too', async () => {
   assert.ok(calls.some(([name, kind]) => name === 'list_items' && kind === 'products'));
   assert.ok(!result.output.includes('DSML'));
 });
+
+test('bare invoke markup without DSML wrapper is executed, not leaked', async () => {
+  const calls = [];
+  const host = {
+    profile: () => ({}), listPersonal: () => [], shop: () => ({ enabled: true }),
+    listPools: () => ({ pools: [], currentPoolId: null }), agentInbox: () => ({ unread: 0 }),
+    listDevPages: () => [], memoryCounts: () => ({ active: 0 }), memoryContext: () => '',
+    shopOrders: () => { calls.push(['list_orders']); return []; },
+  };
+  const bare = '\n\n<invoke name="workstation_tool">\n<parameter name="name">list_orders</parameter>\n</invoke>';
+  const replies = [bare, '最近没有订单。'];
+  const result = await runChat({ ...provider, endpoint: 'http://model.test/v1/chat/completions', headers: {}, method: 'POST' }, agent,
+    [{ role: 'user', content: '查看最近的订单，汇报最新一单状态' }],
+    null, {
+      request: async () => Response.json({ choices: [{ message: { content: replies.shift() } }] }),
+      publish: async () => {}, listPersonal: () => [], host,
+    });
+  assert.ok(calls.some(([name]) => name === 'list_orders'));
+  assert.ok(!result.output.includes('invoke'));
+  assert.match(result.output, /没有订单/);
+});
