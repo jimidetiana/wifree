@@ -179,14 +179,19 @@ function decodeToolCall(output) {
 // 原始标记直接漏给了用户、邀请没发出去）。解析 invoke/parameter 里的
 // arguments JSON，与 workstation_tool 同口径执行。
 function decodeDsmlToolCall(output) {
-  if (!output.includes('DSML')) return null;
+  // 裸 invoke 写法（无 DSML 包裹，2026-12-24 实测漏给用户）同样解析：
+  // <invoke name="workstation_tool"><parameter name="name">list_orders</parameter></invoke>
+  if (!output.includes('DSML') && !output.includes('invoke name="workstation_tool"')) return null;
   // 两种实测写法：arguments 里装 {name,args}；或 name 与 arguments 两个
   // parameter 分开写、arguments 直接是参数对象。都解析，别漏给用户。
   const params = {};
   for (const match of output.matchAll(/parameter\s+name="(\w+)"[^>]*>([\s\S]*?)<\//gu)) {
     params[match[1]] = match[2].trim();
   }
-  if (!params.arguments) return null;
+  if (!params.arguments) {
+    // 只有 name、没有 arguments 的无参工具（如 list_orders）。
+    return params.name ? { name: params.name, args: {} } : null;
+  }
   try {
     const value = JSON.parse(params.arguments);
     if (typeof value?.name === 'string' && value.name) {
