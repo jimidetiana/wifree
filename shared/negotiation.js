@@ -345,7 +345,50 @@ export function negotiationMessageHash(message) {
   return createHash('sha256').update(JSON.stringify(core)).digest('hex');
 }
 
-// 池信号白名单：只有参与者数/阶段/活动时间/未读哈希，绝不含原文与价格。
+// 池信号白名单：只有参与者数/阶段/活动时间/未读哈希与可选单调版本，绝不含原文与价格。
+const stageRankMap = {
+  invited: 0,
+  quoted: 1,
+  negotiating: 2,
+  confirming: 3,
+  agreed: 4,
+  accepted: 5,
+  deal: 6,
+  closed: -1,
+};
+
+export function negotiationStageRank(stage) {
+  return Object.hasOwn(stageRankMap, stage) ? stageRankMap[stage] : -1;
+}
+
+export function summarizeNegotiationStage(stages = []) {
+  if (!stages.length) return 'invited';
+  if (stages.includes('deal')) return 'deal';
+  if (stages.every((s) => s === 'closed')) return 'closed';
+  let best = 'invited';
+  let bestRank = -1;
+  for (const s of stages) {
+    if (s === 'closed') continue;
+    const rank = negotiationStageRank(s);
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = s;
+    }
+  }
+  return best;
+}
+
+export function summarizeNegotiationSignal(branches = [], { version = null, lastActivityAt = Date.now(), unreadFor = [] } = {}) {
+  const signal = {
+    participants: Math.min(branches.length, negotiationLimits.maxBranches),
+    stage: summarizeNegotiationStage(branches.map((b) => b?.stage ?? 'invited')),
+    lastActivityAt,
+    unreadFor: Array.isArray(unreadFor) ? unreadFor.slice(0, 8) : [],
+  };
+  if (version != null) signal.version = version;
+  return signal;
+}
+
 export function normalizeConversationSignal(input) {
   const body = jsonObject(input ?? {}, 'conversation 信号');
   const participants = body.participants;
@@ -366,5 +409,80 @@ export function normalizeConversationSignal(input) {
       throw new NegotiationError('bad_signal', '信号 unreadFor 只能是身份哈希。', 400);
     }
   }
-  return { participants, stage, lastActivityAt, unreadFor };
+  const normalized = { participants, stage, lastActivityAt, unreadFor };
+  if (body.version != null) {
+    if (!Number.isSafeInteger(body.version) || body.version < 1) {
+      throw new NegotiationError('bad_signal', '信号 version 应为正整数。', 400);
+    }
+    normalized.version = body.version;
+  }
+  return normalized;
+}
+
+// 池端/发布者侧单调合并 conversation 信号：
+// 1. version 严格单调递增，旧版本回放被忽略；
+// 2. 终态 deal 不被回退；
+// 3. 发布者视图汇总全部分支，应答者只提交单分支进展，不得压低参与者数或回退阶段。
+export function mergeConversationSignal(current, incoming, { isPublisher = false } = {}) {
+  const clean = normalizeConversationSignal(incoming);
+  const currentVersion = Number.isSafeInteger(current?.version) && current.version >= 1 ? current.version : 0;
+  const incomingVersion = clean.version ?? null;
+  if (current) {
+    if (incomingVersion != null && currentVersion > 0 && incomingVersion <= currentVersion) {
+      return { signal: current, accepted: false, ignored: true, reason: 'stale_version' };
+    }
+    if (incomingVersion == null && Number.isSafeInteger(current.lastActivityAt) && clean.lastActivityAt < current.lastActivityAt) {
+      return { signal: current, accepted: false, ignored: true, reason: 'stale_timestamp' };
+    }
+  }
+  const nextVersion = incomingVersion != null
+    ? Math.max(currentVersion + 1, incomingVersion)
+    : currentVersion + 1;
+  if (!current) {
+    return {
+      signal: {
+        participants: clean.participants,
+        stage: clean.stage,
+        lastActivityAt: clean.lastActivityAt,
+        unreadFor: clean.unreadFor,
+        version: nextVersion,
+      },
+      accepted: true,
+      ignored: false,
+    };
+  }
+  const lastActivityAt = Math.max(current.lastActivityAt ?? 0, clean.lastActivityAt);
+  let stage;
+  let participants;
+  let unreadFor;
+  if (current.stage === 'deal') {
+    stage = 'deal';
+    participants = isPublisher
+      ? Math.max(current.participants ?? 0, clean.participants)
+      : Math.max(current.participants ?? 0, clean.participants);
+    unreadFor = isPublisher
+      ? clean.unreadFor
+      : [...new Set([...(current.unreadFor ?? []), ...clean.unreadFor])].slice(0, 8);
+  } else if (isPublisher) {
+    stage = clean.stage;
+    participants = clean.participants;
+    unreadFor = clean.unreadFor;
+  } else {
+    participants = Math.min(negotiationLimits.maxBranches, Math.max(current.participants ?? 0, clean.participants));
+    if (current.stage === 'closed') {
+      stage = 'closed';
+    } else if (clean.stage === 'closed') {
+      stage = current.stage;
+    } else {
+      stage = negotiationStageRank(clean.stage) >= negotiationStageRank(current.stage)
+        ? clean.stage
+        : current.stage;
+    }
+    unreadFor = [...new Set([...(current.unreadFor ?? []), ...clean.unreadFor])].slice(0, 8);
+  }
+  return {
+    signal: { participants, stage, lastActivityAt, unreadFor, version: nextVersion },
+    accepted: true,
+    ignored: false,
+  };
 }

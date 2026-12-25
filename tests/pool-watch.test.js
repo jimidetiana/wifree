@@ -152,3 +152,21 @@ test('profileUrl: publish optional, invite required', () => {
     }),
     /个人网址/);
 });
+
+test('watch extractEvents surfaces versioned conversation_signal without leaking body or contacts', () => {
+  const inbox = {
+    receivedInvites: [],
+    sentInvites: [],
+    myPublications: [{
+      id: 'pub-conv', status: 'open', summary: { title: '找人修空调' }, updatedAt: 5000,
+      conversation: { participants: 2, stage: 'quoted', lastActivityAt: 5000, unreadFor: ['a'.repeat(32)], version: 3 },
+    }],
+  };
+  const events = extractEvents(inbox, 'main');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].type, 'conversation_signal');
+  assert.equal(events[0].id, 'main:conversation:pub-conv:v3');
+  assert.equal(events[0].version, 3);
+  assert.equal(events[0].stage, 'quoted');
+  assert.equal(events[0].participants, 2);
+});

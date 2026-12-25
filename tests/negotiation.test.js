@@ -13,8 +13,8 @@ import { createExchangeStore } from '../shared-backend/server/exchange-store.js'
 import { Tasks } from '@wifree/shared/tasks.js';
 import { signAgentMessage } from '@wifree/shared/agent-message.js';
 import {
-  normalizeConversationSignal, normalizeNegotiationPayload, rankNegotiationBranches,
-  validateNegotiationMessage,
+  mergeConversationSignal, normalizeConversationSignal, normalizeNegotiationPayload,
+  rankNegotiationBranches, summarizeNegotiationStage, validateNegotiationMessage,
 } from '@wifree/shared/negotiation.js';
 import { jsonRequest } from './helpers/json-request.js';
 
@@ -833,4 +833,106 @@ test('H4: dual-end inconsistency repair via subsequent message and status sync, 
   assert.equal(finalDeal.branch.currentPriceCents, 2300);
   // 仍拒收 counter 还价
   await assert.rejects(buyer.desk.negotiate({ action: 'counter', branchId: q3.branch.branchId, priceCents: 2000 }), /不还价/);
+});
+
+test('batch6 4.4: monotonic conversation signal versioning ignores stale replays and preserves publisher summary', async (t) => {
+  // 纯函数校验：阶段按业务顺序汇总（非字典序），旧版本回放被忽略，终态 deal 不回退
+  assert.equal(summarizeNegotiationStage(['quoted', 'confirming', 'invited']), 'confirming');
+  assert.equal(summarizeNegotiationStage(['quoted', 'accepted', 'closed']), 'accepted');
+  assert.equal(summarizeNegotiationStage(['quoted', 'deal', 'closed']), 'deal');
+  assert.equal(summarizeNegotiationStage(['closed', 'closed']), 'closed');
+
+  const v1 = mergeConversationSignal(null, {
+    participants: 2, stage: 'quoted', lastActivityAt: 1000, unreadFor: [], version: 2,
+  }, { isPublisher: true });
+  assert.equal(v1.accepted, true);
+  assert.equal(v1.signal.version, 2);
+
+  // 旧版本回放（version=1 <= 2）被忽略，不覆盖当前状态
+  const stale = mergeConversationSignal(v1.signal, {
+    participants: 1, stage: 'invited', lastActivityAt: 2000, unreadFor: [], version: 1,
+  }, { isPublisher: true });
+  assert.equal(stale.ignored, true);
+  assert.equal(stale.reason, 'stale_version');
+  assert.equal(stale.signal.stage, 'quoted');
+  assert.equal(stale.signal.participants, 2);
+
+  // 应答者提交单分支信号（participants=1, stage='quoted'），不得压低发布者参与者总数
+  const responderBump = mergeConversationSignal(v1.signal, {
+    participants: 1, stage: 'confirming', lastActivityAt: 3000, unreadFor: ['a'.repeat(32)], version: 3,
+  }, { isPublisher: false });
+  assert.equal(responderBump.accepted, true);
+  assert.equal(responderBump.signal.version, 3);
+  assert.equal(responderBump.signal.participants, 2, 'responder must not lower publisher participant count');
+  assert.equal(responderBump.signal.stage, 'confirming');
+
+  // 终态 deal 不可被后续信号回退
+  const deal = mergeConversationSignal(responderBump.signal, {
+    participants: 2, stage: 'deal', lastActivityAt: 4000, unreadFor: [], version: 4,
+  }, { isPublisher: true });
+  assert.equal(deal.signal.stage, 'deal');
+  const afterDeal = mergeConversationSignal(deal.signal, {
+    participants: 1, stage: 'quoted', lastActivityAt: 5000, unreadFor: [], version: 5,
+  }, { isPublisher: true });
+  assert.equal(afterDeal.signal.stage, 'deal');
+
+  // 端到端：池端与发布者汇总视图 + 个人端撤回不复活
+  const { key, makeDesk, poolStore } = setup(t);
+  const buyer = makeDesk('买家小吴', 'buyer-sig.test');
+  const seller1 = makeDesk('商家甲', 'seller1-sig.test');
+  const seller2 = makeDesk('商家乙', 'seller2-sig.test');
+  buyer.desk.saveProfile({ displayName: '买家小吴', email: 'wu@example.com', region: '文三路' });
+  seller1.desk.saveProfile({ displayName: '商家甲', email: 'm1@example.com', region: '文三路' });
+  seller2.desk.saveProfile({ displayName: '商家乙', email: 'm2@example.com', region: '文三路' });
+  for (const side of [buyer, seller1, seller2]) {
+    await side.call('pools', { method: 'POST', status: 201, body: { url: 'http://pool.test', key } });
+  }
+  const pubId = await createPublishedNeed(buyer, key, '买咖啡豆（信号版本测试）');
+  await seller1.desk.negotiate({
+    action: 'quote', publicationId: pubId, priceCents: 1800,
+    costBreakdown: [{ label: '原料', amountCents: 1200 }],
+  });
+  await seller2.desk.negotiate({
+    action: 'quote', publicationId: pubId, priceCents: 1900,
+    costBreakdown: [{ label: '原料', amountCents: 1200 }],
+  });
+
+  const poolPub = poolStore.v2.get(pubId);
+  assert.ok(poolPub.conversation.version >= 1);
+  assert.equal(poolPub.conversation.participants, 2);
+  assert.equal(poolPub.conversation.stage, 'quoted');
+  const currentVersion = poolPub.conversation.version;
+
+  // 发布者通过池接口回放旧版本信号：被忽略，不覆盖池中版本和参与者数
+  const client = buyer.desk.poolPlugin().client();
+  const replay = await client.v2.conversationSignal(pubId, {
+    participants: 1, stage: 'invited', lastActivityAt: Date.now(), unreadFor: [], version: 1,
+  });
+  assert.equal(replay.ignored, true);
+  assert.equal(poolStore.v2.get(pubId).conversation.version, currentVersion);
+  assert.equal(poolStore.v2.get(pubId).conversation.participants, 2);
+
+  // 发布者汇总视图带 signalSummary
+  const buyerStatus = await buyer.desk.negotiate({ action: 'status', publicationId: pubId });
+  assert.equal(buyerStatus.signalSummary.participants, 2);
+  assert.equal(buyerStatus.signalSummary.stage, 'quoted');
+
+  // 个人端撤回后，期望状态清单同步标记 withdrawn，守护不会重发复活
+  await buyer.desk.withdrawPoolPublication(pubId);
+  const { loadDesiredState, reconcileOnce } = await import('../pool-plugin/reconcile.js');
+  const desired = loadDesiredState(buyer.desk.desiredStatePath);
+  const desiredEntry = desired.publications.find((p) => p.publicationId === pubId);
+  assert.equal(desiredEntry.withdrawn, true);
+  let publishCalled = 0;
+  const fakePoolPlugin = {
+    publish: async () => { publishCalled += 1; return { publicationId: 'should-not-happen' }; },
+    myPublications: async () => ({}),
+    agentMessage: async () => ({ delivered: true }),
+    budget: () => ({ readOnly: false }),
+  };
+  await reconcileOnce({
+    plugin: fakePoolPlugin, poolId: desiredEntry.poolId, state: desired,
+    inbox: { receivedInvites: [], myPublications: [] }, log: () => {},
+  });
+  assert.equal(publishCalled, 0, 'withdrawn publication from personal end must never be resurrected by daemon');
 });

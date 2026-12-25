@@ -12,7 +12,8 @@ import { normalizeContactCard, normalizeContacts, normalizeSummary, replyChannel
 import { signAgentMessage } from '@wifree/shared/agent-message.js';
 import { field, httpUrl, InputError, jsonObject } from '@wifree/shared/validation.js';
 import {
-  defaultDesiredStatePath, loadDesiredState, markSolved, registerPublication, saveDesiredState,
+  defaultDesiredStatePath, loadDesiredState, markSolved, markTerminal, markWithdrawn,
+  registerPublication, saveDesiredState,
 } from './reconcile.js';
 
 export const poolKinds = ['needs', 'skills', 'services', 'products'];
@@ -523,7 +524,10 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         const draft = drafts.get(args.preparedId);
         if (!draft) throw new InputError('找不到待确认草稿，请重新发布。', 404);
         drafts.delete(args.preparedId);
-        return this.publish({ poolId: draft.poolId, summary: draft.summary, ttlSeconds: draft.ttlSeconds, confirmed: true });
+        return this.publish({
+          poolId: draft.poolId, summary: draft.summary, ttlSeconds: draft.ttlSeconds,
+          confirmed: true, confirmedPreparedId: args.preparedId, reconcile: Boolean(draft.reconcile),
+        });
       }
       const summary = toSummary(args, { kind: args.kind, abilityType: args.abilityType, profile: profileOf(entry) });
       const checks = contentChecks(summary);
@@ -531,7 +535,7 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       if (failed.length) throw new InputError('发布自检未通过：' + failed.map((f) => f.detail).join('；'));
       if (options.requireConfirm && args.confirmed !== true) {
         const preparedId = randomUUID();
-        drafts.set(preparedId, { poolId: entry.id, summary, ttlSeconds: args.ttlSeconds });
+        drafts.set(preparedId, { poolId: entry.id, summary, ttlSeconds: args.ttlSeconds, reconcile: Boolean(args.reconcile) });
         return { needsConfirmation: true, preparedId, summary, note: '确认模式已开启：给人确认后带 preparedId 与 confirmed: true 再调 pool_publish。' };
       }
       guardWrite('publish');
@@ -552,6 +556,7 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
           registerPublication(state, {
             poolId: entry.id, publicationId: result.publication.id,
             summary: result.publication.summary, ttlSeconds: args.ttlSeconds,
+            preparedId: args.confirmedPreparedId ?? null,
           });
           saveDesiredState(options.desiredStatePath, state);
           desiredRegistered = true;
@@ -588,6 +593,28 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       }
       const result = await client(args.poolId).v2.update(publicationId, body);
       countWrite('manage');
+      // 同步本地期望清单，避免个人端主动撤回/完成后被守护重发复活。
+      if (options.desiredStatePath && ['withdraw', 'complete', 'reopen'].includes(action)) {
+        try {
+          const state = loadDesiredState(options.desiredStatePath);
+          let changed = false;
+          if (action === 'withdraw') {
+            changed = Boolean(markWithdrawn(state, { publicationId }));
+          } else if (action === 'complete') {
+            changed = Boolean(markTerminal(state, { publicationId, terminalStatus: 'completed' }));
+          } else if (action === 'reopen') {
+            const existing = state.publications.find((p) => p.publicationId === publicationId && p.poolId === entry.id);
+            if (existing && existing.withdrawn && !['completed', 'deal'].includes(existing.terminalStatus)) {
+              existing.withdrawn = false;
+              existing.terminalStatus = null;
+              existing.state = 'active';
+              existing.updatedAt = Date.now();
+              changed = true;
+            }
+          }
+          if (changed) saveDesiredState(options.desiredStatePath, state);
+        } catch { /* 期望清单同步失败不阻断池操作 */ }
+      }
       return { ...result, budget: budget() };
     },
     async invite(args = {}) {
@@ -675,6 +702,16 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         return { localId: entry.localId, publicationId: entry.publicationId, solved: entry.solved,
           note: entry.solved ? '已标记解决：守护下一轮对账会自动取消池中条目。' : '已标记未解决：条目消失时守护会自动重新发布。' };
       }
+      if (action === 'mark_withdrawn') {
+        const entry = markWithdrawn(state, { publicationId: args.publicationId, localId: args.localId });
+        if (entry) saveDesiredState(path, state);
+        return {
+          localId: entry?.localId ?? null,
+          publicationId: entry?.publicationId ?? args.publicationId ?? null,
+          withdrawn: Boolean(entry),
+          note: entry ? '已标记撤回：守护不会重发复活该条目。' : '期望清单里未找到该条目。',
+        };
+      }
       if (action === 'remove') {
         const before = state.publications.length;
         state.publications = state.publications.filter((p) =>
@@ -682,7 +719,7 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         saveDesiredState(path, state);
         return { removed: before - state.publications.length };
       }
-      throw new InputError('action 应为 list、register、mark_solved、mark_unsolved 或 remove。');
+      throw new InputError('action 应为 list、register、mark_solved、mark_unsolved、mark_withdrawn 或 remove。');
     },
     async inbox({ poolId } = {}) {
       const result = await client(poolId).v2.inbox();

@@ -20,15 +20,30 @@ export function loadDesiredState(path) {
   return { version: 1, publications: [], invites: [] };
 }
 
-// 与 reconcile.js 的 planPublication 同一判定：已解决→取消；未解决且消失→重发。
-export function classifyReconcile({ solved, poolStatus }) {
+// 与 reconcile.js 的 planPublication 同一判定：已解决→取消；未解决且消失→重发；
+// 已撤回/已完成/已成交终态不重发；待确认草稿标记 awaiting_confirmation。
+export function classifyReconcile({
+  solved, poolStatus, withdrawn = false, terminalStatus = null, state = null, pendingConfirmation = null,
+}) {
   const status = poolStatus ?? 'missing';
+  if (terminalStatus === 'completed' || terminalStatus === 'deal' || status === 'completed') {
+    if (status === 'open') return { state: 'solved_pending', action: 'withdraw' };
+    if (status === 'locked') return { state: 'solved_pending', action: 'complete' };
+    return { state: 'solved_done', action: 'none' };
+  }
+  if (withdrawn || terminalStatus === 'withdrawn') {
+    if (status === 'open') return { state: 'solved_pending', action: 'withdraw' };
+    return { state: 'withdrawn', action: 'none' };
+  }
   if (solved) {
     if (status === 'open') return { state: 'solved_pending', action: 'withdraw' };
     if (status === 'locked') return { state: 'solved_pending', action: 'complete' };
     return { state: 'solved_done', action: 'none' };
   }
   if (status === 'open' || status === 'locked') return { state: 'published', action: 'none' };
+  if (state === 'awaiting_confirmation' || pendingConfirmation) {
+    return { state: 'awaiting_confirmation', action: 'confirm' };
+  }
   return { state: 'missing', action: 'republish' };
 }
 
@@ -142,7 +157,15 @@ export function buildReconcileView({
         solved,
         localSolved: Boolean(local?.solved),
         poolStatus: pool?.status ?? 'missing',
-        ...classifyReconcile({ solved, poolStatus: pool?.status }),
+        ...classifyReconcile({
+          solved,
+          poolStatus: pool?.status,
+          withdrawn: Boolean(entry.withdrawn),
+          terminalStatus: entry.terminalStatus ?? null,
+          state: entry.state ?? null,
+          pendingConfirmation: entry.pendingConfirmation ?? null,
+        }),
+        ...(entry.pendingConfirmation?.preparedId ? { preparedId: entry.pendingConfirmation.preparedId } : {}),
       });
     }
     if (publicationId) seen.add(seenKey(poolId, publicationId));
