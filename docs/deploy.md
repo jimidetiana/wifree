@@ -130,3 +130,8 @@ python3 scripts/deploy-pool-guard.py --instance main --execute
 ```
 
 护栏在重建前检查：环境文件与 Compose 文件存在、Compose 项目名与映射一致、主池与开发池交换密钥指纹不同（只比哈希，密钥不回显），任一不过拒绝重建；重建后自动冒烟（`/api/tasks/health` 应 200、未授权 `/api/tasks` 应 401）。
+
+两个固定步骤已写进护栏，不用再手动做（都曾反复踩坑）：
+
+- **overlay 权限修复**：代码 overlay 到服务器后文件常带 `660`，容器内非 root 用户读不了、backend 不健康（已出现三次）。护栏 `--execute` 时在重建前自动把源码树 `chmod a+rX`（跳过 `.git`/`node_modules`/`data`/`dist`），同时把 `.env*` 强制收紧为 `600`，绝不被放开；修复失败则拒绝重建。手动 overlay 后也不要再单独敲 `chmod -R a+rX .`——那会把 `.env` 一起放开，交给护栏即可。
+- **冒烟短重试**：网关刚重建完可能还没监听，护栏冒烟在 30 秒内每 2 秒重试一轮，全部通过即 OK，超时才判失败，不再误报。
