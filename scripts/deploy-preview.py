@@ -64,7 +64,9 @@ def main():
     print(f'打包 {len(payload) / 1e6:.1f} MB，上传 overlay 到 {REMOTE_DIR} …')
     remote = (
         f'mkdir -p {REMOTE_DIR} && tar -xzf - -C {REMOTE_DIR} && cd {REMOTE_DIR} && '
-        'chmod -R a+rX . && '
+        # overlay 权限修复（与护栏同口径）：源码 a+rX，但 .env* 绝不放开、强制 600
+        "find . -name '.env*' -prune -o -exec chmod a+rX {} + && "
+        'chmod 600 .env* 2>/dev/null; '
         'touch .env && chmod 600 .env && '
         'grep -q "^PREVIEW_KEY=" .env || '
         'echo "PREVIEW_KEY=$(head -c 24 /dev/urandom | base64 | tr -d \"/+=\" | head -c 32)" >> .env; '
