@@ -4,12 +4,7 @@ import { publicationIdPattern } from '@wifree/shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { DEFAULT_ASSISTANT_PROMPT, runChat } from './modules/chat/index.js';
 import { createEmbeddedPoolPlugin, createPoolService, runExchangeCommand } from './modules/exchange/index.js';
-import {
-  canonicalPoolUrl, fetchDirectoryPools, normalizeDirectoryUrl, normalizePoolUrl,
-  parseDirectoryRegistrations, parsePools, poolKeyCipher, poolMetadata, poolTokenCipher,
-  probePool as probePoolHealth, publicDirectoryRegistration, publicPool,
-  registerPoolInDirectory, resolveDefaultDirectoryUrl, unregisterPoolInDirectory,
-} from './modules/pools/index.js';
+import { createPoolsService } from './modules/pools/index.js';
 import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
 import { callProvider, normalizeProvider } from './modules/providers/index.js';
 import {
@@ -21,15 +16,8 @@ import { normalizeWebhook, sendWebhook } from './modules/schedules/index.js';
 import { field, InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { buildShowcaseHtml, showcaseFilename } from './modules/showcase/index.js';
 import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './modules/reconcile/index.js';
-import {
-  appendShopOrder, buildNegotiationOrderDraft, buildShopHtml, buildShopOrder, copySuggestion,
-  findShopOrderByIdempotencyKey, normalizeIdempotencyKey, normalizeShop, parseShop,
-  parseShopOrders, shopFilename, transitionShopOrder, transitionShopPayment,
-} from './modules/shop/index.js';
-import {
-  geocodeAddressText, normalizeAddress, parseAddresses, parseGeocodeCache, withGeocodeCache,
-} from './modules/delivery/index.js';
-import { judgeDirectedContact } from './modules/delivery/index.js';
+import { createShopOrderService, normalizeShop, parseShop } from './modules/shop/index.js';
+import { geocodeAddressText, parseGeocodeCache, withGeocodeCache } from './modules/delivery/index.js';
 import { createAssistantHost } from './modules/assistant/index.js';
 import { createDevPagesService } from './modules/dev-pages/index.js';
 import { normalizeProfile, parseProfile, profileContacts } from './modules/profile/index.js';
@@ -40,7 +28,6 @@ import { createNegotiationService } from './modules/negotiation/index.js';
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
 const publicationCheckIntervalMs = 30_000;
-const poolHealthTtlMs = 60_000;
 const personalKinds = ['needs', 'skills', 'services', 'products'];
 
 function requiredItem(item, label) {
@@ -83,13 +70,23 @@ export class Desk {
     this.env = env;
     this.memory = createMemory(store, clock);
     this.devPages = createDevPagesService({ store, clock, request });
+    this.poolsService = createPoolsService({
+      store, clock, request, env,
+      invalidatePoolPlugin: (id) => this.#invalidatePoolPlugin(id),
+    });
+    this.shopOrderService = createShopOrderService({
+      store, clock,
+      shop: () => this.shop(),
+      allPersonalItems: () => this.allPersonalItems(),
+      tryGeocode: (text) => this.#tryGeocode(text),
+    });
   }
 
   // 当前选中且有密钥的池子优先；没有手动选池时回退到环境变量注入的客户端。
   // 低层客户端也来自内嵌池插件核心（plugin.client()），不再有第二套协议路径。
   get exchange() {
     // 手动选中了池子就以它为准（没密钥即未连接），不回退环境池。
-    if (this.#currentPool()) return this.poolPlugin()?.client() ?? null;
+    if (this.poolsService.currentPool()) return this.poolPlugin()?.client() ?? null;
     return this.poolPlugin()?.client() ?? this.#defaultExchange;
   }
 
@@ -97,13 +94,13 @@ export class Desk {
   // 个人 agent 的池工具、个人端发布、池子页全部经这个插件实例调用需求池；
   // 插件也可独立安装给外部 agent，同一核心同一协议。
   currentPoolId() {
-    const pool = this.#currentPool();
+    const pool = this.poolsService.currentPool();
     if (pool) return pool.id;
     return this.#defaultExchange?.config ? 'default' : null;
   }
 
   joinedPoolIds() {
-    const ids = this.#pools().map((pool) => pool.id);
+    const ids = this.poolsService.pools().map((pool) => pool.id);
     if (ids.length > 0) return ids;
     return this.#defaultExchange?.config ? ['default'] : [];
   }
@@ -119,7 +116,7 @@ export class Desk {
       config = { id: 'default', name: '共享池', url, key, token, fallbackName: name, request };
       cacheKey = ['default', url].join('|');
     } else {
-      const pool = this.#pools().find((entry) => entry.id === poolId);
+      const pool = this.poolsService.pools().find((entry) => entry.id === poolId);
       if (pool?.keyCipher && pool?.tokenCipher) {
         try {
           config = {
@@ -156,7 +153,7 @@ export class Desk {
 
   allPoolPlugins() {
     const plugins = [];
-    const pools = this.#pools();
+    const pools = this.poolsService.pools();
     for (const pool of pools) {
       const plugin = this.poolPluginFor(pool.id);
       if (plugin) plugins.push({ poolId: pool.id, poolName: pool.name, plugin });
@@ -189,23 +186,6 @@ export class Desk {
 
   get tasks() {
     return this.exchange?.tasks ?? this.#defaultTasks ?? null;
-  }
-
-  #storedCurrentPoolId() {
-    return this.store.appSetting('currentPoolId') || null;
-  }
-
-  #pools() {
-    return parsePools(this.store.appSetting('pools'));
-  }
-
-  #savePools(pools) {
-    this.store.saveAppSetting('pools', JSON.stringify(pools));
-  }
-
-  #currentPool() {
-    const id = this.#storedCurrentPoolId();
-    return id ? this.#pools().find((pool) => pool.id === id) ?? null : null;
   }
 
   // 池中身份：优先主人称呼，其次店铺名，最后环境客户端名。
@@ -291,18 +271,8 @@ export class Desk {
       },
       // 成交生成订单草稿/约定单：进既有订单流（待确认→…），金额=成交价，
       // 备注标明协商来源；付款仍走收款码直达，协商层不碰资金。
-      createOrderDraft: (branch, agreedPriceCents) => {
-        return desk.store.transaction(() => {
-          const order = buildNegotiationOrderDraft({
-            branch,
-            agreedPriceCents,
-            paymentNote: desk.shop().paymentNote ?? '',
-            now: desk.clock(),
-          });
-          desk.#saveShopOrders(appendShopOrder(desk.shopOrders(), order));
-          return order;
-        });
-      },
+      createOrderDraft: (branch, agreedPriceCents) =>
+        desk.shopOrderService.createNegotiationOrderDraft(branch, agreedPriceCents),
     });
     return this.#negotiation;
   }
@@ -679,185 +649,20 @@ export class Desk {
     try { return await this.geocode(text); } catch { return null; }
   }
 
-  // ---- 手动池子：清单存 app_settings.pools，密钥/令牌只存 AES-256-GCM 密文 ----
-  listPools() {
-    const pools = this.#pools();
-    const stored = this.#storedCurrentPoolId();
-    const currentPoolId = stored && pools.some((pool) => pool.id === stored) ? stored : null;
-    return { pools: pools.map((pool) => publicPool(pool, currentPoolId)), currentPoolId };
-  }
-
-  // 列表接口前按 TTL 复探：health 缺失或 checkedAt 超过 60 秒时并行重探并写回，
-  // 探活失败同样更新 checkedAt，避免每次打开列表都触发 5 秒超时。
-  async listPoolsFresh() {
-    const pools = this.#pools();
-    const now = this.clock();
-    const stale = pools.filter((pool) =>
-      !pool.health || !Number.isFinite(pool.health.checkedAt) || now - pool.health.checkedAt > poolHealthTtlMs);
-    if (stale.length > 0) {
-      const probed = await Promise.all(stale.map(async (pool) => {
-        let health;
-        try {
-          health = await probePoolHealth(pool.url, this.request);
-        } catch {
-          health = { reachable: false, error: '无法连接到池子。' };
-        }
-        return [pool.id, { verified: health.reachable === true, health: { ...health, checkedAt: this.clock() } }];
-      }));
-      const updates = new Map(probed);
-      const latest = this.#pools();
-      let changed = false;
-      const merged = latest.map((pool) => {
-        const update = updates.get(pool.id);
-        if (!update) return pool;
-        if (Number.isFinite(pool.health?.checkedAt) && pool.health.checkedAt >= update.health.checkedAt) return pool;
-        changed = true;
-        return { ...pool, verified: update.verified, health: update.health };
-      });
-      if (changed) this.#savePools(merged);
-    }
-    return this.listPools();
-  }
-
-  // 探活：只请求公开的 GET /api/tasks/health，不带任何凭据。
-  async probePool(url) {
-    return probePoolHealth(url, this.request);
-  }
-
-  async savePool(input, id) {
-    const pools = this.#pools();
-    const index = id ? pools.findIndex((pool) => pool.id === id) : -1;
-    if (id && index < 0) throw new InputError('池子不存在。', 404);
-    const previous = index >= 0 ? pools[index] : undefined;
-    const body = input ?? {};
-    const url = normalizePoolUrl(body.url ?? previous?.url);
-    const { name, visibility, access } = poolMetadata(body, previous, url);
-    const keyCipher = poolKeyCipher(body, previous, this.store.encryptSecret);
-    if (!previous) {
-      const targetUrl = canonicalPoolUrl(url.toString());
-      const existing = pools.find((pool) => canonicalPoolUrl(pool.url) === targetUrl);
-      if (existing) {
-        return { ...publicPool(existing, this.#storedCurrentPoolId()), alreadyJoined: true };
-      }
-    }
-    const tokenCipher = poolTokenCipher(previous, this.store.encryptSecret);
-    const now = this.clock();
-    const health = await probePoolHealth(url.toString(), this.request);
-    const entry = {
-      id: previous?.id ?? randomUUID(),
-      name, url: url.toString(), visibility, access,
-      keyCipher, tokenCipher,
-      verified: health.reachable === true,
-      health: { ...health, checkedAt: now },
-      createdAt: previous?.createdAt ?? now,
-      updatedAt: now,
-    };
-    if (previous) pools[index] = entry;
-    else pools.push(entry);
-    this.#savePools(pools);
-    this.#invalidatePoolPlugin(entry.id);
-    // 首次添加或当前池已失效时自动选中新池，避免保存后仍无法连接。
-    const current = this.#storedCurrentPoolId();
-    if (!current || !pools.some((pool) => pool.id === current)) {
-      this.store.saveAppSetting('currentPoolId', entry.id);
-    }
-    return publicPool(entry, this.#storedCurrentPoolId());
-  }
-
-  // ---- 公开池目录：默认目录可改，管理令牌加密存本机，绝不回传原文 ----
-  #directoryRegistrations() {
-    return parseDirectoryRegistrations(this.store.appSetting('directoryRegistrations'));
-  }
-
-  #saveDirectoryRegistrations(list) {
-    this.store.saveAppSetting('directoryRegistrations', JSON.stringify(list));
-  }
-
-  directoryConfig() {
-    const defaultUrl = resolveDefaultDirectoryUrl(this.env);
-    const saved = (this.store.appSetting('directoryUrl') || '').trim();
-    if (saved) return { url: saved, defaultUrl, isCustom: true };
-    return { url: defaultUrl, defaultUrl, isCustom: false };
-  }
-
-  saveDirectoryConfig(input) {
-    const url = normalizeDirectoryUrl(input?.url, '目录地址');
-    this.store.saveAppSetting('directoryUrl', url);
-    return this.directoryConfig();
-  }
-
-  resetDirectoryConfig() {
-    this.store.saveAppSetting('directoryUrl', '');
-    return this.directoryConfig();
-  }
-
-  async discoverPools(filters = {}) {
-    const directory = this.directoryConfig();
-    const result = await fetchDirectoryPools(directory.url, filters ?? {}, this.request);
-    const joinedUrls = new Set(this.#pools().map((pool) => canonicalPoolUrl(pool.url)));
-    const pools = result.pools.map((entry) => ({
-      ...entry,
-      joined: joinedUrls.has(canonicalPoolUrl(entry.url)),
-    }));
-    return { directory, pools, total: result.total };
-  }
-
-  async registerPoolToDirectory(input) {
-    const directory = this.directoryConfig();
-    const { pool, manageToken } = await registerPoolInDirectory(directory.url, input, this.request);
-    const tokenCipher = this.store.encryptSecret(manageToken);
-    const record = {
-      id: pool.id,
-      name: pool.name,
-      url: pool.url,
-      directoryUrl: directory.url,
-      tokenCipher,
-      registeredAt: pool.registeredAt ?? this.clock(),
-    };
-    const list = this.#directoryRegistrations().filter((item) => item.id !== record.id);
-    list.push(record);
-    this.#saveDirectoryRegistrations(list);
-    return { pool, registered: true };
-  }
-
-  listDirectoryRegistrations() {
-    return { registrations: this.#directoryRegistrations().map(publicDirectoryRegistration) };
-  }
-
-  async unregisterFromDirectory(id) {
-    const targetId = field(id, '注册编号', 128, { required: true });
-    const list = this.#directoryRegistrations();
-    const record = list.find((item) => item.id === targetId);
-    if (!record) throw new InputError('目录注册记录不存在。', 404);
-    let manageToken;
-    try {
-      manageToken = this.store.decryptSecret(record.tokenCipher);
-    } catch {
-      throw new InputError('无法解密本地保存的管理令牌。', 500);
-    }
-    await unregisterPoolInDirectory(record.directoryUrl, record.id, manageToken, this.request);
-    this.#saveDirectoryRegistrations(list.filter((item) => item.id !== targetId));
-    return { ok: true };
-  }
-
-  selectPool(id) {
-    if (!this.#pools().some((pool) => pool.id === id)) throw new InputError('池子不存在。', 404);
-    this.store.saveAppSetting('currentPoolId', id);
-    return this.listPools();
-  }
-
-  deletePool(id) {
-    const pools = this.#pools();
-    const remaining = pools.filter((pool) => pool.id !== id);
-    if (remaining.length === pools.length) throw new InputError('池子不存在。', 404);
-    this.#savePools(remaining);
-    this.#invalidatePoolPlugin(id);
-    // 删除当前池后切到剩余第一个；没有剩余池时置空，回退环境变量池。
-    if (this.#storedCurrentPoolId() === id) {
-      this.store.saveAppSetting('currentPoolId', remaining[0]?.id ?? '');
-    }
-    return this.listPools();
-  }
+  // ---- 池子与公开池目录：委托给 pools 模块服务 ----
+  listPools() { return this.poolsService.listPools(); }
+  listPoolsFresh() { return this.poolsService.listPoolsFresh(); }
+  probePool(url) { return this.poolsService.probePool(url); }
+  savePool(input, id) { return this.poolsService.savePool(input, id); }
+  directoryConfig() { return this.poolsService.directoryConfig(); }
+  saveDirectoryConfig(input) { return this.poolsService.saveDirectoryConfig(input); }
+  resetDirectoryConfig() { return this.poolsService.resetDirectoryConfig(); }
+  discoverPools(filters = {}) { return this.poolsService.discoverPools(filters); }
+  registerPoolToDirectory(input) { return this.poolsService.registerPoolToDirectory(input); }
+  listDirectoryRegistrations() { return this.poolsService.listDirectoryRegistrations(); }
+  unregisterFromDirectory(id) { return this.poolsService.unregisterFromDirectory(id); }
+  selectPool(id) { return this.poolsService.selectPool(id); }
+  deletePool(id) { return this.poolsService.deletePool(id); }
 
   #invalidatePoolPlugin(id) {
     if (!id || id === 'default') return;
@@ -867,139 +672,16 @@ export class Desk {
     }
   }
 
-  shopPage() {
-    const shop = this.shop();
-    if (!shop.enabled) throw new InputError('店铺未开启，先完成开店向导。', 409);
-    const items = this.allPersonalItems();
-    return { shop, html: buildShopHtml({ shop, items }), filename: shopFilename(shop) };
-  }
-
-  shopCopy(input) {
-    return copySuggestion(input ?? {});
-  }
-
-  // 在线下单：订单存 app_settings.shopOrders，不进池子；收款码直达店家、人工确认。
-  // 下单即扣库存（预留），取消回补；顾客精确地址只存本机。
-  shopOrders() {
-    return parseShopOrders(this.store.appSetting('shopOrders'));
-  }
-
-  #saveShopOrders(orders) {
-    this.store.saveAppSetting('shopOrders', JSON.stringify(orders));
-  }
-
-  #applyStock(item, stock) {
-    this.store.updatePersonal({
-      ...item, details: { ...item.details, stock }, updatedAt: this.clock(),
-    });
-  }
-
-  async placeShopOrder(input) {
-    const body = { ...(input ?? {}) };
-    const idempotencyKey = normalizeIdempotencyKey(body.idempotencyKey);
-    if (idempotencyKey) {
-      const existing = findShopOrderByIdempotencyKey(this.shopOrders(), idempotencyKey);
-      if (existing) return existing;
-    }
-    // 顾客只填收货地址即可：无坐标时自动解析，配送费照常自动算；
-    // 解析失败不拦单，配送费标待店家确认（原 pending_manual 口径）。
-    if ((body.fulfillment ?? 'delivery') === 'delivery' && !body.point?.lat && body.addressText) {
-      const resolved = await this.#tryGeocode(body.addressText);
-      if (resolved) body.point = { lat: resolved.lat, lng: resolved.lng, crs: resolved.crs };
-    }
-    return this.store.transaction(() => {
-      const orders = this.shopOrders();
-      if (idempotencyKey) {
-        const existing = findShopOrderByIdempotencyKey(orders, idempotencyKey);
-        if (existing) return existing;
-      }
-      const { order, stockChanges } = buildShopOrder({
-        shop: this.shop(), items: this.allPersonalItems(), input: body, now: this.clock(),
-      });
-      for (const change of stockChanges) this.#applyStock(change.item, change.stock);
-      this.#saveShopOrders(appendShopOrder(orders, order));
-      return order;
-    });
-  }
-
-  updateShopOrder(id, input) {
-    return this.store.transaction(() => {
-      const orders = this.shopOrders();
-      const index = orders.findIndex((order) => order.id === id);
-      if (index < 0) throw new InputError('订单不存在。', 404);
-      const now = this.clock();
-      const hasPayment = input?.paymentStatus != null;
-      const hasStatus = input?.status != null;
-      // 支付状态与订单状态分开：支持单独或组合流转，同一事务内先校验全部状态机再落库，
-      // 任一步失败全部回滚，不留半成品状态；取消回补库存与订单状态原子提交。
-      let nextOrder = orders[index];
-      let restoreLines = [];
-      if (hasPayment) {
-        nextOrder = transitionShopPayment(nextOrder, input.paymentStatus, now);
-      }
-      if (hasStatus || !hasPayment) {
-        const transitioned = transitionShopOrder(nextOrder, input?.status, now);
-        nextOrder = transitioned.order;
-        restoreLines = transitioned.restoreLines;
-      }
-      for (const line of restoreLines) {
-        const item = this.store.personalItem(line.kind, line.itemId);
-        if (item && item.details?.stock != null) this.#applyStock(item, item.details.stock + line.quantity);
-      }
-      orders[index] = nextOrder;
-      this.#saveShopOrders(orders);
-      return nextOrder;
-    });
-  }
-
-  // 买家常用地址：精确地址只存本机 app_settings.addresses，不进池子、不写日志。
-  addresses() {
-    return parseAddresses(this.store.appSetting('addresses'));
-  }
-
-  async saveAddress(input, id) {
-    const list = this.addresses();
-    if (id && !list.some((address) => address.id === id)) {
-      throw new InputError('地址不存在。', 404);
-    }
-    let address = normalizeAddress(input ?? {}, { id });
-    // 只填地址没填坐标：自动解析回填并缓存到地址记录；用户手填坐标优先，
-    // 解析失败仍保存（坐标为空，界面提示可手填兜底）。
-    if (address.lat == null && address.addressText) {
-      const resolved = await this.#tryGeocode(address.addressText);
-      if (resolved) {
-        address = {
-          ...address, lat: resolved.lat, lng: resolved.lng, crs: resolved.crs,
-          geocodeSource: resolved.provider, formattedAddress: resolved.formattedAddress || '',
-        };
-      }
-    }
-    const next = id
-      ? list.map((item) => item.id === id ? address : item)
-      : [...list, address];
-    this.store.saveAppSetting('addresses', JSON.stringify(next));
-    return address;
-  }
-
-  deleteAddress(id) {
-    const list = this.addresses();
-    const remaining = list.filter((address) => address.id !== id);
-    if (remaining.length === list.length) throw new InputError('地址不存在。', 404);
-    this.store.saveAppSetting('addresses', JSON.stringify(remaining));
-  }
-
-  // 定向联系配送判定：纯函数计算，不回显精确地址，也不写日志。
-  async judgeDelivery(input) {
-    const body = input ?? {};
-    let buyerPoint = body.buyerPoint
-      ?? (body.lat != null || body.lng != null ? { lat: body.lat, lng: body.lng, crs: body.crs } : null);
-    // 只给收货地址也能判定：先自动解析坐标。
-    if (!buyerPoint?.lat && body.addressText) {
-      const resolved = await this.#tryGeocode(body.addressText);
-      if (resolved) buyerPoint = { lat: resolved.lat, lng: resolved.lng, crs: resolved.crs };
-    }
-    return judgeDirectedContact({ shop: this.shop(), buyerPoint });
-  }
+  // ---- 店铺订单、页面与地址：委托给 shop 模块订单服务 ----
+  shopPage() { return this.shopOrderService.shopPage(); }
+  shopCopy(input) { return this.shopOrderService.shopCopy(input); }
+  shopOrders() { return this.shopOrderService.shopOrders(); }
+  placeShopOrder(input) { return this.shopOrderService.placeShopOrder(input); }
+  updateShopOrder(id, input) { return this.shopOrderService.updateShopOrder(id, input); }
+  addresses() { return this.shopOrderService.addresses(); }
+  saveAddress(input, id) { return this.shopOrderService.saveAddress(input, id); }
+  deleteAddress(id) { return this.shopOrderService.deleteAddress(id); }
+  judgeDelivery(input) { return this.shopOrderService.judgeDelivery(input); }
 
   agentEndpointEnabled() {
     if (this.env.AGENT_DESK_AGENT_ENDPOINT === '1') return true;
@@ -1051,7 +733,7 @@ export class Desk {
     const desired = loadDesiredState(desiredStatePath);
     const localItems = this.allPersonalItems();
     const plugins = this.allPoolPlugins();
-    const poolNames = new Map(this.#pools().map((pool) => [pool.id, pool.name]));
+    const poolNames = new Map(this.poolsService.pools().map((pool) => [pool.id, pool.name]));
     const currentPoolId = this.currentPoolId();
 
     if (!plugins.length) {
@@ -1131,7 +813,7 @@ export class Desk {
     return createPoolService({
       plugin: this.poolPlugin(),
       legacy: this.#defaultExchange,
-      hasCurrentPool: Boolean(this.#currentPool()),
+      hasCurrentPool: Boolean(this.poolsService.currentPool()),
       profile: () => this.profile(),
       shop: () => this.shop(),
       identityName: () => this.poolIdentityName(),
