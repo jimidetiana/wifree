@@ -14,6 +14,7 @@ import { routes as dev_pages } from './dev-pages/routes.js';
 import { routes as profile } from './profile/routes.js';
 import { routes as memory } from './memory/routes.js';
 import { routes as negotiation } from './negotiation/routes.js';
+import { routes as videos } from './videos/routes.js';
 
 export const moduleRoutes = [
   { name: 'core', routes: core },
@@ -31,6 +32,7 @@ export const moduleRoutes = [
   { name: 'profile', routes: profile },
   { name: 'memory', routes: memory },
   { name: 'negotiation', routes: negotiation },
+  { name: 'videos', routes: videos },
 ];
 
 export function allModuleRoutes(desk, ctx) {

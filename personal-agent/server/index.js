@@ -55,7 +55,7 @@ async function main() {
   const tasks = { service: exchange?.tasks ?? new Tasks(createRedisTaskStore(redis, token)), token };
   // 环境变量池作为回退：界面手动添加并选中的池子优先。
   const desk = new Desk(store, {
-    tasks: tasks.service, exchange, desiredStatePath: defaultDesiredStatePath(),
+    tasks: tasks.service, exchange, desiredStatePath: defaultDesiredStatePath(), dataDir,
     clientName: process.env.AGENT_DESK_CLIENT_NAME,
   });
   const server = createHttpServer(desk, {

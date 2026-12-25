@@ -65,7 +65,13 @@ export function createRoutedServer(routes, { locate = (request) => new URL(reque
       throw new InputError('接口不存在。', 404);
     } catch (error) {
       if (response.headersSent || response.destroyed) return response.destroy();
-      if (error instanceof InputError) return reply(response, error.status, { error: error.message });
+      if (error instanceof InputError) {
+        return reply(response, error.status, {
+          error: error.message,
+          ...(error.code ? { code: error.code } : {}),
+          ...(error.hint ? { hint: error.hint } : {}),
+        });
+      }
       console.error('应用处理请求失败。', error.code ?? error.name);
       reply(response, 500, { error: '应用处理请求失败，请重试。' });
     }
