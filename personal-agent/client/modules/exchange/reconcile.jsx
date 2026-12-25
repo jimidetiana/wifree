@@ -9,11 +9,14 @@ const reconcileStates = {
   missing: { label: '已消失待重发', tone: 'red' },
   solved_pending: { label: '已解决待取消', tone: 'peach' },
   solved_done: { label: '已解决（池中已无）', tone: 'neutral' },
+  pending_verification: { label: '待核对归属', tone: 'neutral' },
+  unverified: { label: '池未连接', tone: 'neutral' },
 };
 
 const poolStatuses = {
   open: '开放', locked: '已锁定', completed: '已完成',
   withdrawn: '已撤回', expired: '已过期', missing: '查不到',
+  unknown: '待核对', unconnected: '未连接', error: '读取失败',
 };
 
 function ReconcilePanel() {
@@ -70,11 +73,12 @@ function ReconcilePanel() {
           {entries.map((entry) => {
             const state = reconcileStates[entry.state] ?? { label: '无法判断', tone: 'neutral' };
             return (
-              <article className="reconcile-row" key={entry.source + ':' + (entry.publicationId ?? entry.localId ?? entry.title)}>
+              <article className="reconcile-row" key={entry.source + ':' + (entry.poolId ?? '') + ':' + (entry.publicationId ?? entry.localId ?? entry.title)}>
                 <div className="reconcile-copy">
                   <strong>{entry.title}</strong>
                   <small>
                     {personalModules[entry.kind]?.singular ?? entry.kind ?? '条目'}
+                    {(entry.poolName || entry.poolId) ? ' · 池：' + (entry.poolName || entry.poolId) : ''}
                     {' · 池中：'}{poolStatuses[entry.poolStatus] ?? entry.poolStatus}
                     {entry.localSolved ? ' · 本地已标记已解决' : ''}
                   </small>
