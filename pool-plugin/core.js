@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { tokenPattern } from '@wifree/shared/credentials.js';
 import { requirePublication } from '@wifree/shared/personal-item.js';
 import { normalizeContactCard, normalizeContacts, normalizeSummary, replyChannelFromContacts } from '@wifree/shared/pool-summary.js';
@@ -16,6 +16,7 @@ import {
   registerPublication, saveDesiredState,
 } from './reconcile.js';
 
+export const PLUGIN_VERSION = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 export const poolKinds = ['needs', 'skills', 'services', 'products'];
 export const DEFAULT_DIRECTORY_URL = 'http://118.89.137.41:4187';
 
@@ -45,7 +46,7 @@ function saveDirectoryRegistration(filePath, record) {
   const dir = dirname(filePath);
   const createdDir = !existsSync(dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (createdDir) {
+  if (createdDir || basename(dir) === '.wifree') {
     try { chmodSync(dir, 0o700); } catch { /* 忽略不支持 chmod 的文件系统 */ }
   }
   let list = [];

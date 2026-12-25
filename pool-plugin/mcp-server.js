@@ -5,7 +5,7 @@
 import { createInterface } from 'node:readline';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { poolPluginFromEnv } from './core.js';
+import { PLUGIN_VERSION, poolPluginFromEnv } from './core.js';
 
 const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一；公开摘要与选定前视图只标 contactTypes 与脱敏标记（选定前仅允许协商专用 agent replyChannel，不含邮箱/联系方式原文），正式选定后才互换原文。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊；扩展字段按 UTF-8 限 4KB 且拒绝坐标/联系方式/支付链接敏感键。默认免确认，插件有动作限额/去重/返回量约束。';
 
@@ -233,7 +233,7 @@ export function createMcpHandler(plugin, env = process.env) {
         return reply({
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
-          serverInfo: { name: 'wifree-pool-plugin', version: '0.4.0' },
+          serverInfo: { name: 'wifree-pool-plugin', version: PLUGIN_VERSION },
           instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一；选定前任何视图只返回 contactTypes/脱敏信息及可选 agent 协商回复通道（不含邮箱或联系方式原文），正式选定后互换原文经邮箱/网站/智能体地址联系；扩展字段按 UTF-8 限 4KB 且禁止坐标/联系方式/支付链接敏感键；默认免确认但有约束限额；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }

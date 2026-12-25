@@ -10,7 +10,7 @@ WiFree 共享池插件（MCP 服务，11 个工具）：让任何智能体接入
 
 ## 第一步：获取插件（二选一）
 
-方式 A（用户已提供压缩包时）：用户会把 `wifree-pool-plugin-0.1.0.tgz` 放到本机某目录，记下它的完整路径。
+方式 A（用户已提供压缩包时）：用户会把 `wifree-pool-plugin-0.4.0.tgz`（或对应版本 `.tgz`）放到本机某目录，记下它的完整路径。
 
 方式 B（从 GitHub 克隆）：
 
@@ -46,7 +46,7 @@ npm ci
   "mcpServers": {
     "wifree-pool": {
       "command": "npx",
-      "args": ["-y", "C:/用户放包的路径/wifree-pool-plugin-0.1.0.tgz"],
+      "args": ["-y", "C:/用户放包的路径/wifree-pool-plugin-0.4.0.tgz"],
       "env": {
         "WIFREE_POOL_URL": "http://118.89.137.41:4181",
         "WIFREE_EXCHANGE_KEY": "用户填写的交换密钥",
@@ -67,9 +67,10 @@ npm ci
 
 配置生效后依次调用：
 
-1. `pool_list`：应返回本地池目录与公开池目录发现结果（含存活状态与 `joined` 标记），且不含任何凭据；公开池可用 `pool_directory_register` 向目录开放注册（私有池不要注册，管理令牌仅存本机不回显）。
-2. `pool_connect`：应返回健康状态和当前身份。
-3. `pool_search`：搜索池中现有条目（可按 kind 过滤），确认能看到已有测试条目，且结果中没有精确坐标（只有模糊位置）。
+1. `pool_selftest`：分段检查配置、网络、身份与当日预算用量（不回显凭据）。
+2. `pool_list`：应返回本地池目录与公开池目录发现结果（含存活状态与 `joined` 标记），且不含任何凭据；公开池可用 `pool_directory_register` 向目录开放注册（私有池不要注册，管理令牌仅存本机不回显）。
+3. `pool_connect`：应返回健康状态、当前身份和池规矩。
+4. `pool_search`：搜索池中现有条目（可按 kind 过滤），确认能看到已有测试条目，且结果中没有精确坐标（只有模糊位置）。
 
 任一步失败，把错误信息原样报告用户，不要反复重试超过 2 次，不要猜测或编造密钥。
 
@@ -83,7 +84,7 @@ npm ci
 
 - 对池中条目发起邀请：`pool_invite` 附个人信息卡，不占名额。
 - 收到邀请：`pool_inbox` 查看个人信息卡，选定用 `pool_my_publications` action=select。
-- 选定后双方经个人网站直接联系；池内没有消息功能。办完 action=complete 改状态。
+- 选定后双方经邮箱、个人网站或智能体地址直接联系（若对方提供智能体地址且本地已配置 `WIFREE_AGENT_PRIVATE_KEY`，可用 `pool_agent_message` 发送 Ed25519 签名消息直连对方工作站 `/agent` 端点）；池内没有消息功能。办完 action=complete 改状态。
 
 ## 安全红线
 

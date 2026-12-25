@@ -318,12 +318,37 @@ test('directory register: saves manageToken with 0600, omits token from result, 
     assert.equal(saved1[0].manageToken, secretToken1);
     assert.equal(saved1[0].directoryUrl, 'https://dir.example.com');
 
-    // Same id overwrites existing entry
+    // Same id overwrites existing entry and keeps 0600 file mode
     await plugin.registerToDirectory({ name: '社区公开池v2', url: 'https://pool.example.com' });
     const saved2 = JSON.parse(readFileSync(regFile, 'utf8'));
     assert.equal(saved2.length, 1);
     assert.equal(saved2[0].name, '社区公开池v2');
     assert.equal(saved2[0].manageToken, secretToken2);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(regFile).mode & 0o777, 0o600);
+    }
+
+    // Pre-existing .wifree directory with loose 0755 and file with 0644 are tightened to 0700 / 0600
+    if (process.platform !== 'win32') {
+      const { chmodSync, mkdirSync } = await import('node:fs');
+      const looseDir = join(tmp, '.wifree');
+      const looseFile = join(looseDir, 'directory-registrations.json');
+      mkdirSync(looseDir, { mode: 0o755 });
+      chmodSync(looseDir, 0o755);
+      writeFileSync(looseFile, '[]\n', { mode: 0o644 });
+      chmodSync(looseFile, 0o644);
+      const pluginLoose = createPoolPlugin({
+        request: async () => new Response(JSON.stringify({
+          pool: { id: 'pool-loose-1', name: '宽松目录池', url: 'https://loose.example.com', alive: true, registeredAt: 1700000000000 },
+          manageToken: 'f'.repeat(64),
+        }), { status: 201, headers: { 'Content-Type': 'application/json' } }),
+        options: { directoryUrl: 'https://dir.example.com', directoryRegistrationsPath: looseFile },
+      });
+      const resLoose = await pluginLoose.registerToDirectory({ name: '宽松目录池', url: 'https://loose.example.com' });
+      assert.ok(!JSON.stringify(resLoose).includes('f'.repeat(64)));
+      assert.equal(statSync(looseDir).mode & 0o777, 0o700);
+      assert.equal(statSync(looseFile).mode & 0o777, 0o600);
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
