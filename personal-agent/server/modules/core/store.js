@@ -173,6 +173,25 @@ const schema = `
     UNIQUE(branchId, seq)
   );
   CREATE INDEX IF NOT EXISTS negotiation_messages_by_branch ON negotiation_messages(branchId, seq);
+  CREATE TABLE IF NOT EXISTS negotiation_pending_messages (
+    branchId TEXT PRIMARY KEY REFERENCES negotiation_branches(branchId),
+    messageId TEXT NOT NULL,
+    threadId TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    fromRole TEXT NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    payloadDigest TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    prevHash TEXT NOT NULL,
+    hash TEXT NOT NULL,
+    sentAt INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 1,
+    lastError TEXT NOT NULL DEFAULT '',
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS negotiation_pending_by_thread ON negotiation_pending_messages(threadId, updatedAt);
 `;
 
 function privateStorage(key) {
@@ -862,6 +881,61 @@ export function createStore(filename, key) {
         .get(message.id, message.branchId, message.seq, message.from, message.type,
           JSON.stringify(message.payload), message.note ?? '', message.prevHash, message.hash, message.sentAt);
       return { created: Boolean(inserted), duplicate: !inserted };
+    },
+    negotiationPending(branchId) {
+      const row = db.prepare('SELECT * FROM negotiation_pending_messages WHERE branchId = ?').get(branchId);
+      if (!row) return null;
+      return {
+        branchId: row.branchId,
+        messageId: row.messageId,
+        id: row.messageId,
+        threadId: row.threadId,
+        seq: row.seq,
+        from: row.fromRole,
+        type: row.type,
+        payload: JSON.parse(row.payload),
+        payloadDigest: row.payloadDigest,
+        note: row.note,
+        prevHash: row.prevHash,
+        hash: row.hash,
+        sentAt: row.sentAt,
+        attempts: row.attempts,
+        lastError: row.lastError,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+      };
+    },
+    saveNegotiationPending(record) {
+      const now = record.updatedAt ?? Date.now();
+      const createdAt = record.createdAt ?? now;
+      db.prepare(`INSERT INTO negotiation_pending_messages
+        (branchId, messageId, threadId, seq, fromRole, type, payload, payloadDigest, note, prevHash, hash, sentAt, attempts, lastError, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(branchId) DO UPDATE SET
+          messageId = excluded.messageId,
+          threadId = excluded.threadId,
+          seq = excluded.seq,
+          fromRole = excluded.fromRole,
+          type = excluded.type,
+          payload = excluded.payload,
+          payloadDigest = excluded.payloadDigest,
+          note = excluded.note,
+          prevHash = excluded.prevHash,
+          hash = excluded.hash,
+          sentAt = excluded.sentAt,
+          attempts = excluded.attempts,
+          lastError = excluded.lastError,
+          updatedAt = excluded.updatedAt`)
+        .run(
+          record.branchId, record.messageId ?? record.id, record.threadId, record.seq,
+          record.from, record.type, JSON.stringify(record.payload), record.payloadDigest,
+          record.note ?? '', record.prevHash, record.hash, record.sentAt,
+          record.attempts ?? 1, record.lastError ?? '', createdAt, now,
+        );
+      return this.negotiationPending(record.branchId);
+    },
+    deleteNegotiationPending(branchId) {
+      return db.prepare('DELETE FROM negotiation_pending_messages WHERE branchId = ?').run(branchId).changes;
     },
     appSetting(key) {
       return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;

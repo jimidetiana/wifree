@@ -11,6 +11,7 @@ import { publishPersonal } from '../personal-agent/server/modules/publications/i
 import { createExchangeServer } from '../shared-backend/server/exchange.js';
 import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
 import { Tasks } from '@wifree/shared/tasks.js';
+import { signAgentMessage } from '@wifree/shared/agent-message.js';
 import {
   normalizeConversationSignal, normalizeNegotiationPayload, rankNegotiationBranches,
   validateNegotiationMessage,
@@ -96,7 +97,7 @@ function memoryTasks() {
 }
 
 // 池 + 两个个人端，请求按主机名路由（pool/buyer/seller 各自的服务）。
-function setup(t, { clock } = {}) {
+function setup(t, { clock, intercept } = {}) {
   const key = token();
   const poolStore = createExchangeStore(':memory:');
   const backend = jsonRequest(createExchangeServer(poolStore, memoryTasks(), key));
@@ -105,7 +106,8 @@ function setup(t, { clock } = {}) {
     const url = new URL(target);
     const handler = servers.get(url.host);
     assert.ok(handler, 'unexpected host ' + url.host);
-    return handler('http://' + url.host + url.pathname + url.search, options);
+    const deliver = () => handler('http://' + url.host + url.pathname + url.search, options);
+    return intercept ? intercept({ url, options, deliver }) : deliver();
   };
   const desks = [];
   function makeDesk(name, host) {
@@ -131,7 +133,7 @@ function setup(t, { clock } = {}) {
       assert.equal(response.status, status, method + ' ' + path + ' ' + (data.error ?? ''));
       return data;
     };
-    return { desk, call };
+    return { desk, store, call };
   }
   t.after(async () => {
     for (const { desk, store } of desks) { await desk.stop(); store.close(); }
@@ -469,4 +471,352 @@ test('two personal ends: validUntil expires across clock advance and blocks conf
   currentTime = validUntil + 1000;
   await assert.rejects(buyer.desk.negotiate({ action: 'confirm', branchId, priceCents: 1500 }), /quote_expired/);
   await assert.rejects(buyer.desk.negotiate({ action: 'accept', branchId }), /quote_expired/);
+});
+
+async function createPublishedNeed(buyer, key, title = '买纸巾（故障注入测试）', budgetCents = 3000) {
+  const now = Date.now();
+  const need = buyer.desk.savePersonal('needs', {
+    title, description: '抽纸2提，今天内配送到文三路一带。', category: '日用品',
+    details: {
+      budgetCents,
+      spacetime: {
+        startsAt: now - 3600_000, endsAt: now + 7 * 24 * 3600_000, timezone: 'Asia/Shanghai',
+        location: { mode: 'delivery', latitude: 30.274741, longitude: 120.147823, label: '文三路一带', radiusKm: 5 },
+      },
+    },
+  });
+  const pub = await publishPersonal(buyer.desk, buyer.desk.tasks, { kind: 'needs', id: need.id });
+  return pub.publicationId ?? pub.id;
+}
+
+test('H4: message retry after lost response reuses stable messageId/seq and receiver deduplicates', async (t) => {
+  let dropNextConfirmResponse = false;
+  const { key, makeDesk } = setup(t, {
+    intercept: async ({ url, options, deliver }) => {
+      if (dropNextConfirmResponse && url.host === 'seller-retry.test' && url.pathname === '/agent') {
+        const body = JSON.parse(options.body);
+        if (body?.content?.negotiation?.type === 'confirm') {
+          // 模拟对端已接收并落账，但响应在网络中丢失
+          await deliver();
+          dropNextConfirmResponse = false;
+          throw new Error('simulated lost response');
+        }
+      }
+      return deliver();
+    },
+  });
+  const buyer = makeDesk('买家小马', 'buyer-retry.test');
+  const seller = makeDesk('便利店A', 'seller-retry.test');
+  buyer.desk.saveProfile({ displayName: '买家小马', email: 'ma@example.com', region: '文三路' });
+  seller.desk.saveProfile({ displayName: '便利店A', email: 'shopa@example.com', region: '文三路' });
+  for (const side of [buyer, seller]) {
+    await side.call('pools', { method: 'POST', status: 201, body: { url: 'http://pool.test', key } });
+  }
+  const publicationId = await createPublishedNeed(buyer, key);
+  const quoted = await seller.desk.negotiate({
+    action: 'quote', publicationId, priceCents: 2000,
+    costBreakdown: [{ label: '进货', amountCents: 1400 }],
+  });
+  const branchId = quoted.branch.branchId;
+
+  // 注入响应丢失：卖家已收到 seq=2 confirm，买家未收到响应
+  dropNextConfirmResponse = true;
+  await assert.rejects(
+    buyer.desk.negotiate({ action: 'confirm', branchId, priceCents: 2000 }),
+    /无法连接到对方智能体地址/,
+  );
+
+  // 买家本地应保留待发送记录（稳定 messageId / seq=2 / payloadDigest），未重复落账
+  const pending = buyer.store.negotiationPending(branchId);
+  assert.ok(pending, 'pending message persisted before send');
+  assert.equal(pending.seq, 2);
+  assert.equal(pending.type, 'confirm');
+  assert.ok(pending.payloadDigest);
+  assert.equal(buyer.store.negotiationMessages(branchId).length, 1);
+  // 卖家已落账 seq=2
+  const sellerMsgsBefore = seller.store.negotiationMessages(branchId);
+  assert.equal(sellerMsgsBefore.length, 2);
+  assert.equal(sellerMsgsBefore[1].id, pending.messageId);
+
+  // 买家重试 confirm：复用同一 messageId 与 seq，卖家按 messageId 去重返回原结果，不重复入账
+  const retried = await buyer.desk.negotiate({ action: 'confirm', branchId, priceCents: 2000 });
+  assert.equal(retried.message.id, pending.messageId);
+  assert.equal(retried.message.seq, 2);
+  assert.equal(retried.deduplicated, true);
+  assert.equal(retried.receipt.duplicate, true);
+  assert.equal(buyer.store.negotiationPending(branchId), null);
+  assert.equal(buyer.store.negotiationMessages(branchId).length, 2);
+  assert.equal(seller.store.negotiationMessages(branchId).length, 2);
+
+  // 序号对齐后，后续消息可正常推进成交
+  await seller.desk.negotiate({ action: 'confirm', branchId, priceCents: 2000 });
+  await buyer.desk.negotiate({ action: 'accept', branchId });
+  const dealt = await seller.desk.negotiate({ action: 'accept', branchId });
+  assert.equal(dealt.branch.stage, 'deal');
+  assert.equal(buyer.store.negotiationMessages(branchId).length, 5);
+  assert.equal(seller.store.negotiationMessages(branchId).length, 5);
+});
+
+test('H4: pool select transient failure retains accepted state and recovers on retry; terminal failure marks selection_failed', async (t) => {
+  let failPoolSelectMode = 'transient'; // 'transient' | 'lost_after_commit' | null
+  const { key, makeDesk, poolStore } = setup(t, {
+    intercept: async ({ url, options, deliver }) => {
+      if (url.host === 'pool.test' && options?.method === 'PATCH'
+        && /^\/api\/exchange\/v2\/publications\/[0-9a-f-]+$/.test(url.pathname)) {
+        const body = JSON.parse(options.body);
+        if (body?.action === 'select' && failPoolSelectMode === 'transient') {
+          return new Response(JSON.stringify({ error: '池服务暂时不可用' }), {
+            status: 503, headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (body?.action === 'select' && failPoolSelectMode === 'lost_after_commit') {
+          await deliver();
+          failPoolSelectMode = null;
+          throw new Error('simulated lost pool select response');
+        }
+      }
+      return deliver();
+    },
+  });
+  const buyer = makeDesk('买家小赵', 'buyer-sel.test');
+  const seller1 = makeDesk('商店1', 'seller1-sel.test');
+  const seller2 = makeDesk('商店2', 'seller2-sel.test');
+  buyer.desk.saveProfile({ displayName: '买家小赵', email: 'zhao@example.com', region: '文三路' });
+  seller1.desk.saveProfile({ displayName: '商店1', email: 's1@example.com', region: '文三路' });
+  seller2.desk.saveProfile({ displayName: '商店2', email: 's2@example.com', region: '文三路' });
+  for (const side of [buyer, seller1, seller2]) {
+    await side.call('pools', { method: 'POST', status: 201, body: { url: 'http://pool.test', key } });
+  }
+
+  // 场景 A：池 select 临时失败（503）→ 保留 accepted 与 selection_pending → 重试恢复 selected 并关闭其余分支
+  const pubId = await createPublishedNeed(buyer, key, '买纸巾（池故障恢复）');
+  const q1 = await seller1.desk.negotiate({
+    action: 'quote', publicationId: pubId, priceCents: 1800,
+    costBreakdown: [{ label: '进货', amountCents: 1200 }],
+  });
+  const q2 = await seller2.desk.negotiate({
+    action: 'quote', publicationId: pubId, priceCents: 2100,
+    costBreakdown: [{ label: '进货', amountCents: 1200 }],
+  });
+  const b1 = q1.branch.branchId;
+  const b2 = q2.branch.branchId;
+
+  const firstAccept = await buyer.desk.negotiate({ action: 'accept', branchId: b1 });
+  assert.equal(firstAccept.branch.stage, 'accepted');
+  assert.equal(firstAccept.selectionStatus, 'selection_pending');
+  assert.equal(firstAccept.branch.selectionStatus, 'selection_pending');
+  assert.ok(firstAccept.selectionError);
+  // 池摘要信号不泄露本地 selectionStatus
+  const poolPubBefore = poolStore.v2.get(pubId);
+  assert.equal(poolPubBefore.status, 'open');
+  assert.ok(!JSON.stringify(poolPubBefore).includes('selection_pending'));
+
+  // 恢复池服务，重复调用 accept（不被 bad_stage 拦截）完成池 select
+  failPoolSelectMode = null;
+  const recovered = await buyer.desk.negotiate({ action: 'accept', branchId: b1 });
+  assert.equal(recovered.branch.stage, 'accepted');
+  assert.equal(recovered.selectionStatus, 'selected');
+  assert.equal(recovered.recovered, true);
+  assert.equal(poolStore.v2.get(pubId).status, 'locked');
+  assert.equal(buyer.store.negotiationBranch(b2).stage, 'closed');
+
+  // 场景 B：池 select 实际已成功但响应丢失 → 重试遇 409 后核对池收件箱识别为 selected
+  const pubId2 = await createPublishedNeed(buyer, key, '买纸巾（池响应丢失）');
+  const q3 = await seller1.desk.negotiate({
+    action: 'quote', publicationId: pubId2, priceCents: 1900,
+    costBreakdown: [{ label: '进货', amountCents: 1200 }],
+  });
+  const b3 = q3.branch.branchId;
+  failPoolSelectMode = 'lost_after_commit';
+  const pendingLost = await buyer.desk.negotiate({ action: 'accept', branchId: b3 });
+  assert.equal(pendingLost.branch.stage, 'accepted');
+  assert.equal(pendingLost.selectionStatus, 'selection_pending');
+  const recoveredViaInbox = await buyer.desk.negotiate({ action: 'select', branchId: b3 });
+  assert.equal(recoveredViaInbox.selectionStatus, 'selected');
+  assert.equal(recoveredViaInbox.recovered, true);
+
+  // 场景 C：池发布已关闭（终态 409 not_open）→ 标记 selection_failed 但保留成交记录可见，重复 accept/select 幂等
+  const pubId3 = await createPublishedNeed(buyer, key, '买纸巾（发布已关闭）');
+  const q4 = await seller1.desk.negotiate({
+    action: 'quote', publicationId: pubId3, priceCents: 1700,
+    costBreakdown: [{ label: '进货', amountCents: 1200 }],
+  });
+  const b4 = q4.branch.branchId;
+  // 先撤回池发布，使后续 select 遇到 409 not_open
+  await buyer.desk.poolPlugin().myPublications({ action: 'withdraw', publicationId: pubId3 });
+  const failedSel = await buyer.desk.negotiate({ action: 'accept', branchId: b4 });
+  assert.equal(failedSel.branch.stage, 'accepted');
+  assert.equal(failedSel.selectionStatus, 'selection_failed');
+  assert.equal(failedSel.branch.selectionTerminalReason, 'not_open');
+
+  // 重复 accept / select 幂等返回，不被阶段限制误挡，成交记录仍可见
+  const repeatFailed = await buyer.desk.negotiate({ action: 'accept', branchId: b4 });
+  assert.equal(repeatFailed.idempotent, true);
+  assert.equal(repeatFailed.selectionStatus, 'selection_failed');
+  const repeatSelect = await buyer.desk.negotiate({ action: 'select', branchId: b4 });
+  assert.equal(repeatSelect.idempotent, true);
+  assert.equal(repeatSelect.selectionStatus, 'selection_failed');
+  const dealtAfterFailed = await seller1.desk.negotiate({ action: 'accept', branchId: b4 });
+  assert.equal(dealtAfterFailed.branch.stage, 'deal');
+  assert.ok(dealtAfterFailed.branch.orderDraftId);
+  const buyerStatus = await buyer.desk.negotiate({ action: 'status', publicationId: pubId3 });
+  assert.equal(buyerStatus.branches[0].stage, 'deal');
+  assert.equal(buyerStatus.branches[0].selectionStatus, 'selection_failed');
+  assert.ok(buyerStatus.branches[0].orderDraftId);
+});
+
+test('H4: repeated accept is idempotent on both publisher and responder without duplicate orders', async (t) => {
+  const { key, makeDesk } = setup(t);
+  const buyer = makeDesk('买家小孙', 'buyer-idem.test');
+  const seller = makeDesk('杂货铺', 'seller-idem.test');
+  buyer.desk.saveProfile({ displayName: '买家小孙', email: 'sun@example.com', region: '文三路' });
+  seller.desk.saveProfile({ displayName: '杂货铺', email: 'shop@example.com', region: '文三路' });
+  for (const side of [buyer, seller]) {
+    await side.call('pools', { method: 'POST', status: 201, body: { url: 'http://pool.test', key } });
+  }
+  const pubId = await createPublishedNeed(buyer, key, '买矿泉水（幂等测试）');
+  const quoted = await seller.desk.negotiate({
+    action: 'quote', publicationId: pubId, priceCents: 1600,
+    costBreakdown: [{ label: '进货', amountCents: 1000 }],
+  });
+  const branchId = quoted.branch.branchId;
+
+  // 发布者连续两次 accept：第二次幂等返回原结果，不报 bad_stage，不重复发消息
+  const a1 = await buyer.desk.negotiate({ action: 'accept', branchId });
+  const a2 = await buyer.desk.negotiate({ action: 'accept', branchId });
+  assert.equal(a1.branch.stage, 'accepted');
+  assert.equal(a1.selectionStatus, 'selected');
+  assert.equal(a2.idempotent, true);
+  assert.equal(a2.selectionStatus, 'selected');
+  assert.equal(a2.message.id, a1.message.id);
+  assert.equal(buyer.store.negotiationMessages(branchId).length, 2);
+
+  // 应答者连续两次 accept：第二次幂等返回原结果与同一订单草稿，不报 branch_closed，不重复建单
+  const d1 = await seller.desk.negotiate({ action: 'accept', branchId });
+  const d2 = await seller.desk.negotiate({ action: 'accept', branchId });
+  assert.equal(d1.branch.stage, 'deal');
+  assert.equal(d2.idempotent, true);
+  assert.equal(d2.branch.stage, 'deal');
+  assert.equal(d2.branch.orderDraftId, d1.branch.orderDraftId);
+  assert.equal(seller.desk.shopOrders().length, 1);
+  assert.equal(buyer.desk.shopOrders().length, 1);
+  // 发布者在 deal 状态下重复 accept 也幂等
+  const a3 = await buyer.desk.negotiate({ action: 'accept', branchId });
+  assert.equal(a3.idempotent, true);
+  assert.equal(a3.branch.stage, 'deal');
+});
+
+test('H4: dual-end inconsistency repair via subsequent message and status sync, preserving branch isolation', async (t) => {
+  let dropPublisherAcceptResponse = false;
+  const { key, makeDesk } = setup(t, {
+    intercept: async ({ url, options, deliver }) => {
+      if (dropPublisherAcceptResponse && url.host === 'seller1-rec.test' && url.pathname === '/agent') {
+        const body = JSON.parse(options.body);
+        if (body?.content?.negotiation?.type === 'accept') {
+          // 卖家收到 accept 并进入 accepted，但返回给买家的响应丢失
+          await deliver();
+          dropPublisherAcceptResponse = false;
+          throw new Error('simulated lost accept response');
+        }
+      }
+      return deliver();
+    },
+  });
+  const buyer = makeDesk('买家小钱', 'buyer-rec.test');
+  const seller1 = makeDesk('店铺甲', 'seller1-rec.test');
+  const seller2 = makeDesk('店铺乙', 'seller2-rec.test');
+  buyer.desk.saveProfile({ displayName: '买家小钱', email: 'qian@example.com', region: '文三路' });
+  seller1.desk.saveProfile({ displayName: '店铺甲', email: 's1@example.com', region: '文三路' });
+  seller2.desk.saveProfile({ displayName: '店铺乙', email: 's2@example.com', region: '文三路' });
+  for (const side of [buyer, seller1, seller2]) {
+    await side.call('pools', { method: 'POST', status: 201, body: { url: 'http://pool.test', key } });
+  }
+
+  // 场景 A：买家 accept 响应丢失（卖家已 accepted、买家仅待发），卖家紧接着发 accept → 买家收到后续消息自动补落待发并收敛到 deal
+  const pubId1 = await createPublishedNeed(buyer, key, '买零食（后续消息自动修复）');
+  const q1 = await seller1.desk.negotiate({
+    action: 'quote', publicationId: pubId1, priceCents: 1500,
+    costBreakdown: [{ label: '进货', amountCents: 900 }],
+  });
+  const b1 = q1.branch.branchId;
+  dropPublisherAcceptResponse = true;
+  await assert.rejects(buyer.desk.negotiate({ action: 'accept', branchId: b1 }), /无法连接到对方智能体地址/);
+  assert.equal(buyer.store.negotiationBranch(b1).stage, 'quoted');
+  assert.ok(buyer.store.negotiationPending(b1));
+  assert.equal(seller1.store.negotiationBranch(b1).stage, 'accepted');
+
+  // 卖家直接发送 accept（seq=3, prevHash=pending.hash）→ 买家自动推进 pending（seq=2）并落账 seq=3 进入 deal
+  const sellerDealt = await seller1.desk.negotiate({ action: 'accept', branchId: b1 });
+  assert.equal(sellerDealt.branch.stage, 'deal');
+  assert.equal(buyer.store.negotiationBranch(b1).stage, 'deal');
+  assert.equal(buyer.store.negotiationPending(b1), null);
+  assert.equal(buyer.store.negotiationMessages(b1).length, 3);
+  assert.ok(buyer.store.negotiationBranch(b1).orderDraftId);
+  // 买家再补执行池 select 完成池选定
+  const selAfter = await buyer.desk.negotiate({ action: 'select', branchId: b1 });
+  assert.equal(selAfter.selectionStatus, 'selected');
+
+  // 场景 B：双端本地状态失同步（发布者已 accepted，应答者缺失 accept 消息）→ 应答者通过 status 查询同步校正
+  const pubId2 = await createPublishedNeed(buyer, key, '买水果（状态查询同步修复）');
+  const q2 = await seller1.desk.negotiate({
+    action: 'quote', publicationId: pubId2, priceCents: 2300,
+    costBreakdown: [{ label: '货款', amountCents: 1500 }],
+  });
+  const q3 = await seller2.desk.negotiate({
+    action: 'quote', publicationId: pubId2, priceCents: 2600,
+    costBreakdown: [{ label: '货款', amountCents: 1500 }],
+  });
+  const b2 = q2.branch.branchId;
+  await buyer.desk.negotiate({ action: 'accept', branchId: b2 });
+  assert.equal(buyer.store.negotiationBranch(b2).stage, 'accepted');
+
+  // 模拟应答者端本地丢失了 seq=2 的 accept 消息且停留在 quoted（制造双端不一致）
+  const seller1Branch = seller1.store.negotiationBranch(b2);
+  seller1.store.saveNegotiationBranch({ ...seller1Branch, stage: 'quoted', updatedAt: Date.now() });
+  // 用新 store 或删除消息行难以直接调内部 db，模拟一个滞后但有效的场景：构造同 branchId 仅保留 seq=1 的状态
+  // 通过在 seller2 分支验证跨分支同步被拒（分支互不可见）
+  const forgedSync = signAgentMessage({
+    type: 'negotiate',
+    publicationId: pubId2,
+    content: {
+      negotiation: { sync: true, threadId: pubId2, branchId: b2, from: 'responder', lastSeq: 0, lastHash: 'genesis' },
+      senderEndpoint: 'http://seller2-rec.test/agent',
+    },
+    senderName: '店铺乙',
+    privateKey: seller2.store.agentIdentity().privateKey,
+  });
+  await assert.rejects(buyer.desk.receiveNegotiation(forgedSync), /bad_sender/);
+
+  // 模拟 seller1 本地滞后（缺 seq=2，通过重新创建仅含 seq=1 的状态验证 status 同步拉齐）
+  const buyerMsgs = buyer.store.negotiationMessages(b2);
+  assert.equal(buyerMsgs.length, 2);
+  const seller1Reconciled = makeDesk('店铺甲重连', 'seller1-reconn.test');
+  await seller1Reconciled.call('pools', { method: 'POST', status: 201, body: { url: 'http://pool.test', key } });
+  // 复用 seller1 原密钥并只写入 seq=1（quoted），模拟本端滞后于发布者
+  seller1Reconciled.store.saveNegotiationBranch({
+    ...seller1.store.negotiationBranch(b2),
+    stage: 'quoted',
+    peerPublicKey: buyer.store.agentIdentity().publicKey,
+    updatedAt: Date.now(),
+  });
+  seller1Reconciled.store.insertNegotiationMessage(buyerMsgs[0]);
+  // 同步公钥身份使发布者认出该分支对应同一应答者
+  const origIdentity = seller1.store.agentIdentity();
+  buyer.store.saveNegotiationBranch({
+    ...buyer.store.negotiationBranch(b2),
+    peerPublicKey: seller1Reconciled.store.agentIdentity().publicKey,
+    peerEndpoint: 'http://seller1-reconn.test/agent',
+  });
+  assert.ok(origIdentity.publicKey);
+
+  // 调用既有 status 查询路径 → 自动同步拉齐 seq=2 accept，本地校正为 accepted
+  const syncedStatus = await seller1Reconciled.desk.negotiate({ action: 'status', publicationId: pubId2 });
+  assert.equal(syncedStatus.branches[0].stage, 'accepted');
+  assert.equal(syncedStatus.branches[0].messageCount, 2);
+  // 校正后可正常完成 accept 成交，且一口价语义不变
+  const finalDeal = await seller1Reconciled.desk.negotiate({ action: 'accept', branchId: b2 });
+  assert.equal(finalDeal.branch.stage, 'deal');
+  assert.equal(finalDeal.branch.currentPriceCents, 2300);
+  // 仍拒收 counter 还价
+  await assert.rejects(buyer.desk.negotiate({ action: 'counter', branchId: q3.branch.branchId, priceCents: 2000 }), /不还价/);
 });
