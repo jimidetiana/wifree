@@ -10,6 +10,7 @@ import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { normalizePersonalItem, requirePersonalModule } from '@wifree/shared/personal-item.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 test('normalizes module fields and validates monetary amounts, stock, dates and statuses', () => {
   assert.equal(requirePersonalModule('skills').statusLabel, '熟练度');
@@ -41,7 +42,7 @@ test('normalizes module fields and validates monetary amounts, stock, dates and 
 test('lists, creates, edits and deletes records in all four modules through the local API', async (t) => {
   const store = createStore(':memory:', randomBytes(32));
   let now = 100;
-  const server = createHttpServer(new Desk(store, { clock: () => now }));
+  const server = createHttpServer(new Desk(store, { clock: () => now, desiredStatePath: tempDesiredStatePath(t) }));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(async () => {
@@ -108,21 +109,22 @@ test('adds the new table to an existing SQLite database and keeps records after 
     rmdirSync(directory);
   });
 
+  const desiredStatePath = join(directory, 'desired-state.json');
   const initial = createStore(filename, key);
-  const agent = new Desk(initial).saveAgent({ name: '已有 Agent' });
+  const agent = new Desk(initial, { desiredStatePath }).saveAgent({ name: '已有 Agent' });
   initial.close();
   const oldDatabase = new DatabaseSync(filename);
   oldDatabase.exec('DROP TABLE personal_items');
   oldDatabase.close();
 
   const upgraded = createStore(filename, key);
-  const entry = new Desk(upgraded).savePersonal('skills', { title: '园艺', status: 'proficient' });
+  const entry = new Desk(upgraded, { desiredStatePath }).savePersonal('skills', { title: '园艺', status: 'proficient' });
   upgraded.close();
 
   const reopened = createStore(filename, key);
   try {
     assert.equal(reopened.agent(agent.id).name, agent.name);
-    assert.deepEqual(new Desk(reopened).listPersonal('skills'), [entry]);
+    assert.deepEqual(new Desk(reopened, { desiredStatePath }).listPersonal('skills'), [entry]);
   } finally {
     reopened.close();
   }
@@ -137,9 +139,10 @@ test('keeps an older publication ID after migration and clearing its active publ
     rmdirSync(directory);
   });
 
+  const desiredStatePath = join(directory, 'desired-state.json');
   const publicationId = 'a'.repeat(64);
   const initial = createStore(filename, key);
-  const entry = new Desk(initial).savePersonal('services', { title: '已发布的服务' });
+  const entry = new Desk(initial, { desiredStatePath }).savePersonal('services', { title: '已发布的服务' });
   initial.finishPersonalPublication(entry, 'available', entry.updatedAt, publicationId);
   initial.close();
   const oldDatabase = new DatabaseSync(filename);

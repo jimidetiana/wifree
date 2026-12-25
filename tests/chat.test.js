@@ -10,6 +10,7 @@ import { normalizeSpacetime } from '@wifree/shared/spacetime.js';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { InputError } from '@wifree/shared/validation.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const model = { name: '测试模型', format: 'openai', endpoint: 'http://model.test/v1/chat/completions', model: 'fixture' };
 const spacetime = normalizeSpacetime({
@@ -31,6 +32,7 @@ function fixture(t, responses, provider = model, tasks) {
   const requests = [];
   const desk = new Desk(store, {
     tasks,
+    desiredStatePath: tempDesiredStatePath(t),
     request: async (_, { body }) => {
       requests.push(JSON.parse(body));
       const value = responses[requests.length - 1];
@@ -277,8 +279,9 @@ test('opens a preexisting database and persists structured chat actions after mi
     for (const file of readdirSync(directory)) unlinkSync(join(directory, file));
     rmdirSync(directory);
   });
+  const desiredStatePath = join(directory, 'desired-state.json');
   const before = createStore(filename, key);
-  const oldDesk = new Desk(before, { request: async () => completion('旧对话内容。') });
+  const oldDesk = new Desk(before, { desiredStatePath, request: async () => completion('旧对话内容。') });
   const provider = oldDesk.saveProvider(model);
   const agent = oldDesk.saveAgent({ name: '旧 Agent', providerId: provider.id });
   const original = oldDesk.runAgent(agent.id, { prompt: '一条旧消息。' });
@@ -288,7 +291,7 @@ test('opens a preexisting database and persists structured chat actions after mi
   oldDb.exec('ALTER TABLE runs DROP COLUMN chatAction');
   oldDb.close();
   const migrated = createStore(filename, key);
-  const desk = new Desk(migrated, { request: async () => completion(JSON.stringify({
+  const desk = new Desk(migrated, { desiredStatePath, request: async () => completion(JSON.stringify({
     action: 'publication', kind: 'services', draft: service,
   })) });
   try {

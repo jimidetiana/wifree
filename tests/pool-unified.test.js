@@ -9,21 +9,17 @@ import { createExchangeServer } from '../shared-backend/server/exchange.js';
 import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
 import { Tasks } from '@wifree/shared/tasks.js';
 import { jsonRequest } from './helpers/json-request.js';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const token = () => randomBytes(32).toString('hex');
-const future = () => {
-  const now = Date.now();
-  return {
-    startsAt: now - 3600_000, endsAt: now + 7 * 24 * 3600_000, timezone: 'Asia/Shanghai',
-    location: {
-      mode: 'delivery', latitude: 30.274741, longitude: 120.147823,
-      regionCode: '330106', label: '幸福小区一带', radiusKm: 5,
-    },
-  };
-};
+const FIXED_NOW = Date.UTC(2028, 0, 1, 12);
+const future = (now = Date.now()) => ({
+  startsAt: now - 3600_000, endsAt: now + 7 * 24 * 3600_000, timezone: 'Asia/Shanghai',
+  location: {
+    mode: 'delivery', latitude: 30.274741, longitude: 120.147823,
+    regionCode: '330106', label: '幸福小区一带', radiusKm: 5,
+  },
+});
 
 function memoryTasks() {
   const items = new Map();
@@ -53,7 +49,7 @@ function setup(t) {
   const desks = [];
   function makeDesk(clientName) {
     const store = createStore(':memory:', randomBytes(32));
-    const desk = new Desk(store, { request, clientName, desiredStatePath: join(mkdtempSync(join(tmpdir(), 'wifree-desired-')), 'state.json') });
+    const desk = new Desk(store, { request, clientName, desiredStatePath: tempDesiredStatePath(t) });
     desks.push({ desk, store });
     const send = jsonRequest(createHttpServer(desk, {}));
     const call = async (path, { method = 'GET', body, status = 200 } = {}) => {
@@ -144,7 +140,7 @@ test('buildPoolSummary strips product detail and keeps capacity/contact rules', 
   const item = {
     id: 'item-1', kind: 'products', title: '辣椒酱', description: '手工辣椒酱。', category: '调味品',
     details: {
-      priceCents: 1800, stock: 20, spacetime: future(),
+      priceCents: 1800, stock: 20, spacetime: future(FIXED_NOW),
       productInfo: {
         cost: { totalCents: 950, parts: [{ label: '原料', amountCents: 950 }] },
         invoice: { number: 'INV-1' },
@@ -167,7 +163,7 @@ test('buildPoolSummary strips product detail and keeps capacity/contact rules', 
   assert.notEqual(summary.locations[0].latitude, 30.274741);
   assert.notEqual(summary.locations[0].longitude, 120.147823);
   const need = buildPoolSummary(
-    { ...item, kind: 'needs', details: { budgetCents: 3000, spacetime: future() } },
+    { ...item, kind: 'needs', details: { budgetCents: 3000, spacetime: future(FIXED_NOW) } },
     { publisher: { name: '买家', profileUrl: null, contacts: [] } },
   );
   assert.equal(need.capacity.mode, 'single');
@@ -205,28 +201,52 @@ test('publication check does not poll legacy tasks when a v2 pool is connected',
   const { key, makeDesk } = setup(t);
   const deskSide = makeDesk('preview');
   await joinPool(deskSide, key);
-  // 演示/旧条目：状态 active 但无 v2 发布编号，旧逻辑每 30 秒 tasks.find，
-  // 池后端回 401 累积触发网关封禁。连池后应完全跳过旧轮询。
-  deskSide.desk.savePersonal('needs', {
-    title: '演示需求：找人修水管', status: 'active', description: '厨房水管漏水。',
-    details: { spacetime: future() },
+  // 真实会触发旧轮询的样本：
+  // 1) 带非 UUID 旧 publicationTaskId 的 needs 条目；
+  // 2) publishedStatus 为 available 的 services 条目。
+  const legacyNeed = deskSide.desk.savePersonal('needs', {
+    title: '旧需求：找人修水管', status: 'active', description: '厨房水管漏水。',
+    details: { spacetime: future(FIXED_NOW) },
   });
-  let finds = 0;
-  const tasks = { find: async () => { finds += 1; throw new Error('should not poll'); } };
+  deskSide.desk.store.finishPersonalPublication(legacyNeed, 'active', FIXED_NOW, 'legacy-need-task-1');
+  const legacyService = deskSide.desk.savePersonal('services', {
+    title: '旧服务：上门维修', status: 'available', description: '水电维修。',
+    details: { spacetime: future(FIXED_NOW) },
+  });
+  deskSide.desk.store.finishPersonalPublication(legacyService, 'available', FIXED_NOW, 'legacy-service-task-2');
+
+  const foundIds = [];
+  const tasks = {
+    find: async (id) => {
+      foundIds.push(id);
+      return { id };
+    },
+  };
   const { checkPersonalPublications } = await import(
     '../personal-agent/server/modules/publications/index.js');
+
+  // 对照验证：未传 v2 poolPlugin 时，两条旧样本都会真实进入 tasks.find 轮询分支。
+  await checkPersonalPublications(deskSide.desk.store, tasks, () => FIXED_NOW, null);
+  assert.deepEqual(foundIds.sort(), ['legacy-need-task-1', 'legacy-service-task-2']);
+
+  // 连上 v2 池插件后，必须完全跳过旧 tasks.find 轮询。
+  foundIds.length = 0;
   await checkPersonalPublications(
-    deskSide.desk.store, tasks, Date.now, deskSide.desk.poolPlugin());
-  assert.equal(finds, 0);
+    deskSide.desk.store, tasks, () => FIXED_NOW, deskSide.desk.poolPlugin());
+  assert.deepEqual(foundIds, []);
 });
 
 test('spacetime addressText stays local and never enters the pool summary', () => {
-  const spacetime = future();
+  const spacetime = future(FIXED_NOW);
   spacetime.location.addressText = '杭州市西湖区文三路100号';
   const summary = buildPoolSummary(
     { id: 'n1', kind: 'needs', title: '买可乐', description: '买2瓶可乐，今天内配送。', category: '日用品', details: { budgetCents: 5000, spacetime } },
     { publisher: { name: '买家', profileUrl: null, contacts: [] } },
   );
+  const loc = summary.locations[0];
+  assert.equal(loc.addressText, undefined);
+  assert.equal(loc.label, '幸福小区一带');
+  assert.equal(summary.extensions.addressText, undefined);
+  assert.ok(!('addressText' in loc));
   assert.ok(!JSON.stringify(summary).includes('文三路100号'));
-  assert.equal(summary.locations[0].label, '幸福小区一带');
 });

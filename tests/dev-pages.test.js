@@ -8,6 +8,7 @@ import {
   buildDevMessages, buildPreviewHtml, devLimits, extractDevHtml, validateDevHtml,
 } from '../personal-agent/server/modules/dev-pages/index.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const providerInput = {
   name: '本地模型', format: 'openai', endpoint: 'https://model.test/v1/chat/completions',
@@ -34,7 +35,7 @@ function mockModel(replies) {
 function app(t, { replies = [htmlPage()] } = {}) {
   const store = createStore(':memory:', randomBytes(32));
   const model = mockModel(replies);
-  const desk = new Desk(store, { env: {}, request: model.request });
+  const desk = new Desk(store, { env: {}, request: model.request, desiredStatePath: tempDesiredStatePath(t) });
   const request = jsonRequest(createHttpServer(desk, {}));
   t.after(() => store.close());
   async function call(path, { method = 'GET', body, status = 200 } = {}) {
@@ -213,7 +214,7 @@ test('generation without a provider explains where to configure one', async (t) 
     method: 'POST', body: { prompt: '做一个页面' }, status: 400,
   }).then((result) => assert.match(result.error, /设置 · 模型连接/));
   await assert.rejects(
-    new Desk(createStore(':memory:', randomBytes(32)), { env: {} }).generateDevPage({ prompt: 'x' }),
+    new Desk(createStore(':memory:', randomBytes(32)), { env: {}, desiredStatePath: tempDesiredStatePath(t) }).generateDevPage({ prompt: 'x' }),
     (error) => error.status === 400 && /模型连接/.test(error.message),
   );
 });

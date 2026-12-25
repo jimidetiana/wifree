@@ -7,13 +7,14 @@ import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { DEFAULT_DIRECTORY_URL } from '../personal-agent/server/modules/pools/index.js';
 import { ASSISTANT_TOOLS, executeAssistantTool } from '../personal-agent/server/modules/assistant/index.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const host = 'http://127.0.0.1:4173';
 const fakeToken = () => randomBytes(32).toString('hex');
 
 function app(t, { request, env = {}, clock } = {}) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { request, env, clock });
+  const desk = new Desk(store, { request, env, clock, desiredStatePath: tempDesiredStatePath(t) });
   const server = createHttpServer(desk);
   const send = jsonRequest(server);
   t.after(async () => {

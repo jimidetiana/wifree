@@ -10,6 +10,7 @@ import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { haversineKm, publicLocation } from '@wifree/shared/spacetime.js';
 import { Tasks } from '@wifree/shared/tasks.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const spacetime = {
   startsAt: Date.UTC(2028, 0, 1, 1), endsAt: Date.UTC(2028, 0, 1, 3), timezone: 'Asia/Shanghai', flexibilityMinutes: 15,
@@ -42,7 +43,11 @@ const hub = 'http://shared.test';
 function localClient(t, request, key, name) {
   const exchange = createExchangeClient({ url: hub, key, token: token(), name }, request);
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { tasks: exchange.tasks, exchange, clientName: name, request: async () => assert.fail('Called a model') });
+  const desk = new Desk(store, {
+    tasks: exchange.tasks, exchange, clientName: name,
+    desiredStatePath: tempDesiredStatePath(t),
+    request: async () => assert.fail('Called a model'),
+  });
   desk.saveProfile({ displayName: name, email: name.replace(/\s/g, '') + '@example.com' });
   const apiToken = token();
   const send = jsonRequest(createHttpServer(desk, { tasks: { token: apiToken, service: exchange.tasks }, exchange }));

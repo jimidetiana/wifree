@@ -72,8 +72,11 @@ test('通过 bin 符号链接启动 MCP 服务（npx 路径）', async () => {
   const { symlinkSync } = await import('node:fs');
   const tmp = mkdtempSync(join(tmpdir(), 'wifree-bin-link-'));
   try {
+    // 打包到临时目录（pack.mjs 会对临时产物 chmod +x），不依赖工作区源文件执行位。
+    const out = join(tmp, 'pkg');
+    execFileSync(process.execPath, [join(repo, 'pool-plugin/scripts/pack.mjs'), out], { stdio: 'pipe' });
     const link = join(tmp, 'wifree-pool-mcp');
-    symlinkSync(join(repo, 'pool-plugin/mcp-server.js'), link);
+    symlinkSync(join(out, 'mcp-server.js'), link);
     const replies = await new Promise((resolve, reject) => {
       const child = spawn(link, [], { stdio: ['pipe', 'pipe', 'pipe'] });
       let buf = '';

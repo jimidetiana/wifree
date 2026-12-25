@@ -20,7 +20,7 @@
     "start": "npm run start --workspace personal-agent",
     "exchange": "npm run start --workspace shared-backend",
     "test": "node --test",
-    "coverage": "node --test --experimental-test-coverage --test-coverage-include=personal-agent/server/**/*.js --test-coverage-include=shared-backend/server/**/*.js --test-coverage-include=shared/**/*.js",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=personal-agent/server/**/*.js --test-coverage-include=personal-agent/shared/**/*.js --test-coverage-include=personal-agent/client/**/*.js --test-coverage-include=shared-backend/server/**/*.js --test-coverage-include=shared/**/*.js --test-coverage-include=directory/**/*.js --test-coverage-include=pool-plugin/*.js --test-coverage-include=backend-shell/**/*.js --test-coverage-include=dev-panel/**/*.js",
     "pack:pool-plugin": "node pool-plugin/scripts/pack.mjs",
     "check:boundaries": "node scripts/check-module-boundaries.mjs",
     "test:module": "node scripts/run-module-tests.mjs"

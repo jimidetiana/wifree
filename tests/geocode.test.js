@@ -8,6 +8,7 @@ import {
   geocodeAddressText, parseAmapGeocode, parseNominatimGeocode,
 } from '../personal-agent/server/modules/delivery/index.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 // mock 外部地图服务：按 URL 区分高德 / Nominatim，不发真实请求。
 function mockRequest({ amap = null, nominatim = null, calls = [] } = {}) {
@@ -30,7 +31,7 @@ const nominatimOk = [{
 
 function app(t, request) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { env: {}, request });
+  const desk = new Desk(store, { env: {}, request, desiredStatePath: tempDesiredStatePath(t) });
   const http = jsonRequest(createHttpServer(desk, {}));
   t.after(() => store.close());
   async function call(path, { method = 'GET', body, status = 200 } = {}) {

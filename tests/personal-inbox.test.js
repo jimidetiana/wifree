@@ -12,12 +12,17 @@ import { defaultOutboxPath, readOutbox } from '../personal-agent/server/modules/
 import { buildShowcaseHtml, escapeHtml } from '../personal-agent/server/modules/showcase/index.js';
 import { classifyReconcile } from '../personal-agent/server/modules/reconcile/index.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const host = 'http://127.0.0.1:4173';
 
 function app(t, { env = {}, outboxPath, desiredStatePath, exchange } = {}) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { env, desiredStatePath, exchange });
+  const desk = new Desk(store, {
+    env,
+    desiredStatePath: desiredStatePath ?? tempDesiredStatePath(t),
+    exchange,
+  });
   const server = createHttpServer(desk, {
     outboxPath,
     agentEndpoint: { enabled: () => desk.agentEndpointEnabled() },
