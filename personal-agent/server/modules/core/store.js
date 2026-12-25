@@ -192,6 +192,42 @@ const schema = `
     updatedAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS negotiation_pending_by_thread ON negotiation_pending_messages(threadId, updatedAt);
+  -- 视频模块：个人端资产库为真相源，平台（抖音等）只是分发渠道。
+  -- 文件本体留在用户目录，库里只存路径引用；tags 为 JSON 数组。
+  CREATE TABLE IF NOT EXISTS videos (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    filePath TEXT NOT NULL DEFAULT '',
+    fileSize INTEGER,
+    durationSec REAL,
+    width INTEGER,
+    height INTEGER,
+    coverPath TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    transcript TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft',
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS videos_by_status ON videos(status, updatedAt DESC);
+  -- 一条视频可发多个平台；发布状态机 draft→previewed→confirmed→publishing→published/failed。
+  CREATE TABLE IF NOT EXISTS video_publications (
+    id TEXT PRIMARY KEY,
+    videoId TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    platform TEXT NOT NULL,
+    platformVideoId TEXT,
+    status TEXT NOT NULL DEFAULT 'draft',
+    titleOverride TEXT NOT NULL DEFAULT '',
+    tagsOverride TEXT,
+    publishedAt INTEGER,
+    lastError TEXT NOT NULL DEFAULT '',
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS video_publications_by_video ON video_publications(videoId, updatedAt DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS video_publications_platform_id
+    ON video_publications(platform, platformVideoId) WHERE platformVideoId IS NOT NULL;
 `;
 
 function privateStorage(key) {
@@ -211,6 +247,14 @@ function privateStorage(key) {
       return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8');
     },
   };
+}
+
+function asVideo(row) {
+  return row && { ...row, tags: JSON.parse(row.tags || '[]') };
+}
+
+function asVideoPublication(row) {
+  return row && { ...row, tagsOverride: row.tagsOverride == null ? null : JSON.parse(row.tagsOverride) };
 }
 
 function asSchedule(row) {
@@ -936,6 +980,70 @@ export function createStore(filename, key) {
     },
     deleteNegotiationPending(branchId) {
       return db.prepare('DELETE FROM negotiation_pending_messages WHERE branchId = ?').run(branchId).changes;
+    },
+    // ---- 视频资产库与平台发布记录 ----
+    insertVideo(video) {
+      return asVideo(db.prepare(`
+        INSERT INTO videos (id, title, description, filePath, fileSize, durationSec, width, height,
+          coverPath, tags, transcript, status, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+      `).get(video.id, video.title, video.description, video.filePath, video.fileSize ?? null,
+        video.durationSec ?? null, video.width ?? null, video.height ?? null, video.coverPath,
+        JSON.stringify(video.tags ?? []), video.transcript, video.status, video.createdAt, video.updatedAt));
+    },
+    video(id) {
+      return asVideo(db.prepare('SELECT * FROM videos WHERE id = ?').get(id));
+    },
+    videos({ status = null, limit = 200 } = {}) {
+      const rows = status
+        ? db.prepare('SELECT * FROM videos WHERE status = ? ORDER BY updatedAt DESC, rowid DESC LIMIT ?').all(status, limit)
+        : db.prepare('SELECT * FROM videos ORDER BY updatedAt DESC, rowid DESC LIMIT ?').all(limit);
+      return rows.map(asVideo);
+    },
+    updateVideo(id, video) {
+      return asVideo(db.prepare(`
+        UPDATE videos SET title = ?, description = ?, filePath = ?, fileSize = ?, durationSec = ?,
+          width = ?, height = ?, coverPath = ?, tags = ?, transcript = ?, status = ?, updatedAt = ?
+        WHERE id = ? RETURNING *
+      `).get(video.title, video.description, video.filePath, video.fileSize ?? null,
+        video.durationSec ?? null, video.width ?? null, video.height ?? null, video.coverPath,
+        JSON.stringify(video.tags ?? []), video.transcript, video.status, video.updatedAt, id));
+    },
+    deleteVideo(id) {
+      return db.prepare('DELETE FROM videos WHERE id = ?').run(id).changes;
+    },
+    insertVideoPublication(publication) {
+      return asVideoPublication(db.prepare(`
+        INSERT INTO video_publications (id, videoId, platform, platformVideoId, status,
+          titleOverride, tagsOverride, publishedAt, lastError, createdAt, updatedAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
+      `).get(publication.id, publication.videoId, publication.platform, publication.platformVideoId ?? null,
+        publication.status, publication.titleOverride ?? '',
+        publication.tagsOverride == null ? null : JSON.stringify(publication.tagsOverride),
+        publication.publishedAt ?? null, publication.lastError ?? '', publication.createdAt, publication.updatedAt));
+    },
+    videoPublication(id) {
+      return asVideoPublication(db.prepare('SELECT * FROM video_publications WHERE id = ?').get(id));
+    },
+    videoPublications(videoId) {
+      const rows = videoId
+        ? db.prepare('SELECT * FROM video_publications WHERE videoId = ? ORDER BY updatedAt DESC').all(videoId)
+        : db.prepare('SELECT * FROM video_publications ORDER BY updatedAt DESC LIMIT 200').all();
+      return rows.map(asVideoPublication);
+    },
+    videoPublicationByPlatform(platform, platformVideoId) {
+      return asVideoPublication(db.prepare(
+        'SELECT * FROM video_publications WHERE platform = ? AND platformVideoId = ?',
+      ).get(platform, platformVideoId));
+    },
+    updateVideoPublication(id, publication) {
+      return asVideoPublication(db.prepare(`
+        UPDATE video_publications SET platformVideoId = ?, status = ?, titleOverride = ?,
+          tagsOverride = ?, publishedAt = ?, lastError = ?, updatedAt = ?
+        WHERE id = ? RETURNING *
+      `).get(publication.platformVideoId ?? null, publication.status, publication.titleOverride ?? '',
+        publication.tagsOverride == null ? null : JSON.stringify(publication.tagsOverride),
+        publication.publishedAt ?? null, publication.lastError ?? '', publication.updatedAt, id));
     },
     appSetting(key) {
       return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;

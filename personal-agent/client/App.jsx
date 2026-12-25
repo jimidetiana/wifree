@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, CircleAlert, CircleCheck, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, Store, UserRound,
+  Bell, CircleAlert, CircleCheck, Clapperboard, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, Store, UserRound,
 } from 'lucide-react';
 import { api } from './modules/core/index.js';
 import { AgentInboxPage } from './modules/agent-inbox/index.js';
@@ -13,11 +13,13 @@ import { PublicationStatusDialog } from './modules/exchange/index.js';
 import { Button, SectionTabs, UnreadCount } from './modules/core/index.js';
 import { ChatPage, RunDialog } from './modules/workspace/index.js';
 import { ShopStorefront } from './modules/shop/index.js';
+import { VideosPage } from './modules/videos/index.js';
 
 const sections = [
   { id: 'chat', label: '对话', icon: MessageCircle },
   { id: 'personal', label: '我的', icon: UserRound },
   { id: 'shop', label: '店铺', icon: Store },
+  { id: 'videos', label: '视频', icon: Clapperboard },
   { id: 'pool', label: '池子', icon: Handshake },
   { id: 'settings', label: '设置', icon: Settings2 },
 ];
@@ -56,6 +58,7 @@ function readHash() {
     const tabs = sectionTabs[section];
     return { section, tab: tabs.find(({ id }) => id === tab)?.id ?? tabs[0].id };
   }
+  if (section === 'videos') return { section: 'videos' };
   return { section: 'chat', id: section === 'chat' && detail ? detail : null };
 }
 
@@ -255,6 +258,7 @@ function WorkstationApp() {
             agent={agent} exchangeEnabled={state.exchangeEnabled} {...common} />}
           {section === 'personal' && <PersonalPage key={tab} tab={tab} providers={state.providers} {...common} />}
           {section === 'shop' && <PersonalPage key={tab} tab={tab} section="shop" tabs={shopTabs} providers={state.providers} {...common} />}
+          {section === 'videos' && <VideosPage flash={flash} />}
           {section === 'pool' && <ExchangePage tab={tab} inbox={inbox} unread={unread}
             state={state} refresh={refresh} flash={flash}>
             <InboxPage state={state} openRun={openRun} {...common} />

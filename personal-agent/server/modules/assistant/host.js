@@ -11,6 +11,17 @@ export function createAssistantHost(deps, publish) {
     memorySave: (input) => deps.addMemory(input),
     memoryList: (options) => deps.listMemories(options ?? {}),
     memoryDelete: (id) => deps.deleteMemory(id),
+    listVideos: (options) => deps.listVideos(options),
+    getVideo: (id) => deps.getVideo(id),
+    addVideo: (input) => deps.addVideo(input),
+    updateVideo: (id, input) => deps.updateVideo(id, input),
+    deleteVideo: (id) => deps.deleteVideo(id),
+    videoPlatformStates: () => deps.videoPlatformStates(),
+    // 助手只到发布预览为止：确认与真发布是主人的对外动作，不进工具面。
+    previewVideoPublish: (videoId, input) => {
+      const publication = deps.createVideoPublication(videoId, input ?? {});
+      return deps.previewVideoPublication(publication.id);
+    },
     memoryContext: (prompt) => deps.memory.contextFor(prompt),
     memoryCounts: () => deps.memory.counts(),
     addresses: () => deps.addresses(),

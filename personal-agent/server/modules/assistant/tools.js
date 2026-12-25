@@ -32,6 +32,10 @@ export const ASSISTANT_TOOLS = [
   { name: 'settings_overview', write: false, desc: '设置概览：模型连接/Agent/定时任务/通知（不含密钥原文）', args: '{}' },
   { name: 'memory_search', write: false, desc: '搜长期记忆（偏好/决定/关系/待办/禁忌/事实）', args: '{"query":"香菜","limit":5}' },
   { name: 'memory_list', write: false, desc: '列长期记忆，可按 category 过滤', args: '{"category":"preference"}' },
+  { name: 'list_videos', write: false, desc: '列本地视频库，可按 q 关键词/tag 标签/status 状态过滤（播放量等平台数据未开放，不要编造）', args: '{"q":"旅行","tag":"杭州"}' },
+  { name: 'get_video', write: false, desc: '单条视频详情（含各平台发布状态）', args: '{"id":"..."}' },
+  { name: 'video_platforms', write: false, desc: '只读查看抖音 CLI 安装进度、版本、失败原因、连接状态与授权过期时间。安装须主人在视频页确认', args: '{}' },
+  { name: 'preview_video_publish', write: false, desc: '生成视频发布预览（文案+命令，dry-run 不写入）；真发布须主人本人在视频页确认，你不能直接发布', args: '{"videoId":"...","platform":"douyin"}' },
   // ---- 写 ----
   { name: 'update_profile', write: true, desc: '更新个人信息（只改传入字段）', args: '{"displayName":"称呼","phone":"...","email":"..."}' },
   { name: 'save_address', write: true, desc: '新增/修改常用地址（带id为修改）', args: '{"label":"家","addressText":"...","lat":30.2,"lng":120.1,"crs":"gcj02"}' },
@@ -52,6 +56,9 @@ export const ASSISTANT_TOOLS = [
   { name: 'set_directory_config', write: true, desc: '修改目录地址（默认目录可改；url保存，reset=true恢复默认）', args: '{"url":"https://dir.example.com"}' },
   { name: 'register_pool_to_directory', write: true, desc: '向目录注册公开池元数据（私有池不注册；结果不含令牌）', args: '{"name":"池名","url":"https://pool.example.com","description":"","region":"","category":"","access":"open","operatorContact":""}' },
   { name: 'unregister_pool_from_directory', write: true, danger: true, desc: '从目录注销已注册池子（需confirm=true）', args: '{"id":"...","confirm":true}' },
+  { name: 'add_video', write: true, desc: '登记一条本地视频（title必填，filePath本地路径，tags标签数组）', args: '{"title":"...","filePath":"/path/a.mp4","tags":["杭州"]}' },
+  { name: 'update_video', write: true, desc: '修改视频元数据（只改传入字段）', args: '{"id":"...","title":"新标题","tags":["旅行"]}' },
+  { name: 'delete_video', write: true, danger: true, desc: '删除本地视频记录（不删平台作品；需主人确认 confirm=true）', args: '{"id":"...","confirm":true}' },
 ];
 
 const toolByName = new Map(ASSISTANT_TOOLS.map((tool) => [tool.name, tool]));
@@ -172,6 +179,16 @@ export async function executeAssistantTool(host, name, rawArgs, limits = { write
     case 'memory_save': return host.memorySave({ ...args, source: 'chat' });
     case 'memory_delete': return host.memoryDelete(field(args.id, '记忆编号', 64, { required: true }));
     case 'negotiate': return host.negotiate(args);
+    case 'list_videos': return host.listVideos({ q: args.q, tag: args.tag, status: args.status });
+    case 'get_video': return host.getVideo(field(args.id, '视频编号', 64, { required: true }));
+    case 'video_platforms': return host.videoPlatformStates();
+    case 'preview_video_publish': return host.previewVideoPublish(
+      field(args.videoId, '视频编号', 64, { required: true }),
+      { platform: args.platform, titleOverride: args.titleOverride, tagsOverride: args.tagsOverride },
+    );
+    case 'add_video': return host.addVideo(args);
+    case 'update_video': return host.updateVideo(field(args.id, '视频编号', 64, { required: true }), args);
+    case 'delete_video': return host.deleteVideo(field(args.id, '视频编号', 64, { required: true }));
     default: throw new InputError('未知工具：' + name);
   }
 }

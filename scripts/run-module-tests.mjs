@@ -15,6 +15,7 @@ export const moduleTests = {
   'dev-panel': ['tests/dev-panel.test.js'],
   markdown: ['tests/markdown.test.js'],
   memory: ['tests/memory.test.js'],
+  videos: ['tests/videos.test.js', 'tests/douyin-installer.test.js'],
   negotiation: ['tests/negotiation.test.js'],
   pools: ['tests/pools.test.js', 'tests/pool-unified.test.js', 'tests/directory-workstation.test.js', 'tests/publication-pool-association.test.js'],
   profile: ['tests/assistant-tools.test.js'],

@@ -24,6 +24,7 @@ import { normalizeProfile, parseProfile, profileContacts } from './modules/profi
 import { createMemory } from './modules/memory/index.js';
 import { normalizeContactCard, replyChannelFromContacts } from '@wifree/shared/pool-summary.js';
 import { createNegotiationService } from './modules/negotiation/index.js';
+import { createVideosService } from './modules/videos/index.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
@@ -59,7 +60,10 @@ export class Desk {
   #negotiation = null;
   #clientName;
 
-  constructor(store, { clock = Date.now, request = fetch, tasks, exchange, desiredStatePath, env = process.env, clientName: name } = {}) {
+  constructor(store, {
+    clock = Date.now, request = fetch, tasks, exchange, desiredStatePath, env = process.env,
+    clientName: name, dataDir, videoAdapters, videoInstallers, videoConfigDir, videoQrTempDir,
+  } = {}) {
     this.store = store;
     this.clock = clock;
     this.request = request;
@@ -69,6 +73,10 @@ export class Desk {
     this.desiredStatePath = desiredStatePath ?? defaultDesiredStatePath(env);
     this.env = env;
     this.memory = createMemory(store, clock);
+    this.videos = createVideosService({
+      store, clock, env, dataDir, request, adapters: videoAdapters, installers: videoInstallers,
+      configDir: videoConfigDir, qrTempDir: videoQrTempDir,
+    });
     this.devPages = createDevPagesService({ store, clock, request });
     this.poolsService = createPoolsService({
       store, clock, request, env,
@@ -345,6 +353,24 @@ export class Desk {
     return this.memory.remove(id);
   }
 
+  // 视频模块：本地资产库为真相源，平台是分发渠道；发布须预览→主人确认→执行。
+  listVideos(options) { return this.videos.listVideos(options ?? {}); }
+  getVideo(id) { return this.videos.getVideo(id); }
+  addVideo(input) { return this.videos.addVideo(input ?? {}); }
+  updateVideo(id, input) { return this.videos.updateVideo(id, input ?? {}); }
+  deleteVideo(id) { return this.videos.deleteVideo(id); }
+  videoPlatformStates() { return this.videos.platformStates(); }
+  installVideoPlatform(platform, body) { return this.videos.installPlatform(platform, body); }
+  videoPlatformInstallStatus(platform) { return this.videos.platformInstallStatus(platform); }
+  beginVideoPlatformLogin(platform) { return this.videos.beginPlatformLogin(platform); }
+  videoPlatformLoginStatus(platform) { return this.videos.platformLoginStatus(platform); }
+  logoutVideoPlatform(platform) { return this.videos.logoutPlatform(platform); }
+  createVideoPublication(videoId, input) { return this.videos.createPublication(videoId, input ?? {}); }
+  previewVideoPublication(id) { return this.videos.previewPublication(id); }
+  confirmVideoPublication(id) { return this.videos.confirmPublication(id); }
+  publishVideoPublication(id) { return this.videos.publishPublication(id); }
+  syncVideoPlatform(platform, options) { return this.videos.syncPlatform(platform, options ?? {}); }
+
   showcaseInfo() {
     const items = this.allPersonalItems();
     const profile = this.profile();
@@ -378,6 +404,14 @@ export class Desk {
       addMemory: (input) => desk.addMemory(input),
       listMemories: (options) => desk.listMemories(options),
       deleteMemory: (id) => desk.deleteMemory(id),
+      listVideos: (options) => desk.listVideos(options),
+      getVideo: (id) => desk.getVideo(id),
+      addVideo: (input) => desk.addVideo(input),
+      updateVideo: (id, input) => desk.updateVideo(id, input),
+      deleteVideo: (id) => desk.deleteVideo(id),
+      videoPlatformStates: () => desk.videoPlatformStates(),
+      createVideoPublication: (videoId, input) => desk.createVideoPublication(videoId, input),
+      previewVideoPublication: (id) => desk.previewVideoPublication(id),
       memory: {
         contextFor: (prompt) => desk.memory.contextFor(prompt),
         counts: () => desk.memory.counts(),
