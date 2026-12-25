@@ -48,6 +48,12 @@
           "description": "智能体地址（工作站 /agent 端点）",
           "isRequired": false,
           "isSecret": false
+        },
+        {
+          "name": "WIFREE_DIRECTORY_URL",
+          "description": "公开池目录地址（可选，默认使用 WiFree 默认目录，设为 off 禁用目录发现）",
+          "isRequired": false,
+          "isSecret": false
         }
       ],
       "identifier": "wifree-pool-plugin",
@@ -57,7 +63,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "0.3.2"
+      "version": "0.4.0"
     }
   ],
   "repository": {
@@ -66,6 +72,6 @@
     "url": "https://github.com/jimidetiana/wifree"
   },
   "title": "WiFree 共享池",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "websiteUrl": "https://github.com/jimidetiana/wifree"
 }

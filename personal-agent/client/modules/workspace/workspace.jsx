@@ -6,6 +6,7 @@ import { api } from '../core/index.js';
 import { useAction } from '../core/index.js';
 import { PersonalEditor } from '../personal/index.js';
 import { AgentMark, Button, EmptyState, IconButton, Modal, Notice, PageHeader, Status, dateLabel, timingLabel } from '../core/index.js';
+import { renderMarkdown } from './markdown.js';
 
 const draftIcons = { needs: ClipboardList, services: HandHelping, products: Package, skills: Award };
 
@@ -121,7 +122,7 @@ function AgentWorkspace({ agent, provider, schedules, edit, refresh, flash, open
                   <div>
                     <div className="message-byline"><strong>{agent.name}</strong><time>{dateLabel(run.createdAt)}</time></div>
                     {run.status === 'running' ? <p className="muted">{isExchange(run.prompt) ? '正在处理对接请求…' : '正在等待模型响应…'}</p>
-                      : run.error ? <Notice message={run.error} /> : <div className="text-output">{run.output}</div>}
+                      : run.error ? <Notice message={run.error} /> : <div className="text-output">{renderMarkdown(run.output)}</div>}
                     {run.id === latest?.id && run.status === 'failed' && canSend(run.prompt) && (
                       <Button className="chat-turn-action" icon={RotateCcw} variant="secondary" disabled={sending}
                         onClick={() => void send(run.prompt)}>重试</Button>
@@ -271,7 +272,7 @@ export function RunDialog({ id, onClose }) {
             <h3>指令</h3><div className="text-output output-box">{run.prompt}</div>
             <div className="output-heading"><h3>执行结果</h3>{run.output && <IconButton icon={Copy} label={copied ? '已复制' : '复制结果'} onClick={copy} />}</div>
             {run.error ? <Notice message={run.error} />
-              : <div className="text-output output-box">{run.output ?? '正在等待模型响应…'}</div>}
+              : <div className="text-output output-box">{run.output != null ? renderMarkdown(run.output) : '正在等待模型响应…'}</div>}
           </>
         ) : !error && <p className="muted">正在读取运行记录…</p>}
       </div>

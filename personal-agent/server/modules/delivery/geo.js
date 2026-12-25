@@ -3,7 +3,9 @@
 // 坐标系：GCJ-02（国内地图选点）与 WGS84（手机定位）都带 crs 存储标记，
 // 进入距离计算前统一换算到 WGS84；中国境外 GCJ-02 不偏移。
 import { InputError } from '@wifree/shared/validation.js';
-import { publicLocation } from '@wifree/shared/spacetime.js';
+import { haversineKm, publicLocation } from '@wifree/shared/spacetime.js';
+
+export { haversineKm };
 
 const PI = Math.PI;
 // 标准 GCJ-02 算法常数（WGS84 -> GCJ-02 正向偏移）。
@@ -67,14 +69,6 @@ export function gcj02ToWgs84(lat, lng) {
     if (Math.abs(dLat) < 1e-10 && Math.abs(dLng) < 1e-10) break;
   }
   return { lat: wgsLat, lng: wgsLng };
-}
-
-// 球面距离（公里），WGS84 经纬度。
-export function haversineKm(lat1, lng1, lat2, lng2) {
-  const radians = (degrees) => degrees * PI / 180;
-  const distance = Math.sin(radians(lat2 - lat1) / 2) ** 2
-    + Math.cos(radians(lat1)) * Math.cos(radians(lat2)) * Math.sin(radians(lng2 - lng1) / 2) ** 2;
-  return 2 * 6371.0088 * Math.asin(Math.sqrt(Math.min(1, distance)));
 }
 
 export function normalizeCrs(value) {

@@ -143,7 +143,7 @@ async function executePublication({ kind, draft, selectedId }, publish) {
 
 function recentMessages(messages, system) {
   const latest = messages.at(-1);
-  let remaining = Math.max(0, 8000 - system.length - latest.content.length);
+  let remaining = Math.max(0, 12000 - system.length - latest.content.length);
   const result = [latest];
   for (let index = messages.length - 3; index >= 0 && remaining > 0; index -= 2) {
     const user = messages[index];

@@ -31,3 +31,13 @@ COPY personal-agent/server/ ./personal-agent/server/
 COPY personal-agent/shared/ ./personal-agent/shared/
 COPY --from=build /app/personal-agent/dist/ ./personal-agent/dist/
 CMD ["node", "personal-agent/server/index.js"]
+
+# directory 零第三方依赖，独立于 npm workspaces，不触发 npm ci，避免破坏现有锁文件与镜像构建
+FROM node:24-bookworm-slim AS directory
+WORKDIR /app
+ENV NODE_ENV=production
+RUN install -d -o node -g node -m 0700 /var/lib/wifree/data
+COPY --chown=node:node directory/ ./directory/
+RUN chmod -R a+rX /app/directory
+USER node
+CMD ["node", "directory/server.js"]

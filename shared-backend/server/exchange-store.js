@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { sanitizeCard, sanitizeSummary } from '@wifree/shared/pool-summary.js';
+import { poolRules, sanitizeCard, sanitizeSummary } from '@wifree/shared/pool-summary.js';
 
 const schema = `
   PRAGMA journal_mode = WAL;
@@ -141,7 +141,8 @@ export function createExchangeStore(filename, clock = Date.now) {
     },
     // ---- 池协议 v2：摘要 + 容量闸门（旧 contacts/messages 保留兼容）----
     v2: (() => {
-      const lockTimeoutMs = 72 * 3600 * 1000;
+      const { lockTimeoutHours, pendingInviteLimit } = poolRules();
+      const lockTimeoutMs = lockTimeoutHours * 3600 * 1000;
       const viewPub = (row, revealContacts = false) => row && {
         id: row.id, status: row.status, summary: sanitizeSummary(JSON.parse(row.summaryJson), revealContacts),
         capacity: { mode: row.capacityMode, total: row.capacityTotal, remaining: row.capacityRemaining },
@@ -283,7 +284,7 @@ export function createExchangeStore(filename, clock = Date.now) {
           if (existing) return { created: false, invite: viewInvite(existing, true) };
           const pending = db.prepare("SELECT COUNT(*) AS n FROM invites_v2 WHERE publicationId=? AND status='pending'")
             .get(publicationId).n;
-          if (pending >= 8) return { error: 'invite_full' };
+          if (pending >= pendingInviteLimit) return { error: 'invite_full' };
           const row = db.prepare(`INSERT INTO invites_v2
             (id, publicationId, publisherId, requesterId, cardJson, message, status, createdAt, updatedAt)
             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`)
@@ -307,23 +308,7 @@ export function createExchangeStore(filename, clock = Date.now) {
           const received = db.prepare('SELECT * FROM invites_v2 WHERE publisherId=? ORDER BY sequence DESC LIMIT 50')
             .all(actorId).map((row) => viewInvite(row, true));
           const sent = db.prepare('SELECT * FROM invites_v2 WHERE requesterId=? ORDER BY sequence DESC LIMIT 50')
-            .all(actorId).map((row) => {
-              const invite = viewInvite(row, true);
-              const pub = getPub(row.publicationId);
-              if (pub) {
-                const summary = JSON.parse(pub.summaryJson);
-                const all = summary.publisher?.contacts ?? [];
-                // 协商通道：邀请成立即互换智能体/网站地址（谈判直连用）；
-                // 邮箱等原文仍选定后才互换，公开摘要只标类型不变。
-                invite.counterpart = {
-                  name: summary.publisher?.name,
-                  contacts: row.status === 'selected'
-                    ? all : all.filter((c) => c.type === 'agent' || c.type === 'website'),
-                  contactTypes: summary.publisher?.contactTypes ?? [],
-                };
-              }
-              return invite;
-            });
+            .all(actorId).map((row) => viewInvite(row, true));
           const mine = this.mine(actorId);
           return {
             receivedInvites: received, sentInvites: sent, myPublications: mine,

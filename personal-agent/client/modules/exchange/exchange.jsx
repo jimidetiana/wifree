@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, Handshake, Mail, Search, Send } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, Handshake, Mail, Search, Send } from 'lucide-react';
 import { exchangeMessageLimit } from '@wifree/shared/exchange.js';
 import { formatCents, personalModules } from '@wifree/shared/personal.js';
 import { formatSpacetimeWindow, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
@@ -38,10 +38,18 @@ function publicationQuery(form) {
   return query.toString();
 }
 
+const publicationTypes = [
+  { value: '', label: '全部' },
+  { value: 'needs', label: '需求' },
+  { value: 'abilities', label: '能力' },
+  { value: 'products', label: '商品' },
+];
+
 function PublicationsPanel({ self, contacts, invite, openContact }) {
   const [type, setType] = useState('');
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
+  const [spacetimeOpen, setSpacetimeOpen] = useState(false);
   const kinds = type === 'abilities' ? ['skills', 'services'] : [type];
   const existing = new Map(contacts.filter((c) => c.direction === 'sent' || c.requester.id === self.id)
     .map((contact) => [contact.publicationId, contact]));
@@ -64,29 +72,54 @@ function PublicationsPanel({ self, contacts, invite, openContact }) {
             <Search size={17} aria-hidden="true" />
             <input type="search" name="q" aria-label="搜索共享条目" placeholder="搜索需求、能力或商品" maxLength={200} />
           </label>
-          <select name="type" aria-label="共享条目类型" value={type} onChange={(event) => setType(event.target.value)}>
-            <option value="">全部类型</option>
-            <option value="needs">需求</option>
-            <option value="abilities">能力</option>
-            <option value="products">商品</option>
-          </select>
+          <div className="exchange-type-group" role="group" aria-label="共享条目类型">
+            {publicationTypes.map((item) => (
+              <button
+                key={item.value || 'all'}
+                type="button"
+                className={'exchange-type-pill' + (type === item.value ? ' active' : '')}
+                aria-pressed={type === item.value}
+                onClick={() => setType(item.value)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
           <Button type="submit" variant="secondary">筛选</Button>
+          <Button
+            type="button"
+            variant="secondary"
+            className={'exchange-spacetime-toggle' + (spacetimeOpen ? ' open' : '')}
+            aria-expanded={spacetimeOpen}
+            aria-controls="exchange-spacetime-panel"
+            onClick={() => setSpacetimeOpen((open) => !open)}
+          >
+            时空筛选
+            <ChevronDown size={15} aria-hidden="true" />
+          </Button>
         </div>
-        <details className="form-disclosure" onInvalidCapture={(event) => { event.currentTarget.open = true; }}>
-          <summary>时空筛选</summary>
-          <div className="fields">
+        <div
+          id="exchange-spacetime-panel"
+          className="exchange-spacetime"
+          hidden={!spacetimeOpen}
+          onInvalidCapture={(event) => {
+            event.currentTarget.hidden = false;
+            setSpacetimeOpen(true);
+          }}
+        >
+          <div className="exchange-spacetime-head">
             <p className="field-hint">时间按本机时区填写，可只填一端。按距离筛选时须同时填写经纬度和半径。</p>
-            <div className="field-grid spacetime-grid">
-              <Field label="起始时间"><input name="from" type="datetime-local" step="any" /></Field>
-              <Field label="结束时间"><input name="to" type="datetime-local" step="any" /></Field>
-              <Field label="区域编码前缀"><input name="region" inputMode="numeric" pattern="[0-9]{2,12}" maxLength={12} placeholder="例如 3301" /></Field>
-              <Field label="纬度"><input name="lat" type="number" min={-90} max={90} step="any" /></Field>
-              <Field label="经度"><input name="lng" type="number" min={-180} max={180} step="any" /></Field>
-              <Field label="半径（公里）"><input name="radiusKm" type="number" min={0.1} max={500} step="any" /></Field>
-            </div>
             <Button className="exchange-reset" type="reset" variant="quiet">重置筛选</Button>
           </div>
-        </details>
+          <div className="field-grid spacetime-grid">
+            <Field label="起始时间"><input name="from" type="datetime-local" step="any" /></Field>
+            <Field label="结束时间"><input name="to" type="datetime-local" step="any" /></Field>
+            <Field label="区域编码前缀"><input name="region" inputMode="numeric" pattern="[0-9]{2,12}" maxLength={12} placeholder="例如 3301" /></Field>
+            <Field label="纬度"><input name="lat" type="number" min={-90} max={90} step="any" /></Field>
+            <Field label="经度"><input name="lng" type="number" min={-180} max={180} step="any" /></Field>
+            <Field label="半径（公里）"><input name="radiusKm" type="number" min={0.1} max={500} step="any" /></Field>
+          </div>
+        </div>
         <Notice message={error} />
       </form>
       {kinds.map((kind) => <PublicationResults key={kind + ':' + query} {...{ kind, query, self, existing, invite, openContact }}

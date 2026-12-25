@@ -3,31 +3,31 @@ import { exchangeCommand } from '@wifree/shared/exchange.js';
 import { publicationIdPattern } from '@wifree/shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
 import { DEFAULT_ASSISTANT_PROMPT, runChat } from './modules/chat/index.js';
-import { createEmbeddedPoolPlugin } from './modules/exchange/index.js';
-import { runExchangeCommand } from './modules/exchange/index.js';
+import { createEmbeddedPoolPlugin, createPoolService, runExchangeCommand } from './modules/exchange/index.js';
 import {
-  normalizePoolUrl, parsePools, poolKeyCipher, poolMetadata, poolTokenCipher, probePool as probePoolHealth, publicPool,
+  canonicalPoolUrl, fetchDirectoryPools, normalizeDirectoryUrl, normalizePoolUrl,
+  parseDirectoryRegistrations, parsePools, poolKeyCipher, poolMetadata, poolTokenCipher,
+  probePool as probePoolHealth, publicDirectoryRegistration, publicPool,
+  registerPoolInDirectory, resolveDefaultDirectoryUrl, unregisterPoolInDirectory,
 } from './modules/pools/index.js';
 import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
 import { callProvider, normalizeProvider } from './modules/providers/index.js';
 import { checkPersonalPublications, publishPersonal, statusAfterPublicationExpires, summarizePublication } from './modules/publications/index.js';
 import { nextOccurrence, normalizeTiming } from './modules/schedules/index.js';
 import { normalizeWebhook, sendWebhook } from './modules/schedules/index.js';
-import { field, InputError } from '@wifree/shared/validation.js';
+import { field, InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { buildShowcaseHtml, showcaseFilename } from './modules/showcase/index.js';
 import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './modules/reconcile/index.js';
 import {
-  appendShopOrder, buildShopHtml, buildShopOrder, copySuggestion, normalizeShop, parseShop,
+  appendShopOrder, buildNegotiationOrderDraft, buildShopHtml, buildShopOrder, copySuggestion, normalizeShop, parseShop,
   parseShopOrders, shopFilename, transitionShopOrder, transitionShopPayment,
 } from './modules/shop/index.js';
 import {
   geocodeAddressText, normalizeAddress, parseAddresses, parseGeocodeCache, withGeocodeCache,
 } from './modules/delivery/index.js';
-import { judgeDirectedContact, pointToWgs84 } from './modules/delivery/index.js';
-import {
-  buildDevMessages, devLimits, devPageFilename, devProjectDetail, devProjectSummary,
-  extractDevHtml, normalizeDevName, normalizeDevPrompt, parseDevPages, validateDevHtml,
-} from './modules/dev-pages/index.js';
+import { judgeDirectedContact } from './modules/delivery/index.js';
+import { createAssistantHost } from './modules/assistant/index.js';
+import { createDevPagesService } from './modules/dev-pages/index.js';
 import { normalizeProfile, parseProfile, profileContacts } from './modules/profile/index.js';
 import { createMemory } from './modules/memory/index.js';
 import { normalizeContactCard } from '@wifree/shared/pool-summary.js';
@@ -36,6 +36,7 @@ import { createNegotiationService } from './modules/negotiation/index.js';
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
 const publicationCheckIntervalMs = 30_000;
+const poolHealthTtlMs = 60_000;
 const personalKinds = ['needs', 'skills', 'services', 'products'];
 
 function requiredItem(item, label) {
@@ -77,6 +78,7 @@ export class Desk {
     this.desiredStatePath = desiredStatePath ?? defaultDesiredStatePath(env);
     this.env = env;
     this.memory = createMemory(store, clock);
+    this.devPages = createDevPagesService({ store, clock, request });
   }
 
   // 当前选中且有密钥的池子优先；没有手动选池时回退到环境变量注入的客户端。
@@ -233,35 +235,12 @@ export class Desk {
       // 成交生成订单草稿/约定单：进既有订单流（待确认→…），金额=成交价，
       // 备注标明协商来源；付款仍走收款码直达，协商层不碰资金。
       createOrderDraft: (branch, agreedPriceCents) => {
-        const now = desk.clock();
-        const id = randomUUID();
-        const order = {
-          id,
-          code: id.replace(/-/g, '').slice(0, 8).toUpperCase(),
-          status: 'pending',
-          source: 'negotiation',
-          negotiation: { threadId: branch.threadId, branchId: branch.branchId },
-          items: [{
-            kind: 'products', itemId: branch.threadId, title: branch.title || '协商成交',
-            unit: '', unitPriceCents: agreedPriceCents, quantity: 1,
-            subtotalCents: agreedPriceCents,
-          }],
-          customer: { name: branch.peerName || '协商对方', contact: '' },
-          fulfillment: 'delivery',
-          addressText: '',
-          point: null,
-          note: '需求协商成交自动生成订单草稿（' + branch.title + '），请核对配送与付款。',
-          knownGoodsCents: agreedPriceCents ?? 0,
-          hasUnpriced: agreedPriceCents == null,
-          delivery: { status: 'pending_manual', feeCents: null, distanceKm: null, tierMaxKm: null },
-          totalCents: null,
-          paymentStatus: 'unpaid',
-          claimedPaidAt: null,
-          paidAt: null,
+        const order = buildNegotiationOrderDraft({
+          branch,
+          agreedPriceCents,
           paymentNote: desk.shop().paymentNote ?? '',
-          createdAt: now,
-          updatedAt: now,
-        };
+          now: desk.clock(),
+        });
         desk.#saveShopOrders(appendShopOrder(desk.shopOrders(), order));
         return order;
       },
@@ -360,18 +339,20 @@ export class Desk {
     };
   }
 
-  // 助手工具宿主：把各数据域操作收拢成一个接口给 assistant 模块执行器。
+  // 助手工具宿主：委托给 assistant 模块的 createAssistantHost。
   assistantHost(publish) {
     const desk = this;
-    return {
+    return createAssistantHost({
       profile: () => desk.profile(),
       saveProfile: (input) => desk.saveProfile(input),
-      memorySearch: (query, options) => desk.searchMemory(query, options),
-      memorySave: (input) => desk.addMemory(input),
-      memoryList: (options) => desk.listMemories(options ?? {}),
-      memoryDelete: (id) => desk.deleteMemory(id),
-      memoryContext: (prompt) => desk.memory.contextFor(prompt),
-      memoryCounts: () => desk.memory.counts(),
+      searchMemory: (query, options) => desk.searchMemory(query, options),
+      addMemory: (input) => desk.addMemory(input),
+      listMemories: (options) => desk.listMemories(options),
+      deleteMemory: (id) => desk.deleteMemory(id),
+      memory: {
+        contextFor: (prompt) => desk.memory.contextFor(prompt),
+        counts: () => desk.memory.counts(),
+      },
       addresses: () => desk.addresses(),
       saveAddress: (input, id) => desk.saveAddress(input, id),
       deleteAddress: (id) => desk.deleteAddress(id),
@@ -385,76 +366,26 @@ export class Desk {
       shopOrders: () => desk.shopOrders(),
       updateShopOrder: (id, input) => desk.updateShopOrder(id, input),
       listPools: () => desk.listPools(),
+      directoryConfig: () => desk.directoryConfig(),
+      saveDirectoryConfig: (input) => desk.saveDirectoryConfig(input),
+      resetDirectoryConfig: () => desk.resetDirectoryConfig(),
+      discoverPools: (filters) => desk.discoverPools(filters),
+      registerPoolToDirectory: (input) => desk.registerPoolToDirectory(input),
+      listDirectoryRegistrations: () => desk.listDirectoryRegistrations(),
+      unregisterFromDirectory: (id) => desk.unregisterFromDirectory(id),
       judgeDelivery: (args) => desk.judgeDelivery(args),
       agentInbox: () => desk.agentInbox(),
       readAgentMessage: (id) => desk.readAgentMessage(id),
       listDevPages: () => desk.listDevPages(),
-      getDevPage: (id) => {
-        const { versions, ...detail } = desk.getDevPage(id);
-        return { ...detail, versions: versions.map(({ html, ...version }) => version) };
-      },
+      getDevPage: (id) => desk.getDevPage(id),
       showcaseInfo: () => desk.showcaseInfo(),
       settingsOverview: () => desk.settingsOverview(),
-      publishItem: async (kind, id) => {
-        // 助手建条目时只写地址不写经纬度：发布前自动解析坐标回填，
-        // 不让模型编造坐标（2026-12-23 实测模型自编经纬度）。
-        const item = desk.getPersonal(kind, id);
-        const location = item.details?.spacetime?.location;
-        if (location?.addressText && location.latitude == null && location.mode !== 'online') {
-          const resolved = await desk.#tryGeocode(location.addressText);
-          if (resolved) {
-            const point = pointToWgs84({ lat: resolved.lat, lng: resolved.lng, crs: resolved.crs });
-            desk.savePersonal(kind, {
-              ...item,
-              details: {
-                ...item.details,
-                spacetime: {
-                  ...item.details.spacetime,
-                  location: { ...location, latitude: point.lat, longitude: point.lng },
-                },
-              },
-            }, id);
-          }
-        }
-        return publish({ kind, id });
-      },
-      // 个人 agent 池工具全部经内嵌池插件核心，与外部 agent 同一协议。
-      poolMyPublications: () => desk.#requirePoolPlugin().myPublications(),
-      poolInbox: () => desk.#requirePoolPlugin().inbox(),
-      poolSearch: (args) => desk.#requirePoolPlugin().search({
-        q: args.q, kind: args.kind, category: args.category, cursor: args.cursor,
-        limit: Math.min(Math.max(Number(args.limit) || 5, 1), 20),
-      }),
-      poolManage: (args) => {
-        const action = field(args.action, '操作', 20, { required: true });
-        if (!['withdraw', 'complete', 'reopen', 'select', 'decline'].includes(action)) {
-          throw new InputError('action 应为 withdraw、complete、reopen、select 或 decline。');
-        }
-        return desk.#requirePoolPlugin().myPublications({
-          action,
-          publicationId: field(args.publicationId, '发布编号', 64, { required: true }),
-          ...(action === 'select' || action === 'decline'
-            ? { inviteId: field(args.inviteId, '邀请编号', 64, { required: true }) } : {}),
-        });
-      },
       negotiate: (args) => desk.negotiate(args),
-      poolInvite: (args) => {
-        const profile = desk.profile();
-        const card = normalizeContactCard({
-          name: desk.poolIdentityName(),
-          profileUrl: profile.website || undefined,
-          contacts: desk.poolContacts(profile),
-          intro: profile.bio,
-          areaLabel: profile.region,
-          ...(args.card ?? {}),
-        });
-        return desk.#requirePoolPlugin().invite({
-          publicationId: field(args.publicationId, '发布编号', 64, { required: true }),
-          card,
-          message: field(args.message, '来意', 500),
-        });
-      },
-    };
+      poolIdentityName: () => desk.poolIdentityName(),
+      poolContacts: (profile) => desk.poolContacts(profile),
+      tryGeocode: (text) => desk.#tryGeocode(text),
+      requirePoolPlugin: () => desk.#requirePoolPlugin(),
+    }, publish);
   }
 
   listPersonal(kind) {
@@ -488,7 +419,7 @@ export class Desk {
     if (typeof solved !== 'boolean') throw new InputError('请选择已解决或未解决。');
     const item = requiredItem(this.store.setPersonalSolved(kind, id, solved), '记录');
     const publicationId = item.publicationTaskId;
-    const plugin = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(publicationId ?? '')
+    const plugin = uuidPattern.test(publicationId ?? '')
       ? this.poolPlugin() : null;
     if (!plugin) return item;
     try {
@@ -607,6 +538,38 @@ export class Desk {
     return { pools: pools.map((pool) => publicPool(pool, currentPoolId)), currentPoolId };
   }
 
+  // 列表接口前按 TTL 复探：health 缺失或 checkedAt 超过 60 秒时并行重探并写回，
+  // 探活失败同样更新 checkedAt，避免每次打开列表都触发 5 秒超时。
+  async listPoolsFresh() {
+    const pools = this.#pools();
+    const now = this.clock();
+    const stale = pools.filter((pool) =>
+      !pool.health || !Number.isFinite(pool.health.checkedAt) || now - pool.health.checkedAt > poolHealthTtlMs);
+    if (stale.length > 0) {
+      const probed = await Promise.all(stale.map(async (pool) => {
+        let health;
+        try {
+          health = await probePoolHealth(pool.url, this.request);
+        } catch {
+          health = { reachable: false, error: '无法连接到池子。' };
+        }
+        return [pool.id, { verified: health.reachable === true, health: { ...health, checkedAt: this.clock() } }];
+      }));
+      const updates = new Map(probed);
+      const latest = this.#pools();
+      let changed = false;
+      const merged = latest.map((pool) => {
+        const update = updates.get(pool.id);
+        if (!update) return pool;
+        if (Number.isFinite(pool.health?.checkedAt) && pool.health.checkedAt >= update.health.checkedAt) return pool;
+        changed = true;
+        return { ...pool, verified: update.verified, health: update.health };
+      });
+      if (changed) this.#savePools(merged);
+    }
+    return this.listPools();
+  }
+
   // 探活：只请求公开的 GET /api/tasks/health，不带任何凭据。
   async probePool(url) {
     return probePoolHealth(url, this.request);
@@ -621,6 +584,13 @@ export class Desk {
     const url = normalizePoolUrl(body.url ?? previous?.url);
     const { name, visibility, access } = poolMetadata(body, previous, url);
     const keyCipher = poolKeyCipher(body, previous, this.store.encryptSecret);
+    if (!previous) {
+      const targetUrl = canonicalPoolUrl(url.toString());
+      const existing = pools.find((pool) => canonicalPoolUrl(pool.url) === targetUrl);
+      if (existing) {
+        return { ...publicPool(existing, this.#storedCurrentPoolId()), alreadyJoined: true };
+      }
+    }
     const tokenCipher = poolTokenCipher(previous, this.store.encryptSecret);
     const now = this.clock();
     const health = await probePoolHealth(url.toString(), this.request);
@@ -636,13 +606,89 @@ export class Desk {
     if (previous) pools[index] = entry;
     else pools.push(entry);
     this.#savePools(pools);
-    this.#poolPlugins.delete(entry.id);
+    this.#invalidatePoolPlugin(entry.id);
     // 首次添加或当前池已失效时自动选中新池，避免保存后仍无法连接。
     const current = this.#storedCurrentPoolId();
     if (!current || !pools.some((pool) => pool.id === current)) {
       this.store.saveAppSetting('currentPoolId', entry.id);
     }
     return publicPool(entry, this.#storedCurrentPoolId());
+  }
+
+  // ---- 公开池目录：默认目录可改，管理令牌加密存本机，绝不回传原文 ----
+  #directoryRegistrations() {
+    return parseDirectoryRegistrations(this.store.appSetting('directoryRegistrations'));
+  }
+
+  #saveDirectoryRegistrations(list) {
+    this.store.saveAppSetting('directoryRegistrations', JSON.stringify(list));
+  }
+
+  directoryConfig() {
+    const defaultUrl = resolveDefaultDirectoryUrl(this.env);
+    const saved = (this.store.appSetting('directoryUrl') || '').trim();
+    if (saved) return { url: saved, defaultUrl, isCustom: true };
+    return { url: defaultUrl, defaultUrl, isCustom: false };
+  }
+
+  saveDirectoryConfig(input) {
+    const url = normalizeDirectoryUrl(input?.url, '目录地址');
+    this.store.saveAppSetting('directoryUrl', url);
+    return this.directoryConfig();
+  }
+
+  resetDirectoryConfig() {
+    this.store.saveAppSetting('directoryUrl', '');
+    return this.directoryConfig();
+  }
+
+  async discoverPools(filters = {}) {
+    const directory = this.directoryConfig();
+    const result = await fetchDirectoryPools(directory.url, filters ?? {}, this.request);
+    const joinedUrls = new Set(this.#pools().map((pool) => canonicalPoolUrl(pool.url)));
+    const pools = result.pools.map((entry) => ({
+      ...entry,
+      joined: joinedUrls.has(canonicalPoolUrl(entry.url)),
+    }));
+    return { directory, pools, total: result.total };
+  }
+
+  async registerPoolToDirectory(input) {
+    const directory = this.directoryConfig();
+    const { pool, manageToken } = await registerPoolInDirectory(directory.url, input, this.request);
+    const tokenCipher = this.store.encryptSecret(manageToken);
+    const record = {
+      id: pool.id,
+      name: pool.name,
+      url: pool.url,
+      directoryUrl: directory.url,
+      tokenCipher,
+      registeredAt: pool.registeredAt ?? this.clock(),
+    };
+    const list = this.#directoryRegistrations().filter((item) => item.id !== record.id);
+    list.push(record);
+    this.#saveDirectoryRegistrations(list);
+    return { pool, registered: true };
+  }
+
+  listDirectoryRegistrations() {
+    return { registrations: this.#directoryRegistrations().map(publicDirectoryRegistration) };
+  }
+
+  async unregisterFromDirectory(id) {
+    const targetId = field(id, '注册编号', 128, { required: true });
+    const list = this.#directoryRegistrations();
+    const record = list.find((item) => item.id === targetId);
+    if (!record) throw new InputError('目录注册记录不存在。', 404);
+    let manageToken;
+    try {
+      manageToken = this.store.decryptSecret(record.tokenCipher);
+    } catch {
+      throw new InputError('无法解密本地保存的管理令牌。', 500);
+    }
+    await unregisterPoolInDirectory(record.directoryUrl, record.id, manageToken, this.request);
+    this.#saveDirectoryRegistrations(list.filter((item) => item.id !== targetId));
+    return { ok: true };
   }
 
   selectPool(id) {
@@ -656,12 +702,20 @@ export class Desk {
     const remaining = pools.filter((pool) => pool.id !== id);
     if (remaining.length === pools.length) throw new InputError('池子不存在。', 404);
     this.#savePools(remaining);
-    this.#poolPlugins.delete(id);
+    this.#invalidatePoolPlugin(id);
     // 删除当前池后切到剩余第一个；没有剩余池时置空，回退环境变量池。
     if (this.#storedCurrentPoolId() === id) {
       this.store.saveAppSetting('currentPoolId', remaining[0]?.id ?? '');
     }
     return this.listPools();
+  }
+
+  #invalidatePoolPlugin(id) {
+    if (!id || id === 'default') return;
+    const prefix = `${id}|`;
+    for (const key of this.#poolPlugins.keys()) {
+      if (key === id || key.startsWith(prefix)) this.#poolPlugins.delete(key);
+    }
   }
 
   shopPage() {
@@ -853,185 +907,23 @@ export class Desk {
     return result;
   }
 
-  // 池子页统一服务：v2 摘要与旧 exchange 条目合并成同一列表形状，
-  // 助手 pool_search 与池子页看到同一批条目；旧条目只读兼容（邀请走旧联系）。
+  // 池子页统一服务：委托给 exchange 模块的 pool-service。
   poolService() {
-    const desk = this;
-    const plugin = this.poolPlugin();
-    if (!plugin) {
-      // 仅兼容注入的无凭据旧客户端（生产入口恒带配置走插件核心）。
-      if (this.#currentPool() || !this.#defaultExchange) return null;
-      const legacy = this.#defaultExchange;
-      return {
-        session: () => legacy.session(),
-        publications: (query) => legacy.publications(query),
-        contacts: () => legacy.contacts(),
-        invite: (body) => legacy.invite(body),
-        contact: (id) => legacy.contact(id),
-        accept: (id) => legacy.accept(id),
-        decline: async () => { throw new InputError('定向联系不存在。', 404); },
-        withdraw: async () => { throw new InputError('旧条目无撤回接口，到期自动消失。', 409); },
-        messages: (id, query) => legacy.messages(id, query),
-        send: (id, body) => legacy.send(id, body),
-      };
-    }
-    // 旧条目兼容读取走插件核心的低层客户端；v2 动作走插件工具面。
-    const exchange = plugin.client();
-    const v2Id = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-    const normalizeV2 = (pub) => ({
-      id: pub.id,
-      title: pub.summary.title,
-      createdAt: pub.createdAt,
-      protocolVersion: 2,
-      status: pub.status,
-      isMine: Boolean(pub.isMine),
-      distanceKm: pub.distanceKm ?? null,
-      publisher: { id: pub.isMine ? 'self' : 'peer', name: pub.summary.publisher?.name ?? '发布者' },
-      publication: {
-        kind: pub.summary.kind,
-        item: {
-          title: pub.summary.title,
-          category: pub.summary.category,
-          description: pub.summary.summary,
-          details: {
-            priceCents: pub.summary.price?.amountCents ?? null,
-            budgetCents: pub.summary.budgetCents ?? null,
-            spacetime: {
-              startsAt: pub.summary.timeWindow.startsAt, endsAt: pub.summary.timeWindow.endsAt,
-              timezone: pub.summary.timeWindow.timezone,
-              location: pub.summary.locations?.[0] ?? null,
-            },
-          },
-        },
-      },
-      summary: pub.summary,
-      conversation: pub.conversation ?? null,
+    return createPoolService({
+      plugin: this.poolPlugin(),
+      legacy: this.#defaultExchange,
+      hasCurrentPool: Boolean(this.#currentPool()),
+      profile: () => this.profile(),
+      shop: () => this.shop(),
+      identityName: () => this.poolIdentityName(),
+      contacts: (profile) => this.poolContacts(profile),
+      withdraw: (id) => this.withdrawPoolPublication(id),
     });
-    const normalizeInvite = (invite, direction) => ({
-      id: invite.id,
-      protocolVersion: 2,
-      direction,
-      publicationId: invite.publicationId,
-      title: invite.publicationTitle ?? '池中发布',
-      message: invite.message ?? '',
-      card: invite.card ?? null,
-      status: invite.status,
-      createdAt: invite.createdAt,
-      acceptedAt: invite.status === 'selected' ? invite.updatedAt : null,
-      publisher: direction === 'received'
-        ? { id: 'self', name: desk.poolIdentityName() }
-        : { id: 'peer', name: invite.publisherName ?? '发布者' },
-      requester: direction === 'received'
-        ? { id: 'peer', name: invite.card?.name ?? '邀请者' }
-        : { id: 'self', name: desk.poolIdentityName() },
-    });
-    return {
-      session: async () => {
-        const session = await exchange.session();
-        const profile = desk.profile();
-        const shop = desk.shop();
-        const named = profile.displayName || profile.name || (shop.enabled && shop.name);
-        return named ? { ...session, self: { ...session.self, name: named } } : session;
-      },
-      publications: async (query) => {
-        const params = new URLSearchParams(query);
-        const limit = Math.min(Math.max(Number(params.get('limit')) || 12, 1), 20);
-        const v2Query = new URLSearchParams();
-        for (const key of ['q', 'kind', 'category', 'from', 'to', 'lat', 'lng', 'radiusKm', 'region', 'role']) {
-          if (params.get(key)) v2Query.set(key, params.get(key));
-        }
-        v2Query.set('limit', String(limit));
-        v2Query.set('includeMine', '1');
-        if (params.get('cursor') && v2Id.test(params.get('cursor'))) v2Query.set('cursor', params.get('cursor'));
-        const [v2, legacy] = await Promise.allSettled([
-          plugin.search(Object.fromEntries(v2Query)),
-          exchange.publications(params),
-        ]);
-        const items = [];
-        if (v2.status === 'fulfilled') items.push(...v2.value.items.map(normalizeV2));
-        if (legacy.status === 'fulfilled') {
-          items.push(...legacy.value.items.map((task) => ({ ...task, protocolVersion: 1 })));
-        }
-        if (!items.length && v2.status === 'rejected' && legacy.status === 'rejected') throw v2.reason;
-        items.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-        return {
-          items: items.slice(0, limit),
-          nextCursor: v2.status === 'fulfilled' ? v2.value.nextCursor : null,
-          hasMore: v2.status === 'fulfilled' ? Boolean(v2.value.hasMore) : false,
-        };
-      },
-      contacts: async () => {
-        const [legacy, inbox] = await Promise.allSettled([exchange.contacts(), plugin.inbox()]);
-        const contacts = [];
-        if (inbox.status === 'fulfilled') {
-          contacts.push(...(inbox.value.receivedInvites ?? []).map((invite) => normalizeInvite(invite, 'received')));
-          contacts.push(...(inbox.value.sentInvites ?? []).map((invite) => normalizeInvite(invite, 'sent')));
-        }
-        if (legacy.status === 'fulfilled') {
-          contacts.push(...legacy.value.map((contact) => ({ ...contact, protocolVersion: 1 })));
-        }
-        if (!contacts.length && legacy.status === 'rejected' && inbox.status === 'rejected') throw inbox.reason;
-        return contacts.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
-      },
-      invite: async (body) => {
-        if (v2Id.test(body?.publicationId ?? '')) {
-          const profile = desk.profile();
-          const card = normalizeContactCard({
-            name: desk.poolIdentityName(),
-            profileUrl: profile.website || undefined,
-            contacts: desk.poolContacts(profile),
-            intro: profile.bio,
-            areaLabel: profile.region,
-          });
-          const result = await plugin.invite({
-            publicationId: body.publicationId, card,
-            message: field(body.message, '联系留言', 500),
-          });
-          return { created: result.created, contact: normalizeInvite(result.invite, 'sent') };
-        }
-        return exchange.invite(body);
-      },
-      contact: async (id) => {
-        if (!v2Id.test(id)) return exchange.contact(id);
-        const inbox = await plugin.inbox();
-        const received = (inbox.receivedInvites ?? []).find((invite) => invite.id === id);
-        if (received) return normalizeInvite(received, 'received');
-        const sent = (inbox.sentInvites ?? []).find((invite) => invite.id === id);
-        if (sent) return normalizeInvite(sent, 'sent');
-        throw new InputError('定向联系不存在。', 404);
-      },
-      accept: async (id) => {
-        // v2 没有旧 accept：发布者选定邀请者即接受，联系方式随之互换。
-        const inbox = await plugin.inbox();
-        const invite = (inbox.receivedInvites ?? []).find((entry) => entry.id === id);
-        if (!invite) return exchange.accept(id);
-        const result = await plugin.myPublications({ action: 'select', publicationId: invite.publicationId, inviteId: id });
-        return normalizeInvite(result.selectedInvite ?? { ...invite, status: 'selected' }, 'received');
-      },
-      decline: async (id) => {
-        const inbox = await plugin.inbox();
-        const invite = (inbox.receivedInvites ?? []).find((entry) => entry.id === id);
-        if (!invite) throw new InputError('定向联系不存在。', 404);
-        await plugin.myPublications({ action: 'decline', publicationId: invite.publicationId, inviteId: id });
-        return normalizeInvite({ ...invite, status: 'expired' }, 'received');
-      },
-      withdraw: (id) => desk.withdrawPoolPublication(id),
-      messages: async (id, query) => {
-        if (v2Id.test(id)) return { items: [], nextAfter: 0, hasMore: false };
-        return exchange.messages(id, query);
-      },
-      send: async (id, body) => {
-        if (v2Id.test(id)) {
-          throw new InputError('池内没有消息功能：选定后经邮箱/个人网站/智能体地址直接联系。', 409);
-        }
-        return exchange.send(id, body);
-      },
-    };
   }
 
   async publicationStatus(id) {
     const publicationId = field(id, '发布 ID', 64, { required: true }).toLowerCase();
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(publicationId)) {
+    if (uuidPattern.test(publicationId)) {
       const mine = await this.#requirePoolPlugin().myPublications();
       const own = mine.items.find((entry) => entry.id === publicationId);
       if (own) return { id: own.id, status: own.status, protocolVersion: 2, expiresAt: own.expiresAt, exists: true };
@@ -1070,167 +962,41 @@ export class Desk {
     throw new InputError('后台已收到此版本，当前条目已变更。请重新发布最新内容。', 409);
   }
 
-  // ---- AI 开发：生成单文件 HTML 页面，项目存 app_settings.devPages（JSON 数组）----
-  // 生成物只在本机保存、只在沙箱 iframe 预览；发布只是标记，导出后才由用户自行托管。
-  #devProjects() {
-    return parseDevPages(this.store.appSetting('devPages'));
-  }
-
-  #saveDevProjects(projects) {
-    this.store.saveAppSetting('devPages', JSON.stringify(projects));
-  }
-
-  #devProject(id) {
-    const projectId = field(id, '项目编号', 64, { required: true });
-    const project = this.#devProjects().find((entry) => entry.id === projectId);
-    if (!project) throw new InputError('项目不存在。', 404);
-    return project;
-  }
-
-  #devVersion(project, value) {
-    if (value == null || value === '') return project.versions.find((entry) => entry.version === project.currentVersion);
-    const version = Number(value);
-    const found = Number.isInteger(version) ? project.versions.find((entry) => entry.version === version) : null;
-    if (!found) throw new InputError('版本不存在。', 404);
-    return found;
-  }
-
-  #devProvider(input) {
-    const providers = this.store.providers();
-    if (!providers.length) {
-      throw new InputError('还没有配置模型连接。请先到「设置 · 模型连接」添加一个 API 连接，再回来生成页面。');
-    }
-    if (input?.providerId) {
-      const provider = providers.find(({ id }) => id === input.providerId);
-      if (!provider) throw new InputError('选择的模型连接不存在，请到「设置 · 模型连接」检查。');
-      return requiredItem(this.store.provider(provider.id), '连接');
-    }
-    return requiredItem(this.store.provider(providers[0].id), '连接');
-  }
-
-  async #generateDevHtml(provider, input) {
-    const output = await callProvider(provider, buildDevMessages(input), this.request);
-    return validateDevHtml(extractDevHtml(output));
-  }
-
-  #storeDevVersion(project, html, prompt, sourceVersion) {
-    const version = (project.versions.at(-1)?.version ?? 0) + 1;
-    const now = this.clock();
-    project.versions.push({ version, html, prompt, createdAt: now, sourceVersion: sourceVersion ?? null });
-    // 版本上限：删除最早且不是当前/已发布版本，避免误删正在使用或对外标记的版本。
-    while (project.versions.length > devLimits.maxVersions) {
-      const index = project.versions.findIndex((entry) => (
-        entry.version !== project.currentVersion && entry.version !== project.publishedVersion
-      ));
-      if (index < 0) break;
-      project.versions.splice(index, 1);
-    }
-    project.currentVersion = version;
-    project.updatedAt = now;
-    return project.versions.find((entry) => entry.version === version);
-  }
-
+  // ---- AI 开发：委托给 dev-pages 模块服务 ----
   listDevPages() {
-    return this.#devProjects()
-      .slice()
-      .sort((first, second) => second.updatedAt - first.updatedAt)
-      .map(devProjectSummary);
+    return this.devPages.listDevPages();
   }
 
   getDevPage(id) {
-    return devProjectDetail(this.#devProject(id));
+    return this.devPages.getDevPage(id);
   }
 
-  async generateDevPage(input = {}) {
-    const prompt = normalizeDevPrompt(input.prompt);
-    const name = normalizeDevName(input.name, prompt);
-    const provider = this.#devProvider(input);
-    const projects = this.#devProjects();
-    if (projects.length >= devLimits.maxProjects) {
-      throw new InputError('最多保存 ' + devLimits.maxProjects + ' 个项目，请先删除不用的项目。', 409);
-    }
-    const html = await this.#generateDevHtml(provider, { prompt, name });
-    const now = this.clock();
-    const project = {
-      id: randomUUID(),
-      name,
-      prompt,
-      providerId: provider.id,
-      createdAt: now,
-      updatedAt: now,
-      currentVersion: 1,
-      publishedVersion: null,
-      publishedAt: null,
-      versions: [{ version: 1, html, prompt, createdAt: now, sourceVersion: null }],
-    };
-    projects.push(project);
-    this.#saveDevProjects(projects);
-    return devProjectDetail(project);
+  generateDevPage(input = {}) {
+    return this.devPages.generateDevPage(input);
   }
 
-  async reviseDevPage(id, input = {}) {
-    const project = this.#devProject(id);
-    const prompt = normalizeDevPrompt(input.prompt);
-    const provider = this.#devProvider(input?.providerId ? { providerId: input.providerId } : {});
-    const current = this.#devVersion(project, null);
-    const html = await this.#generateDevHtml(provider, { prompt, name: project.name, currentHtml: current.html });
-    const projects = this.#devProjects();
-    const stored = projects.find((entry) => entry.id === project.id);
-    const sourceVersion = stored.currentVersion;
-    this.#storeDevVersion(stored, html, prompt, sourceVersion);
-    this.#saveDevProjects(projects);
-    return devProjectDetail(stored);
+  reviseDevPage(id, input = {}) {
+    return this.devPages.reviseDevPage(id, input);
   }
 
-  // 回滚：把指定版本的代码复制成一个新版本（不重写历史），旧版本仍可追溯。
   rollbackDevPage(id, input = {}) {
-    const project = this.#devProject(id);
-    const version = input?.version;
-    if (version == null || version === '') throw new InputError('请选择要回滚的版本。');
-    if (Number(version) === project.currentVersion) throw new InputError('这已经是当前版本。', 409);
-    const source = this.#devVersion(project, version);
-    const projects = this.#devProjects();
-    const stored = projects.find((entry) => entry.id === project.id);
-    this.#storeDevVersion(stored, source.html, '回滚到 v' + source.version, source.version);
-    this.#saveDevProjects(projects);
-    return devProjectDetail(stored);
+    return this.devPages.rollbackDevPage(id, input);
   }
 
   publishDevPage(id, input = {}) {
-    const project = this.#devProject(id);
-    const version = this.#devVersion(project, input?.version ?? project.currentVersion);
-    const projects = this.#devProjects();
-    const stored = projects.find((entry) => entry.id === project.id);
-    stored.publishedVersion = version.version;
-    stored.publishedAt = this.clock();
-    stored.updatedAt = stored.publishedAt;
-    this.#saveDevProjects(projects);
-    return devProjectDetail(stored);
+    return this.devPages.publishDevPage(id, input);
   }
 
   unpublishDevPage(id) {
-    const project = this.#devProject(id);
-    const projects = this.#devProjects();
-    const stored = projects.find((entry) => entry.id === project.id);
-    stored.publishedVersion = null;
-    stored.publishedAt = null;
-    stored.updatedAt = this.clock();
-    this.#saveDevProjects(projects);
-    return devProjectDetail(stored);
+    return this.devPages.unpublishDevPage(id);
   }
 
   exportDevPage(id, version) {
-    const project = this.#devProject(id);
-    // 只接受数字版本号；空值/缺省取当前版本，避免把任意字符串当版本。
-    const selected = this.#devVersion(project, version == null || version === '' ? null : Number(version));
-    return { html: selected.html, filename: devPageFilename(project.name, selected.version) };
+    return this.devPages.exportDevPage(id, version);
   }
 
   deleteDevPage(id) {
-    const projects = this.#devProjects();
-    const remaining = projects.filter((project) => project.id !== id);
-    if (remaining.length === projects.length) throw new InputError('项目不存在。', 404);
-    this.#saveDevProjects(remaining);
+    return this.devPages.deleteDevPage(id);
   }
 
   saveProvider(input, id) {

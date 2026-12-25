@@ -22,6 +22,7 @@ services:
       # /agent 只接受签名消息（协商信封），其余路径仍由预览口令保护。
       AGENT_DESK_PUBLIC_URL: "${PREVIEW_PUBLIC_URL:-}"
       AGENT_DESK_AGENT_ENDPOINT: "1"
+      WIFREE_DIRECTORY_URL: "${PREVIEW_DIRECTORY_URL:-http://118.89.137.41:4187}"
     ports:
       - "0.0.0.0:${PREVIEW_PORT:-4185}:${PREVIEW_PORT:-4185}"
     volumes:

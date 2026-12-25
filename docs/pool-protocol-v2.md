@@ -103,17 +103,20 @@ selftest 管「哪一段坏了、怎么修」，且是可拓展钩子——检�
 往钩子里加，不动发布主流程。发布内含自检子环节（同一套检查），
 一件事只查一次，不在 connect/selftest/publish 重复实现。
 
-## 7. 工具集（8 个）
+## 7. 工具集（当前 11 个）
 
 | 工具 | 作用 |
 |---|---|
-| pool_list | 本地已加入池 + 目录发现接口预留（visibility/access 标注；目录服务本轮不建） |
+| pool_list | 本地已加入池（visibility/access 标注）+ 从公开池目录发现的公开池（默认目录可由 `WIFREE_DIRECTORY_URL` 覆盖或设 `off` 禁用，含存活状态与 `joined` 标记） |
+| pool_directory_register | 向公开池目录开放注册公开池（目录自动探活，私有池拒绝注册，管理令牌仅存本机不回显） |
 | pool_connect | 连接+身份+池规矩（协议版本、容量模式、状态枚举、限额提示） |
 | pool_selftest | 钩子自检，可带待发布内容跑内容相关检查 |
 | pool_publish | 一步发布（内含自检）；确认模式开启时两步 |
 | pool_my_publications | 我的发布：list / withdraw / modify / status / select（选定邀请者） |
 | pool_search | 只回摘要，默认 5 条，距离后端排序，排除本人（或标 isMine） |
 | pool_invite | 邀请附个人信息卡，不占名额 |
+| pool_agent_message | 向对方智能体地址发送签名消息（见第 11 节） |
+| pool_desired_state | 本地期望状态清单管理（守护对账依据，见第 12 节） |
 | pool_inbox | 新邀请 + 我发出邀请的状态变化 + 我的发布状态，一次报清 |
 
 砍掉：pool_publish_confirm（仅可选确认内部路径）、pool_contact_accept、
@@ -157,13 +160,11 @@ pool_messages、pool_message_send、pool_contacts（并入 inbox）。
 - 接入控制 access：open（交换密钥）/ invite（邀请制）/ organization（组织制）。
 - 目录只含公开池；私有池不注册、不出现在目录接口；交换密钥分池；
   成员身份在池内由池主管理；数据不出池，可部署内网。
-本轮落地：插件配置层区分 visibility/access 并在 pool_list 标注；
-目录发现只留配置与接口约定（WIFREE_DIRECTORY_URL 预留，返回空目录+说明）。
-邀请制/组织制成员管理、目录服务与审核流程为预留（第 9 节）。
+目录集成落地（0.4.0）：目录服务（`directory/`，见 `docs/directory.md`）提供公开池开放注册、自动探活与发现查询；插件默认指向默认目录（`WIFREE_DIRECTORY_URL` 可覆盖为自建目录，设为 `off` 禁用），`pool_list` 同时返回本地已加入池与目录发现结果（含 `joined` 标记，目录不可达时降级报错而不影响本地池），`pool_directory_register` 仅接受 `public` 池并将管理令牌仅保存在本机（权限 0600，绝不回显）。私有池不注册、不进目录。邀请制/组织制成员管理与目录审核分级为预留（第 9 节）。
 
 ## 9. 预留（明确未实现，不假装完成）
 
-- 目录服务本体（注册、审核三档、探活、发现拉取）与池注册机制。
+- 目录审核分级与信誉机制（公开池目录服务的开放注册、自动探活与发现拉取已落地，见 `docs/directory.md`）。
 - 私有池邀请制/组织制成员管理。
 - 个人网址可达探活与归属验证。
 - 匹配订阅（保存搜索）、续期一键延长、跨池搜索、远程 MCP。

@@ -3,6 +3,7 @@
 // 生成结果只在界面预览/下载，不会自动公网暴露，托管由用户自行决定。
 import { formatCents, personalModules } from '@wifree/shared/personal.js';
 import { formatSpacetimeWindow, spacetimeLocationLabel } from '@wifree/shared/spacetime.js';
+import { emailPattern } from '@wifree/shared/validation.js';
 
 const sectionOrder = ['needs', 'skills', 'services', 'products'];
 const sectionTitles = {
@@ -21,8 +22,6 @@ export function escapeHtml(value) {
 function richText(value) {
   return escapeHtml(value).replace(/\r?\n/g, '<br>');
 }
-
-const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function contactBlock(contact) {
   const value = String(contact ?? '').trim();

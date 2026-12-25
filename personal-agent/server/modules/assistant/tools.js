@@ -19,6 +19,8 @@ export const ASSISTANT_TOOLS = [
   { name: 'get_shop', write: false, desc: '店铺资料（开关/店名/配送档位/收款人，收款码图片不回）', args: '{}' },
   { name: 'list_orders', write: false, desc: '店铺订单，可按 status/paymentStatus 过滤', args: '{"status":"pending"}' },
   { name: 'list_pools', write: false, desc: '已连接的池子清单（不含密钥）', args: '{}' },
+  { name: 'discover_pools', write: false, desc: '发现目录中的公开池（目录只是默认目录可改；私有池不注册、不进目录）', args: '{"q":"词","region":"区","category":"类"}' },
+  { name: 'directory_config', write: false, desc: '查看当前目录地址（默认目录可改）', args: '{}' },
   { name: 'pool_my_publications', write: false, desc: '我在池子里的发布与收到的邀请摘要', args: '{}' },
   { name: 'pool_inbox', write: false, desc: '池子定向联系收件箱（邀请/选定状态）', args: '{}' },
   { name: 'pool_search', write: false, desc: '搜池子摘要，默认5条最多20', args: '{"q":"关键词","kind":"needs","limit":5}' },
@@ -47,6 +49,9 @@ export const ASSISTANT_TOOLS = [
   { name: 'memory_save', write: true, memory: true, desc: '记一条长期记忆 category=preference偏好/decision决定/relationship关系/todo待办/taboo禁忌/fact事实；与旧记忆冲突时带 supersedesId 取代旧的', args: '{"content":"主人不吃香菜","category":"taboo"}' },
   { name: 'memory_delete', write: true, danger: true, desc: '删除一条长期记忆（需主人确认 confirm=true）', args: '{"id":"...","confirm":true}' },
   { name: 'negotiate', write: true, pool: true, desc: '同一条需求多AI协商 action=status看线程/compare比价选优/quote一口价报价(带costBreakdown成本构成，每分支只报一次)/question/answer/confirm/accept选定成交/decline/approve主人拍板超预算。金额用分。不还价：报价即一口价，买家只比价选优/接受/拒绝，禁止 counter 还价；重复报价会被引擎拦截如实汇报。低于成本默认不选，超预算暂停等主人拍板。', args: '{"action":"quote","publicationId":"...","priceCents":990,"costBreakdown":[{"label":"进货","amountCents":600}]}' },
+  { name: 'set_directory_config', write: true, desc: '修改目录地址（默认目录可改；url保存，reset=true恢复默认）', args: '{"url":"https://dir.example.com"}' },
+  { name: 'register_pool_to_directory', write: true, desc: '向目录注册公开池元数据（私有池不注册；结果不含令牌）', args: '{"name":"池名","url":"https://pool.example.com","description":"","region":"","category":"","access":"open","operatorContact":""}' },
+  { name: 'unregister_pool_from_directory', write: true, danger: true, desc: '从目录注销已注册池子（需confirm=true）', args: '{"id":"...","confirm":true}' },
 ];
 
 const toolByName = new Map(ASSISTANT_TOOLS.map((tool) => [tool.name, tool]));
@@ -129,6 +134,17 @@ export async function executeAssistantTool(host, name, rawArgs, limits = { write
       .filter((o) => (!args.status || o.status === args.status) && (!args.paymentStatus || o.paymentStatus === args.paymentStatus))
       .slice(0, 50);
     case 'list_pools': return host.listPools();
+    case 'discover_pools': return host.discoverPools({
+      q: args.q, region: args.region, category: args.category, access: args.access,
+    });
+    case 'directory_config': return host.directoryConfig();
+    case 'set_directory_config': return args.reset === true
+      ? host.resetDirectoryConfig()
+      : host.saveDirectoryConfig({ url: args.url });
+    case 'register_pool_to_directory': return host.registerPoolToDirectory(args);
+    case 'unregister_pool_from_directory': return host.unregisterFromDirectory(
+      field(args.id, '注册编号', 128, { required: true }),
+    );
     case 'pool_my_publications': return host.poolMyPublications();
     case 'pool_inbox': return host.poolInbox();
     case 'pool_search': return host.poolSearch(args);

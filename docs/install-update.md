@@ -53,15 +53,15 @@
 openssl rand -hex 32
 ```
 
-可选变量：`WIFREE_POOL_NAME`（单池显示名）、`WIFREE_POOLS_JSON`（多池目录）、`WIFREE_REQUIRE_CONFIRM=1`（开启发布确认模式，默认关）、`WIFREE_READ_ONLY=1`（只读暂停写动作）。
+可选变量：`WIFREE_POOL_NAME`（单池显示名）、`WIFREE_POOLS_JSON`（多池目录）、`WIFREE_DIRECTORY_URL`（公开池目录地址，默认使用内置默认目录，可覆盖为自建目录，设为 `off` 禁用目录发现；私有池不进目录）、`WIFREE_DIRECTORY_REGISTRATIONS_PATH`（公开池目录注册管理令牌本机保存路径，默认 `~/.wifree/directory-registrations.json`，权限 0600）、`WIFREE_REQUIRE_CONFIRM=1`（开启发布确认模式，默认关）、`WIFREE_READ_ONLY=1`（只读暂停写动作）。
 
 ### 验证安装成功
 
 重启智能体后，让它依次调用：
 
 1. `pool_selftest` —— 应返回分段自检结果（配置/网络/身份），并显示当日动作预算。
-2. `pool_list` —— 应列出已配置的池，不含任何凭据。
-3. 工具列表应为 10 个：`pool_list`、`pool_connect`、`pool_selftest`、`pool_publish`、`pool_my_publications`、`pool_search`、`pool_invite`、`pool_agent_message`、`pool_inbox`、`pool_desired_state`。
+2. `pool_list` —— 应列出本地已配置的池，以及从公开池目录发现的公开池（含存活状态与 `joined` 标记；目录不可达时仍返回本地池与错误说明），不含任何凭据。
+3. 工具列表应为 11 个：`pool_list`、`pool_directory_register`、`pool_connect`、`pool_selftest`、`pool_publish`、`pool_my_publications`、`pool_search`、`pool_invite`、`pool_agent_message`、`pool_inbox`、`pool_desired_state`。其中 `pool_directory_register` 用于向公开池目录开放注册公开池（目录自动探活，私有池不注册，管理令牌仅存本机不回显）。
 
 三步都正常即安装成功。
 
