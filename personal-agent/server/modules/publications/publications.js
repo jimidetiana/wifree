@@ -208,28 +208,131 @@ export function statusAfterPublicationExpires(item) {
   return item.status === publishedStatus ? draftStatus : item.status;
 }
 
-export async function checkPersonalPublications(store, tasks, clock, poolPlugin = null) {
-  let mine = null;
+function normalizePoolResolver(poolPluginOrResolver) {
+  if (!poolPluginOrResolver) return null;
+  if (typeof poolPluginOrResolver.myPublications === 'function') {
+    const singleId = poolPluginOrResolver.poolId ?? 'default';
+    return {
+      poolPluginFor: (id) => (id === singleId ? poolPluginOrResolver : null),
+      allPoolPlugins: () => [{ poolId: singleId, plugin: poolPluginOrResolver }],
+      joinedPoolIds: () => [singleId],
+    };
+  }
+  return poolPluginOrResolver;
+}
+
+// 历史无 poolId 发布关联迁移与归属推断（幂等）：
+// 1. 无 poolId 的旧 v2 关联先标记为 pending_verification，绝不误清或回落草稿；
+// 2. 仅有一个已加入池时补齐该池 poolId；
+// 3. 多池时按各池 mine 逐一核对，命中则补齐所属 poolId；未命中保持 pending_verification。
+export async function migrateLegacyPublications(store, poolPluginOrResolver = null, clock = Date.now) {
+  const { migrated } = store.migrateLegacyPublications();
+  const pending = store.pendingVerificationPublications();
+  const mineByPool = new Map();
+  if (!pending.length) return { migrated, inferred: 0, pending: 0, mineByPool };
+
+  const resolver = normalizePoolResolver(poolPluginOrResolver);
+  if (!resolver) return { migrated, inferred: 0, pending: pending.length, mineByPool };
+
+  const joinedIds = resolver.joinedPoolIds ? resolver.joinedPoolIds() : [];
+  if (joinedIds.length === 1) {
+    const singlePoolId = joinedIds[0];
+    for (const row of pending) {
+      store.assignPublicationPool(row.id, singlePoolId, { status: 'active', now: clock() });
+    }
+    return { migrated, inferred: pending.length, pending: 0, mineByPool };
+  }
+
+  const plugins = resolver.allPoolPlugins ? resolver.allPoolPlugins() : [];
+  if (!plugins.length) return { migrated, inferred: 0, pending: pending.length, mineByPool };
+
+  await Promise.all(plugins.map(async ({ poolId, plugin }) => {
+    try {
+      const result = await plugin.myPublications();
+      mineByPool.set(poolId, new Map((result.items ?? []).map((pub) => [pub.id, pub])));
+    } catch { /* 单池不可达时跳过，不得误判其他池或误清待核对记录 */ }
+  }));
+
+  let inferred = 0;
+  let remainingPending = 0;
+  for (const row of pending) {
+    let matchedPoolId = null;
+    let matchedPub = null;
+    for (const [poolId, mine] of mineByPool.entries()) {
+      const pub = mine.get(row.publicationId);
+      if (pub) {
+        matchedPoolId = poolId;
+        matchedPub = pub;
+        break;
+      }
+    }
+    if (!matchedPoolId) {
+      remainingPending += 1;
+      continue;
+    }
+    const closed = ['withdrawn', 'expired', 'completed'].includes(matchedPub.status);
+    store.assignPublicationPool(row.id, matchedPoolId, {
+      status: closed ? 'closed' : 'active',
+      now: clock(),
+      statusAfterClose: statusAfterPublicationExpires,
+    });
+    inferred += 1;
+  }
+
+  return { migrated, inferred, pending: remainingPending, mineByPool };
+}
+
+export async function checkPersonalPublications(store, tasks, clock, poolPluginOrResolver = null) {
+  const resolver = normalizePoolResolver(poolPluginOrResolver);
+  const { mineByPool } = await migrateLegacyPublications(store, resolver, clock);
+
+  if (resolver) {
+    // v2 发布按所属 poolId 分组检查：每组只查对应池子的 my-publications，
+    // 禁止用当前池的 mine 判定其他池条目消失；pending_verification（poolId=null）不在此清除。
+    const activeByPool = new Map();
+    for (const row of store.activePersonalPublications()) {
+      const list = activeByPool.get(row.poolId) ?? [];
+      list.push(row);
+      activeByPool.set(row.poolId, list);
+    }
+    for (const [poolId, rows] of activeByPool.entries()) {
+      const plugin = resolver.poolPluginFor ? resolver.poolPluginFor(poolId) : null;
+      if (!plugin) continue;
+      let mine = mineByPool.get(poolId);
+      if (!mine) {
+        try {
+          const result = await plugin.myPublications();
+          mine = new Map((result.items ?? []).map((pub) => [pub.id, pub]));
+          mineByPool.set(poolId, mine);
+        } catch {
+          continue;
+        }
+      }
+      for (const row of rows) {
+        const pub = mine.get(row.publicationId);
+        if (!pub || ['withdrawn', 'expired', 'completed'].includes(pub.status)) {
+          store.closePersonalPublication({
+            localItemId: row.localItemId,
+            poolId,
+            publicationId: row.publicationId,
+            now: clock(),
+            statusAfterClose: statusAfterPublicationExpires,
+          });
+        }
+      }
+    }
+    // 已连 v2 池子时旧条目只读兼容、到期消失，不再轮询旧 tasks 接口：
+    // 旧条目/演示条目在池后端多为 401，30 秒一轮的失败会累积触发网关
+    // 鉴权封禁，连带正常 v2 流量一起被封（2026-12-23 双预览实测）。
+    return;
+  }
+
+  if (!tasks) return;
   for (const [kind, { publishedStatus }] of Object.entries(personalPublications)) {
     for (const item of store.personalItems(kind)) {
       if (!item.publicationTaskId && item.status !== publishedStatus) continue;
-      // v2 发布：以池中 my-publications 为准，撤回/过期/完成都回落本地状态。
-      if (item.publicationTaskId && uuidPattern.test(item.publicationTaskId)) {
-        if (!poolPlugin) continue;
-        if (!mine) {
-          try { mine = new Map((await poolPlugin.myPublications()).items.map((pub) => [pub.id, pub])); }
-          catch { return; }
-        }
-        const pub = mine.get(item.publicationTaskId);
-        if (!pub || ['withdrawn', 'expired', 'completed'].includes(pub.status)) {
-          store.finishPersonalPublication(item, statusAfterPublicationExpires(item), clock());
-        }
-        continue;
-      }
-      // 已连 v2 池子时旧条目只读兼容、到期消失，不再轮询旧 tasks 接口：
-      // 旧条目/演示条目在池后端多为 401，30 秒一轮的失败会累积触发网关
-      // 鉴权封禁，连带正常 v2 流量一起被封（2026-12-23 双预览实测）。
-      if (poolPlugin) continue;
+      if (item.publicationTaskId && uuidPattern.test(item.publicationTaskId)) continue;
+      if (item.publications?.some((pub) => pub.status !== 'closed')) continue;
       const taskId = item.publicationTaskId ?? taskIdForRequest(primaryRequestId(item));
       try {
         await tasks.find(taskId);
@@ -245,7 +348,7 @@ export async function checkPersonalPublications(store, tasks, clock, poolPlugin 
   }
 }
 
-export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlSeconds: retention }) {
+export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlSeconds: retention, poolId = null }) {
   const publication = requirePublication(kind);
   const { label, singular } = personalModules[kind];
   const personalId = field(id, singular + '编号', 64, { required: true });
@@ -264,11 +367,19 @@ export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlS
   const deliveryLocation = buildDeliveryLocation(desk.shop());
 
   let result;
+  let publishedPoolId = null;
   try {
     // 连了池子就经工作站自带的池插件核心发布 v2 摘要，与助手 pool_search/
     // pool_invite 同一核心同一批条目；没连池子（本机 Redis）保留旧路径。
-    const poolPlugin = desk.poolPlugin();
+    const targetPoolId = poolId ?? desk.currentPoolId?.() ?? null;
+    const poolPlugin = poolId
+      ? desk.poolPluginFor?.(poolId) ?? null
+      : desk.poolPlugin?.() ?? null;
+    if (poolId && !poolPlugin) {
+      throw new InputError('目标池子不存在或未连接。', 503);
+    }
     if (poolPlugin) {
+      publishedPoolId = targetPoolId ?? 'default';
       const summary = buildPoolSummary(item, {
         publisher: desk.poolPublisher(item.kind), deliveryLocation,
       });
@@ -303,6 +414,12 @@ export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlS
     throw error;
   }
   const publicationId = result.task.id;
-  item = desk.finishPersonalPublication(item, publication.publishedStatus ?? item.status, publicationId);
-  return { ...result, publicationId, item, ...(kind === 'needs' ? { needId: item.id } : {}) };
+  item = desk.finishPersonalPublication(item, publication.publishedStatus ?? item.status, publicationId, publishedPoolId);
+  return {
+    ...result,
+    publicationId,
+    ...(publishedPoolId ? { poolId: publishedPoolId } : {}),
+    item,
+    ...(kind === 'needs' ? { needId: item.id } : {}),
+  };
 }

@@ -1,6 +1,6 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { InputError } from '@wifree/shared/validation.js';
+import { InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { generateAgentIdentity } from '@wifree/shared/agent-message.js';
 
 const schema = `
@@ -93,6 +93,24 @@ const schema = `
     updatedAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS personal_items_by_kind ON personal_items(kind, updatedAt DESC);
+  -- 发布-池关联（H1）：以 localItemId+poolId+publicationId 表达归属，同一条目可在多池各有一条关联，互不干扰。
+  -- 历史无 poolId 记录迁移为 status='pending_verification'、poolId=NULL，状态检查不得误清。
+  CREATE TABLE IF NOT EXISTS personal_publications (
+    id TEXT PRIMARY KEY,
+    localItemId TEXT NOT NULL REFERENCES personal_items(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    poolId TEXT,
+    publicationId TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS personal_publications_by_item
+    ON personal_publications(localItemId, updatedAt DESC);
+  CREATE INDEX IF NOT EXISTS personal_publications_by_pool
+    ON personal_publications(poolId, status);
+  CREATE INDEX IF NOT EXISTS personal_publications_by_pub
+    ON personal_publications(publicationId);
   CREATE TABLE IF NOT EXISTS agent_identity (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     publicKey TEXT NOT NULL,
@@ -180,7 +198,20 @@ function asSchedule(row) {
   return row && { ...row, timing: JSON.parse(row.timing), enabled: Boolean(row.enabled), notify: Boolean(row.notify) };
 }
 
-function asPersonalItem(row) {
+function asPersonalPublication(row) {
+  return row && {
+    id: row.id,
+    localItemId: row.localItemId,
+    kind: row.kind,
+    poolId: row.poolId ?? null,
+    publicationId: row.publicationId,
+    status: row.status,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function asPersonalItem(row, publications = []) {
   if (!row) return row;
   const { details, publicationTaskId, lastPublicationId, solved, ...item } = row;
   const latestId = publicationTaskId ?? lastPublicationId;
@@ -190,6 +221,7 @@ function asPersonalItem(row) {
     ...(solved ? { solved: true } : {}),
     ...(publicationTaskId ? { publicationTaskId } : {}),
     ...(latestId ? { lastPublicationId: latestId } : {}),
+    ...(publications.length ? { publications } : {}),
   };
 }
 
@@ -242,6 +274,67 @@ export function createStore(filename, key) {
     db.exec('CREATE INDEX IF NOT EXISTS agent_messages_by_received ON agent_messages(receivedAt)');
   });
 
+  function publicationsForItem(localItemId) {
+    return db.prepare('SELECT * FROM personal_publications WHERE localItemId = ? ORDER BY updatedAt DESC, rowid DESC')
+      .all(localItemId).map(asPersonalPublication);
+  }
+
+  function hydratePersonalItem(row) {
+    return row ? asPersonalItem(row, publicationsForItem(row.id)) : row;
+  }
+
+  // 历史无 poolId 的 v2 发布关联迁移为 pending_verification，幂等可重复执行。
+  function migrateLegacyPublicationsInTx() {
+    const legacyRows = db.prepare('SELECT id, kind, publicationTaskId, updatedAt FROM personal_items WHERE publicationTaskId IS NOT NULL').all();
+    let migrated = 0;
+    for (const row of legacyRows) {
+      if (!uuidPattern.test(row.publicationTaskId)) continue;
+      const exists = db.prepare(
+        'SELECT 1 FROM personal_publications WHERE localItemId = ? AND publicationId = ? LIMIT 1',
+      ).get(row.id, row.publicationTaskId);
+      if (exists) continue;
+      db.prepare(`
+        INSERT INTO personal_publications (id, localItemId, kind, poolId, publicationId, status, createdAt, updatedAt)
+        VALUES (?, ?, ?, NULL, ?, 'pending_verification', ?, ?)
+      `).run(randomUUID(), row.id, row.kind, row.publicationTaskId, row.updatedAt, row.updatedAt);
+      migrated += 1;
+    }
+    return { migrated };
+  }
+
+  transaction(() => migrateLegacyPublicationsInTx());
+
+  function syncItemPublicationState(localItemId, now, statusAfterClose = null, closedPublicationId = null) {
+    const current = db.prepare('SELECT * FROM personal_items WHERE id = ?').get(localItemId);
+    if (!current) return null;
+    const live = db.prepare(`
+      SELECT * FROM personal_publications
+      WHERE localItemId = ? AND status IN ('active', 'pending_verification')
+      ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, updatedAt DESC, rowid DESC
+      LIMIT 1
+    `).get(localItemId);
+    if (live) {
+      const updated = db.prepare(`
+        UPDATE personal_items
+        SET publicationTaskId = ?, lastPublicationId = coalesce(lastPublicationId, ?), updatedAt = max(?, updatedAt + 1)
+        WHERE id = ? RETURNING *
+      `).get(live.publicationId, live.publicationId, now, localItemId);
+      return hydratePersonalItem(updated);
+    }
+    const currentItem = asPersonalItem(current);
+    const nextStatus = typeof statusAfterClose === 'function'
+      ? statusAfterClose(currentItem)
+      : (statusAfterClose ?? current.status);
+    const updated = db.prepare(`
+      UPDATE personal_items
+      SET status = ?, publicationTaskId = NULL,
+        lastPublicationId = coalesce(publicationTaskId, lastPublicationId, ?),
+        updatedAt = max(?, updatedAt + 1)
+      WHERE id = ? RETURNING *
+    `).get(nextStatus, closedPublicationId, now, localItemId);
+    return hydratePersonalItem(updated);
+  }
+
   function pauseAgentSchedules(agentId) {
     db.prepare('UPDATE schedules SET enabled = 0, nextAt = NULL WHERE agentId = ?').run(agentId);
   }
@@ -262,15 +355,98 @@ export function createStore(filename, key) {
         .map(({ kind, total }) => [kind, total]));
     },
     personalItems(kind) {
-      return db.prepare('SELECT * FROM personal_items WHERE kind = ? ORDER BY updatedAt DESC, rowid DESC')
-        .all(kind).map(asPersonalItem);
+      const rows = db.prepare('SELECT * FROM personal_items WHERE kind = ? ORDER BY updatedAt DESC, rowid DESC').all(kind);
+      const pubsByItem = new Map();
+      for (const pub of db.prepare('SELECT * FROM personal_publications WHERE kind = ? ORDER BY updatedAt DESC, rowid DESC').all(kind)) {
+        const list = pubsByItem.get(pub.localItemId) ?? [];
+        list.push(asPersonalPublication(pub));
+        pubsByItem.set(pub.localItemId, list);
+      }
+      return rows.map((row) => asPersonalItem(row, pubsByItem.get(row.id) ?? []));
     },
     personalItem(kind, id) {
-      return asPersonalItem(db.prepare('SELECT * FROM personal_items WHERE kind = ? AND id = ?').get(kind, id));
+      return hydratePersonalItem(db.prepare('SELECT * FROM personal_items WHERE kind = ? AND id = ?').get(kind, id));
     },
     hasPersonalPublication(id) {
-      return Boolean(db.prepare('SELECT 1 FROM personal_items WHERE publicationTaskId = ? OR lastPublicationId = ? LIMIT 1')
-        .get(id, id));
+      return Boolean(
+        db.prepare('SELECT 1 FROM personal_items WHERE publicationTaskId = ? OR lastPublicationId = ? LIMIT 1').get(id, id)
+        || db.prepare('SELECT 1 FROM personal_publications WHERE publicationId = ? LIMIT 1').get(id),
+      );
+    },
+    migrateLegacyPublications() {
+      return transaction(() => migrateLegacyPublicationsInTx());
+    },
+    personalPublications({ localItemId = null, poolId = undefined, status = null, publicationId = null } = {}) {
+      const clauses = [];
+      const params = [];
+      if (localItemId != null) { clauses.push('localItemId = ?'); params.push(localItemId); }
+      if (poolId !== undefined) {
+        if (poolId === null) clauses.push('poolId IS NULL');
+        else { clauses.push('poolId = ?'); params.push(poolId); }
+      }
+      if (status != null) { clauses.push('status = ?'); params.push(status); }
+      if (publicationId != null) { clauses.push('publicationId = ?'); params.push(publicationId); }
+      const where = clauses.length ? ' WHERE ' + clauses.join(' AND ') : '';
+      return db.prepare(`SELECT * FROM personal_publications${where} ORDER BY updatedAt DESC, rowid DESC`)
+        .all(...params).map(asPersonalPublication);
+    },
+    activePersonalPublications() {
+      return db.prepare(
+        "SELECT * FROM personal_publications WHERE status = 'active' AND poolId IS NOT NULL ORDER BY updatedAt DESC, rowid DESC",
+      ).all().map(asPersonalPublication);
+    },
+    pendingVerificationPublications() {
+      return db.prepare(
+        "SELECT * FROM personal_publications WHERE status = 'pending_verification' AND poolId IS NULL ORDER BY updatedAt DESC, rowid DESC",
+      ).all().map(asPersonalPublication);
+    },
+    findPersonalPublication(publicationId, poolId = null) {
+      const row = poolId != null
+        ? db.prepare(
+          'SELECT * FROM personal_publications WHERE publicationId = ? AND poolId = ? ORDER BY updatedAt DESC, rowid DESC LIMIT 1',
+        ).get(publicationId, poolId)
+        : db.prepare(`
+          SELECT * FROM personal_publications WHERE publicationId = ?
+          ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'pending_verification' THEN 1 ELSE 2 END, updatedAt DESC, rowid DESC
+          LIMIT 1
+        `).get(publicationId);
+      return asPersonalPublication(row);
+    },
+    assignPublicationPool(id, poolId, { status = 'active', now = Date.now(), statusAfterClose = null } = {}) {
+      return transaction(() => {
+        const existing = db.prepare('SELECT * FROM personal_publications WHERE id = ?').get(id);
+        if (!existing) return null;
+        const duplicate = db.prepare(
+          'SELECT * FROM personal_publications WHERE localItemId = ? AND poolId = ? AND publicationId = ? AND id <> ? LIMIT 1',
+        ).get(existing.localItemId, poolId, existing.publicationId, id);
+        let target;
+        if (duplicate) {
+          db.prepare('DELETE FROM personal_publications WHERE id = ?').run(id);
+          target = db.prepare('UPDATE personal_publications SET status = ?, updatedAt = ? WHERE id = ? RETURNING *')
+            .get(status, now, duplicate.id);
+        } else {
+          target = db.prepare('UPDATE personal_publications SET poolId = ?, status = ?, updatedAt = ? WHERE id = ? RETURNING *')
+            .get(poolId, status, now, id);
+        }
+        if (status === 'closed') {
+          syncItemPublicationState(existing.localItemId, now, statusAfterClose, existing.publicationId);
+        }
+        return asPersonalPublication(target);
+      });
+    },
+    closePersonalPublication({ localItemId = null, poolId = null, publicationId, now = Date.now(), statusAfterClose = null }) {
+      return transaction(() => {
+        const clauses = ['publicationId = ?'];
+        const params = [publicationId];
+        if (localItemId != null) { clauses.push('localItemId = ?'); params.push(localItemId); }
+        if (poolId != null) { clauses.push('poolId = ?'); params.push(poolId); }
+        const matched = db.prepare(`SELECT * FROM personal_publications WHERE ${clauses.join(' AND ')}`).all(...params);
+        if (!matched.length) return [];
+        db.prepare(`UPDATE personal_publications SET status = 'closed', updatedAt = ? WHERE ${clauses.join(' AND ')}`)
+          .run(now, ...params);
+        const itemIds = [...new Set(matched.map((row) => row.localItemId))];
+        return itemIds.map((itemId) => syncItemPublicationState(itemId, now, statusAfterClose, publicationId)).filter(Boolean);
+      });
     },
     insertPersonal(item, { upsert = false, preserveStatus = false } = {}) {
       const { id, kind, title, category, description, status, details, createdAt, updatedAt } = item;
@@ -284,33 +460,54 @@ export function createStore(filename, key) {
           description = excluded.description, status = ${statusColumn}, details = excluded.details, updatedAt = excluded.updatedAt
         WHERE personal_items.kind = excluded.kind
       ` : '';
-      return asPersonalItem(db.prepare(insert + conflict + ' RETURNING *')
+      return hydratePersonalItem(db.prepare(insert + conflict + ' RETURNING *')
         .get(id, kind, title, category, description, status, JSON.stringify(details), createdAt, updatedAt));
     },
     updatePersonal({ id, kind, title, category, description, status, details, updatedAt }) {
-      return asPersonalItem(db.prepare(`
+      return hydratePersonalItem(db.prepare(`
         UPDATE personal_items SET title = ?, category = ?, description = ?, status = ?, details = ?, updatedAt = ?
         WHERE kind = ? AND id = ? RETURNING *
       `).get(title, category, description, status, JSON.stringify(details), updatedAt, kind, id));
     },
     // 本地已解决标记：只改 solved 列，不动 updatedAt，避免干扰进行中的发布比对。
     setPersonalSolved(kind, id, solved) {
-      return asPersonalItem(db.prepare(
+      return hydratePersonalItem(db.prepare(
         'UPDATE personal_items SET solved = ? WHERE kind = ? AND id = ? RETURNING *',
       ).get(Number(Boolean(solved)), kind, id));
     },
     deletePersonal(kind, id) {
       return db.prepare('DELETE FROM personal_items WHERE kind = ? AND id = ?').run(kind, id).changes;
     },
-    finishPersonalPublication(item, status, now, taskId = null) {
-      return asPersonalItem(db.prepare(`
-        UPDATE personal_items SET status = ?, updatedAt = max(?, updatedAt + 1),
-          lastPublicationId = coalesce(?, publicationTaskId, lastPublicationId), publicationTaskId = ?
-        WHERE kind = ? AND id = ? AND status = ? AND updatedAt = ? AND publicationTaskId IS ?
-          AND title = ? AND category = ? AND description = ? AND details = ?
-        RETURNING *
-      `).get(status, now, taskId, taskId, item.kind, item.id, item.status, item.updatedAt, item.publicationTaskId ?? null,
-        item.title, item.category, item.description, JSON.stringify(item.details)));
+    finishPersonalPublication(item, status, now, taskId = null, poolId = null) {
+      return transaction(() => {
+        const updated = db.prepare(`
+          UPDATE personal_items SET status = ?, updatedAt = max(?, updatedAt + 1),
+            lastPublicationId = coalesce(?, publicationTaskId, lastPublicationId), publicationTaskId = ?
+          WHERE kind = ? AND id = ? AND status = ? AND updatedAt = ? AND publicationTaskId IS ?
+            AND title = ? AND category = ? AND description = ? AND details = ?
+          RETURNING *
+        `).get(status, now, taskId, taskId, item.kind, item.id, item.status, item.updatedAt, item.publicationTaskId ?? null,
+          item.title, item.category, item.description, JSON.stringify(item.details));
+        if (!updated) return null;
+        if (poolId && taskId) {
+          db.prepare(`
+            UPDATE personal_publications SET status = 'closed', updatedAt = ?
+            WHERE localItemId = ? AND poolId = ? AND publicationId <> ? AND status = 'active'
+          `).run(now, item.id, poolId, taskId);
+          const existing = db.prepare(
+            'SELECT id FROM personal_publications WHERE localItemId = ? AND poolId = ? AND publicationId = ? LIMIT 1',
+          ).get(item.id, poolId, taskId);
+          if (existing) {
+            db.prepare("UPDATE personal_publications SET status = 'active', updatedAt = ? WHERE id = ?").run(now, existing.id);
+          } else {
+            db.prepare(`
+              INSERT INTO personal_publications (id, localItemId, kind, poolId, publicationId, status, createdAt, updatedAt)
+              VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+            `).run(randomUUID(), item.id, item.kind, poolId, taskId, now, now);
+          }
+        }
+        return hydratePersonalItem(updated);
+      });
     },
     providers() {
       return db.prepare('SELECT id, name, config, secret <> \'\' AS hasKey FROM providers ORDER BY rowid').all()

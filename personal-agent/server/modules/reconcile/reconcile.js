@@ -40,42 +40,183 @@ function kindOf(entry) {
   return entry?.summary?.kind ?? entry?.kind ?? '';
 }
 
-export function buildReconcileView({ desired, mine = [], localItems = [] }) {
-  const mineById = new Map(mine.filter((item) => item && item.id).map((item) => [item.id, item]));
-  const localById = new Map();
+function normalizePoolMap(input) {
+  if (!input) return new Map();
+  if (input instanceof Map) return input;
+  return new Map(Object.entries(input));
+}
+
+export function buildReconcileView({
+  desired,
+  mine = [],
+  mineByPool = null,
+  poolErrors = null,
+  poolNames = null,
+  currentPoolId = null,
+  localItems = [],
+}) {
+  const errors = normalizePoolMap(poolErrors);
+  const names = normalizePoolMap(poolNames);
+  const mineIndexByPool = new Map();
+  if (mineByPool) {
+    for (const [poolId, items] of normalizePoolMap(mineByPool).entries()) {
+      mineIndexByPool.set(
+        poolId,
+        new Map((items ?? []).filter((item) => item && item.id).map((item) => [item.id, item])),
+      );
+    }
+  } else {
+    const fallbackPoolId = currentPoolId ?? 'default';
+    mineIndexByPool.set(
+      fallbackPoolId,
+      new Map(mine.filter((item) => item && item.id).map((item) => [item.id, item])),
+    );
+  }
+
+  const localByPub = new Map();
+  const localByItemId = new Map();
   const localByTitle = new Map();
   for (const item of localItems) {
-    if (item.lastPublicationId) localById.set(item.lastPublicationId, item);
+    if (item.id) localByItemId.set(item.id, item);
+    if (item.lastPublicationId) localByPub.set(item.lastPublicationId, item);
+    for (const pub of item.publications ?? []) {
+      if (pub.publicationId) localByPub.set(pub.publicationId, item);
+    }
     if (item.title) localByTitle.set(item.title, item);
   }
   const entries = [];
   const seen = new Set();
+  const seenKey = (poolId, publicationId) => `${poolId ?? ''}:${publicationId ?? ''}`;
 
   for (const entry of desired?.publications ?? []) {
     const publicationId = entry.publicationId ?? null;
-    const pool = publicationId ? mineById.get(publicationId) : null;
-    const local = (publicationId && localById.get(publicationId)) || localByTitle.get(titleOf(entry)) || null;
+    const poolId = entry.poolId ?? null;
+    const local = (entry.localId && localByItemId.get(entry.localId))
+      || (publicationId && localByPub.get(publicationId))
+      || localByTitle.get(titleOf(entry))
+      || null;
     const solved = Boolean(entry.solved);
-    entries.push({
-      source: 'desired',
-      localId: entry.localId ?? null,
-      publicationId,
-      title: titleOf(entry) || '（无标题）',
-      kind: kindOf(entry),
-      solved,
-      localSolved: Boolean(local?.solved),
-      poolStatus: pool?.status ?? 'missing',
-      ...classifyReconcile({ solved, poolStatus: pool?.status }),
-    });
-    if (publicationId) seen.add(publicationId);
+    const poolName = poolId ? (names.get(poolId) ?? null) : null;
+
+    if (!poolId) {
+      entries.push({
+        source: 'desired',
+        localId: entry.localId ?? null,
+        poolId: null,
+        poolName: null,
+        publicationId,
+        title: titleOf(entry) || '（无标题）',
+        kind: kindOf(entry),
+        solved,
+        localSolved: Boolean(local?.solved),
+        poolStatus: 'unknown',
+        state: 'pending_verification',
+        action: 'none',
+      });
+    } else if (errors.has(poolId) || !mineIndexByPool.has(poolId)) {
+      entries.push({
+        source: 'desired',
+        localId: entry.localId ?? null,
+        poolId,
+        poolName,
+        publicationId,
+        title: titleOf(entry) || '（无标题）',
+        kind: kindOf(entry),
+        solved,
+        localSolved: Boolean(local?.solved),
+        poolStatus: errors.has(poolId) ? 'error' : 'unconnected',
+        state: 'unverified',
+        action: 'none',
+        ...(errors.has(poolId) ? { error: errors.get(poolId) } : {}),
+      });
+    } else {
+      const pool = publicationId ? mineIndexByPool.get(poolId).get(publicationId) : null;
+      entries.push({
+        source: 'desired',
+        localId: entry.localId ?? null,
+        poolId,
+        poolName,
+        publicationId,
+        title: titleOf(entry) || '（无标题）',
+        kind: kindOf(entry),
+        solved,
+        localSolved: Boolean(local?.solved),
+        poolStatus: pool?.status ?? 'missing',
+        ...classifyReconcile({ solved, poolStatus: pool?.status }),
+      });
+    }
+    if (publicationId) seen.add(seenKey(poolId, publicationId));
   }
 
-  // 本地条目若已链接到池中发布（lastPublicationId 命中），也纳入只读视图。
-  // 未登记的本地发布先计数提示，不臆测为「已消失」，避免 v1 任务编号误报。
+  // 本地条目按所属 poolId 分组比对；无 poolId 的 pending_verification 明确标记待核对，不臆测为消失。
   let unregistered = 0;
   for (const item of localItems) {
-    if (!item.lastPublicationId || seen.has(item.lastPublicationId)) continue;
-    const pool = mineById.get(item.lastPublicationId);
+    if (Array.isArray(item.publications) && item.publications.length > 0) {
+      for (const assoc of item.publications) {
+        if (assoc.status === 'closed') continue;
+        const key = seenKey(assoc.poolId, assoc.publicationId);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const solved = Boolean(item.solved);
+        if (!assoc.poolId || assoc.status === 'pending_verification') {
+          entries.push({
+            source: 'local',
+            localId: item.id,
+            poolId: null,
+            poolName: null,
+            publicationId: assoc.publicationId,
+            title: item.title,
+            kind: item.kind,
+            solved,
+            localSolved: solved,
+            poolStatus: 'unknown',
+            state: 'pending_verification',
+            action: 'none',
+          });
+          continue;
+        }
+        const poolName = names.get(assoc.poolId) ?? null;
+        if (errors.has(assoc.poolId) || !mineIndexByPool.has(assoc.poolId)) {
+          entries.push({
+            source: 'local',
+            localId: item.id,
+            poolId: assoc.poolId,
+            poolName,
+            publicationId: assoc.publicationId,
+            title: item.title,
+            kind: item.kind,
+            solved,
+            localSolved: solved,
+            poolStatus: errors.has(assoc.poolId) ? 'error' : 'unconnected',
+            state: 'unverified',
+            action: 'none',
+            ...(errors.has(assoc.poolId) ? { error: errors.get(assoc.poolId) } : {}),
+          });
+          continue;
+        }
+        const pool = mineIndexByPool.get(assoc.poolId).get(assoc.publicationId);
+        entries.push({
+          source: 'local',
+          localId: item.id,
+          poolId: assoc.poolId,
+          poolName,
+          publicationId: assoc.publicationId,
+          title: item.title,
+          kind: item.kind,
+          solved,
+          localSolved: solved,
+          poolStatus: pool?.status ?? 'missing',
+          ...classifyReconcile({ solved, poolStatus: pool?.status }),
+        });
+      }
+      continue;
+    }
+
+    // 兼容无 publications 关联的旧/v1 本地条目：只在当前池查得见时纳入，未命中只计 unregistered。
+    const fallbackPoolId = currentPoolId ?? 'default';
+    if (!item.lastPublicationId || seen.has(seenKey(fallbackPoolId, item.lastPublicationId))) continue;
+    const currentMine = mineIndexByPool.get(fallbackPoolId);
+    const pool = currentMine?.get(item.lastPublicationId);
     if (!pool) {
       unregistered += 1;
       continue;
@@ -83,6 +224,8 @@ export function buildReconcileView({ desired, mine = [], localItems = [] }) {
     entries.push({
       source: 'local',
       localId: item.id,
+      poolId: fallbackPoolId,
+      poolName: names.get(fallbackPoolId) ?? null,
       publicationId: pool.id,
       title: item.title,
       kind: item.kind,
@@ -91,7 +234,7 @@ export function buildReconcileView({ desired, mine = [], localItems = [] }) {
       poolStatus: pool.status,
       ...classifyReconcile({ solved: Boolean(item.solved), poolStatus: pool.status }),
     });
-    seen.add(pool.id);
+    seen.add(seenKey(fallbackPoolId, pool.id));
   }
 
   return { entries, unregistered };

@@ -12,7 +12,10 @@ import {
 } from './modules/pools/index.js';
 import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
 import { callProvider, normalizeProvider } from './modules/providers/index.js';
-import { checkPersonalPublications, publishPersonal, statusAfterPublicationExpires, summarizePublication } from './modules/publications/index.js';
+import {
+  checkPersonalPublications, migrateLegacyPublications, publishPersonal,
+  statusAfterPublicationExpires, summarizePublication,
+} from './modules/publications/index.js';
 import { nextOccurrence, normalizeTiming } from './modules/schedules/index.js';
 import { normalizeWebhook, sendWebhook } from './modules/schedules/index.js';
 import { field, InputError, uuidPattern } from '@wifree/shared/validation.js';
@@ -92,25 +95,40 @@ export class Desk {
   // 工作站自带池插件：与外部 agent 独立安装的是同一核心（pool-plugin/core.js）。
   // 个人 agent 的池工具、个人端发布、池子页全部经这个插件实例调用需求池；
   // 插件也可独立安装给外部 agent，同一核心同一协议。
-  poolPlugin() {
+  currentPoolId() {
+    const pool = this.#currentPool();
+    if (pool) return pool.id;
+    return this.#defaultExchange?.config ? 'default' : null;
+  }
+
+  joinedPoolIds() {
+    const ids = this.#pools().map((pool) => pool.id);
+    if (ids.length > 0) return ids;
+    return this.#defaultExchange?.config ? ['default'] : [];
+  }
+
+  poolPluginFor(poolId) {
+    if (!poolId) return this.poolPlugin();
     const profile = this.profile();
     const identity = this.poolIdentityName();
-    const pool = this.#currentPool();
     let config = null;
     let cacheKey = null;
-    if (pool?.keyCipher && pool?.tokenCipher) {
-      try {
-        config = {
-          id: pool.id, name: pool.name, url: pool.url,
-          key: this.store.decryptSecret(pool.keyCipher),
-          token: this.store.decryptSecret(pool.tokenCipher),
-        };
-        cacheKey = [pool.id, pool.url, pool.keyCipher, pool.tokenCipher, pool.updatedAt].join('|');
-      } catch { return null; }
-    } else if (this.#defaultExchange?.config) {
+    if (poolId === 'default' && this.#defaultExchange?.config) {
       const { url, key, token, name, request } = this.#defaultExchange.config;
       config = { id: 'default', name: '共享池', url, key, token, fallbackName: name, request };
       cacheKey = ['default', url].join('|');
+    } else {
+      const pool = this.#pools().find((entry) => entry.id === poolId);
+      if (pool?.keyCipher && pool?.tokenCipher) {
+        try {
+          config = {
+            id: pool.id, name: pool.name, url: pool.url,
+            key: this.store.decryptSecret(pool.keyCipher),
+            token: this.store.decryptSecret(pool.tokenCipher),
+          };
+          cacheKey = [pool.id, pool.url, pool.keyCipher, pool.tokenCipher, pool.updatedAt].join('|');
+        } catch { return null; }
+      }
     }
     if (!config) return null;
     const signature = [cacheKey, identity, profile.website || '', profile.email || ''].join('|');
@@ -128,6 +146,38 @@ export class Desk {
       this.#poolPlugins.set(cacheKey, { signature, plugin });
       return plugin;
     } catch { return null; }
+  }
+
+  poolPlugin() {
+    const id = this.currentPoolId();
+    return id ? this.poolPluginFor(id) : null;
+  }
+
+  allPoolPlugins() {
+    const plugins = [];
+    const pools = this.#pools();
+    for (const pool of pools) {
+      const plugin = this.poolPluginFor(pool.id);
+      if (plugin) plugins.push({ poolId: pool.id, poolName: pool.name, plugin });
+    }
+    if (!pools.length && this.#defaultExchange?.config) {
+      const plugin = this.poolPluginFor('default');
+      if (plugin) plugins.push({ poolId: 'default', poolName: '共享池', plugin });
+    }
+    return plugins;
+  }
+
+  #poolResolver() {
+    if (!this.allPoolPlugins().length && !this.joinedPoolIds().length) return null;
+    return {
+      poolPluginFor: (poolId) => this.poolPluginFor(poolId),
+      allPoolPlugins: () => this.allPoolPlugins(),
+      joinedPoolIds: () => this.joinedPoolIds(),
+    };
+  }
+
+  async migrateLegacyPublications() {
+    return migrateLegacyPublications(this.store, this.#poolResolver(), this.clock);
   }
 
   #requirePoolPlugin() {
@@ -225,7 +275,9 @@ export class Desk {
       declineInvite: (publicationId, inviteId) =>
         desk.#requirePoolPlugin().myPublications({ action: 'decline', publicationId, inviteId }),
       publicationMeta: (publicationId) => {
-        const item = desk.allPersonalItems().find((entry) => entry.publicationTaskId === publicationId);
+        const item = desk.allPersonalItems().find((entry) =>
+          entry.publicationTaskId === publicationId
+          || entry.publications?.some((pub) => pub.publicationId === publicationId));
         if (!item) return null;
         return {
           title: item.title,
@@ -411,35 +463,110 @@ export class Desk {
   }
 
   // 已解决标记：本地 solved 列为准，不进入发布摘要；条目已发 v2 池子时
-  // 同步期望状态清单并立即取消池中摘要（open 撤回 / locked 完成），不等
-  // 守护下一轮——否则解决掉的需求还挂在池子里被继续邀请。池同步失败不
-  // 回滚本地标记，返回 poolSync 说明，守护对账会兜底。
+  // 按所属 poolId 分组同步期望状态清单并立即取消对应池中的摘要（open 撤回 / locked 完成），
+  // 不再用当前池覆盖其他池，也不误清无 poolId 的待核对记录。池同步失败不回滚本地标记。
   async setPersonalSolved(kind, id, solved) {
     requirePersonalModule(kind);
     if (typeof solved !== 'boolean') throw new InputError('请选择已解决或未解决。');
     const item = requiredItem(this.store.setPersonalSolved(kind, id, solved), '记录');
-    const publicationId = item.publicationTaskId;
-    const plugin = uuidPattern.test(publicationId ?? '')
-      ? this.poolPlugin() : null;
-    if (!plugin) return item;
-    try {
-      try {
-        plugin.desiredState({
-          action: solved ? 'mark_solved' : 'mark_unsolved', publicationId, localId: item.id,
-        });
-      } catch { /* 期望清单未登记该条目时忽略，下面直接动池中摘要。 */ }
-      if (!solved) return { ...item, poolSync: 'marked_unsolved' };
-      const mine = await plugin.myPublications();
-      const pub = (mine.items ?? []).find((entry) => entry.id === publicationId);
-      if (!pub || ['withdrawn', 'expired', 'completed'].includes(pub.status)) {
-        return { ...item, poolSync: 'already_closed' };
-      }
-      const action = pub.status === 'locked' ? 'complete' : 'withdraw';
-      await plugin.myPublications({ action, publicationId });
-      return { ...item, poolSync: action === 'complete' ? 'completed' : 'withdrawn' };
-    } catch (error) {
-      return { ...item, poolSync: 'failed', poolSyncError: error.message };
+    this.store.migrateLegacyPublications();
+    let livePubs = this.store.personalPublications({ localItemId: item.id })
+      .filter((pub) => pub.status !== 'closed' && uuidPattern.test(pub.publicationId));
+    if (livePubs.some((pub) => pub.status === 'pending_verification')) {
+      await this.migrateLegacyPublications();
+      livePubs = this.store.personalPublications({ localItemId: item.id })
+        .filter((pub) => pub.status !== 'closed' && uuidPattern.test(pub.publicationId));
     }
+    if (!livePubs.length) return item;
+
+    const byPool = new Map();
+    for (const pub of livePubs) {
+      const key = pub.poolId ?? null;
+      const list = byPool.get(key) ?? [];
+      list.push(pub);
+      byPool.set(key, list);
+    }
+
+    const details = [];
+    for (const [poolId, pubs] of byPool.entries()) {
+      if (!poolId) {
+        for (const pub of pubs) {
+          details.push({ poolId: null, publicationId: pub.publicationId, poolSync: 'pending_verification' });
+        }
+        continue;
+      }
+      const plugin = this.poolPluginFor(poolId);
+      if (!plugin) {
+        for (const pub of pubs) {
+          details.push({
+            poolId, publicationId: pub.publicationId, poolSync: 'failed',
+            error: '该发布所属的池子未连接或缺少密钥。',
+          });
+        }
+        continue;
+      }
+      try {
+        for (const pub of pubs) {
+          try {
+            plugin.desiredState({
+              action: solved ? 'mark_solved' : 'mark_unsolved',
+              publicationId: pub.publicationId,
+              localId: item.id,
+            });
+          } catch { /* 期望清单未登记该条目时忽略，下面直接动池中摘要。 */ }
+        }
+        if (!solved) {
+          for (const pub of pubs) {
+            details.push({ poolId, publicationId: pub.publicationId, poolSync: 'marked_unsolved' });
+          }
+          continue;
+        }
+        const mine = await plugin.myPublications();
+        const mineById = new Map((mine.items ?? []).map((entry) => [entry.id, entry]));
+        for (const pub of pubs) {
+          const remote = mineById.get(pub.publicationId);
+          if (!remote || ['withdrawn', 'expired', 'completed'].includes(remote.status)) {
+            this.store.closePersonalPublication({
+              localItemId: item.id, poolId, publicationId: pub.publicationId,
+              now: this.clock(), statusAfterClose: statusAfterPublicationExpires,
+            });
+            details.push({ poolId, publicationId: pub.publicationId, poolSync: 'already_closed' });
+            continue;
+          }
+          const action = remote.status === 'locked' ? 'complete' : 'withdraw';
+          await plugin.myPublications({ action, publicationId: pub.publicationId });
+          this.store.closePersonalPublication({
+            localItemId: item.id, poolId, publicationId: pub.publicationId,
+            now: this.clock(), statusAfterClose: statusAfterPublicationExpires,
+          });
+          details.push({
+            poolId, publicationId: pub.publicationId,
+            poolSync: action === 'complete' ? 'completed' : 'withdrawn',
+          });
+        }
+      } catch (error) {
+        for (const pub of pubs) {
+          details.push({ poolId, publicationId: pub.publicationId, poolSync: 'failed', error: error.message });
+        }
+      }
+    }
+
+    const latestItem = this.store.personalItem(kind, id) ?? item;
+    const failed = details.find((entry) => entry.poolSync === 'failed');
+    const summarySync = details.length === 1
+      ? details[0].poolSync
+      : failed
+        ? 'failed'
+        : details.some((entry) => entry.poolSync === 'pending_verification')
+          ? 'pending_verification'
+          : details.find((entry) => entry.poolSync === 'withdrawn' || entry.poolSync === 'completed')?.poolSync
+            ?? details[0].poolSync;
+    return {
+      ...latestItem,
+      poolSync: summarySync,
+      ...(failed?.error ? { poolSyncError: failed.error } : {}),
+      poolSyncDetails: details,
+    };
   }
 
   allPersonalItems() {
@@ -874,35 +1001,79 @@ export class Desk {
     return { message, unread: this.store.unreadAgentMessages() };
   }
 
-  // 只读对账视图：未连接共享后台时明确返回 connected=false，不假装比对。
+  // 只读对账视图：按所属 poolId 分组向各自池子读取 mine，禁止用当前池判定其他池条目消失。
   async poolReconcile() {
     const desiredStatePath = this.desiredStatePath;
     const desired = loadDesiredState(desiredStatePath);
     const localItems = this.allPersonalItems();
-    if (!this.exchange) {
-      return { connected: false, desiredStatePath, entries: [], unregistered: 0 };
+    const plugins = this.allPoolPlugins();
+    const poolNames = new Map(this.#pools().map((pool) => [pool.id, pool.name]));
+    const currentPoolId = this.currentPoolId();
+
+    if (!plugins.length) {
+      if (!this.exchange) {
+        return { connected: false, desiredStatePath, entries: [], unregistered: 0 };
+      }
+      try {
+        const result = await this.exchange.v2.myPublications();
+        const mine = Array.isArray(result?.items) ? result.items : [];
+        const mineByPool = new Map([['default', mine]]);
+        return {
+          connected: true, desiredStatePath, currentPoolId: currentPoolId ?? 'default',
+          ...buildReconcileView({ desired, mine, mineByPool, poolNames, currentPoolId: currentPoolId ?? 'default', localItems }),
+        };
+      } catch (error) {
+        return {
+          connected: true, desiredStatePath, entries: [], unregistered: 0,
+          error: error instanceof InputError ? error.message : '无法读取池中发布状态。',
+        };
+      }
     }
-    try {
-      const plugin = this.poolPlugin();
-      const result = plugin ? await plugin.myPublications() : await this.exchange.v2.myPublications();
-      const mine = Array.isArray(result?.items) ? result.items : [];
-      return { connected: true, desiredStatePath, ...buildReconcileView({ desired, mine, localItems }) };
-    } catch (error) {
-      return {
-        connected: true, desiredStatePath, entries: [], unregistered: 0,
-        error: error instanceof InputError ? error.message : '无法读取池中发布状态。',
-      };
-    }
+
+    const mineByPool = new Map();
+    const poolErrors = new Map();
+    await Promise.all(plugins.map(async ({ poolId, poolName, plugin }) => {
+      if (poolName) poolNames.set(poolId, poolName);
+      try {
+        const result = await plugin.myPublications();
+        mineByPool.set(poolId, Array.isArray(result?.items) ? result.items : []);
+      } catch (error) {
+        poolErrors.set(poolId, error instanceof InputError ? error.message : '无法读取池中发布状态。');
+      }
+    }));
+
+    return {
+      connected: true,
+      desiredStatePath,
+      currentPoolId,
+      ...buildReconcileView({ desired, mineByPool, poolErrors, poolNames, currentPoolId, localItems }),
+      ...(poolErrors.size === plugins.length && plugins.length > 0
+        ? { error: [...poolErrors.values()][0] }
+        : {}),
+    };
   }
 
-  // 撤回自己在池中的 v2 发布（个人端可用；旧条目无撤回接口，只能等过期）。
-  async withdrawPoolPublication(id) {
+  // 撤回自己在池中的 v2 发布（个人端可用；按所属 poolId 路由并只关闭该池关联，不影响其他池）。
+  async withdrawPoolPublication(id, poolId = null) {
     const publicationId = field(id, '发布编号', 64, { required: true });
-    const result = await this.#requirePoolPlugin().myPublications({ action: 'withdraw', publicationId });
-    for (const kind of personalKinds) {
-      const item = this.store.personalItems(kind)
-        .find((entry) => entry.publicationTaskId === publicationId);
-      if (item) this.store.finishPersonalPublication(item, statusAfterPublicationExpires(item), this.clock());
+    const assoc = this.store.findPersonalPublication(publicationId, poolId);
+    const targetPoolId = poolId ?? assoc?.poolId ?? this.currentPoolId();
+    const plugin = targetPoolId ? this.poolPluginFor(targetPoolId) : this.#requirePoolPlugin();
+    if (!plugin) throw new InputError('还没有连接池子，请先在「池子」里添加并选中。', 503);
+    const result = await plugin.myPublications({ action: 'withdraw', publicationId });
+    const updated = this.store.closePersonalPublication({
+      poolId: targetPoolId,
+      publicationId,
+      now: this.clock(),
+      statusAfterClose: statusAfterPublicationExpires,
+    });
+    if (!updated.length) {
+      for (const kind of personalKinds) {
+        const item = this.store.personalItems(kind)
+          .find((entry) => entry.publicationTaskId === publicationId
+            && !entry.publications?.some((pub) => pub.status !== 'closed' && pub.poolId !== targetPoolId));
+        if (item) this.store.finishPersonalPublication(item, statusAfterPublicationExpires(item), this.clock());
+      }
     }
     return result;
   }
@@ -917,20 +1088,36 @@ export class Desk {
       shop: () => this.shop(),
       identityName: () => this.poolIdentityName(),
       contacts: (profile) => this.poolContacts(profile),
-      withdraw: (id) => this.withdrawPoolPublication(id),
+      withdraw: (id) => this.withdrawPoolPublication(id, this.currentPoolId()),
     });
   }
 
   async publicationStatus(id) {
     const publicationId = field(id, '发布 ID', 64, { required: true }).toLowerCase();
     if (uuidPattern.test(publicationId)) {
-      const mine = await this.#requirePoolPlugin().myPublications();
+      const assoc = this.store.findPersonalPublication(publicationId);
+      const plugin = assoc?.poolId ? this.poolPluginFor(assoc.poolId) : this.#requirePoolPlugin();
+      if (!plugin) throw new InputError('该发布所属的池子未连接或缺少密钥。', 503);
+      const mine = await plugin.myPublications();
       const own = mine.items.find((entry) => entry.id === publicationId);
-      if (own) return { id: own.id, status: own.status, protocolVersion: 2, expiresAt: own.expiresAt, exists: true };
-      const found = await this.#requirePoolPlugin().search({ limit: 20, includeMine: '1' });
+      if (own) {
+        return {
+          id: own.id, status: own.status, protocolVersion: 2, expiresAt: own.expiresAt, exists: true,
+          ...(assoc?.poolId ? { poolId: assoc.poolId } : {}),
+        };
+      }
+      const found = await plugin.search({ limit: 20, includeMine: '1' });
       const pub = found.items.find((entry) => entry.id === publicationId);
-      if (!pub) return { id: publicationId, status: 'missing', protocolVersion: 2, exists: false };
-      return { id: pub.id, status: 'active', protocolVersion: 2, expiresAt: pub.expiresAt, exists: true };
+      if (!pub) {
+        return {
+          id: publicationId, status: 'missing', protocolVersion: 2, exists: false,
+          ...(assoc?.poolId ? { poolId: assoc.poolId } : {}),
+        };
+      }
+      return {
+        id: pub.id, status: 'active', protocolVersion: 2, expiresAt: pub.expiresAt, exists: true,
+        ...(assoc?.poolId ? { poolId: assoc.poolId } : {}),
+      };
     }
     if (!publicationIdPattern.test(publicationId)) throw new InputError('发布 ID 格式无效。');
     if (!this.tasks) throw new InputError('任务后台暂不可用，请检查本机 Redis。', 503);
@@ -945,17 +1132,19 @@ export class Desk {
     return item;
   }
 
-  finishPersonalPublication(item, status, taskId = null) {
-    const published = this.store.finishPersonalPublication(item, status, this.clock(), taskId);
+  finishPersonalPublication(item, status, taskId = null, poolId = null) {
+    const published = this.store.finishPersonalPublication(item, status, this.clock(), taskId, poolId);
     if (published) return published;
     const current = this.store.personalItem(item.kind, item.id);
     if (current && current.title === item.title && current.category === item.category
       && current.description === item.description && JSON.stringify(current.details) === JSON.stringify(item.details)) {
       const matchingStatus = current.status === status;
-      if (matchingStatus && (current.publicationTaskId ?? null) === taskId) return current;
+      const alreadyBound = !poolId
+        || current.publications?.some((pub) => pub.poolId === poolId && pub.publicationId === taskId && pub.status === 'active');
+      if (matchingStatus && (current.publicationTaskId ?? null) === taskId && alreadyBound) return current;
       const expired = item.publicationTaskId && current.status === statusAfterPublicationExpires(item);
-      if (taskId && !current.publicationTaskId && (matchingStatus || expired)) {
-        const republished = this.store.finishPersonalPublication(current, status, this.clock(), taskId);
+      if (taskId && (!current.publicationTaskId || poolId) && (matchingStatus || expired)) {
+        const republished = this.store.finishPersonalPublication(current, status, this.clock(), taskId, poolId);
         if (republished) return republished;
       }
     }
@@ -1223,9 +1412,10 @@ export class Desk {
 
   tick() {
     const now = this.clock();
-    if (this.tasks && !this.#publicationCheck && now >= this.#nextPublicationCheckAt) {
+    const poolResolver = this.#poolResolver();
+    if ((this.tasks || poolResolver) && !this.#publicationCheck && now >= this.#nextPublicationCheckAt) {
       this.#nextPublicationCheckAt = now + publicationCheckIntervalMs;
-      this.#publicationCheck = checkPersonalPublications(this.store, this.tasks, this.clock, this.poolPlugin())
+      this.#publicationCheck = checkPersonalPublications(this.store, this.tasks, this.clock, poolResolver)
         .catch((error) => console.error('发布状态检查失败。', error.code ?? error.name))
         .finally(() => { this.#publicationCheck = undefined; });
     }
