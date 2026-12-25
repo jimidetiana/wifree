@@ -5,8 +5,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import {
   buildEmailReply, decideInvite, emptyDesiredState, loadDesiredState, markSolved,
-  planPublication, reconcileOnce, registerPublication, saveDesiredState, shiftedSummary,
+  markTerminal, markWithdrawn, planPublication, reconcileOnce, registerPublication,
+  saveDesiredState, shiftedSummary,
 } from '../pool-plugin/reconcile.js';
+import { createPoolPlugin } from '../pool-plugin/core.js';
+import { buildReconcileView, classifyReconcile } from '../personal-agent/server/modules/reconcile/index.js';
 import { watchConfigFromEnv } from '../pool-plugin/watch.js';
 
 const future = Date.now() + 7 * 24 * 3600_000;
@@ -285,4 +288,217 @@ test('delivery need_address on email-only invite does not send email before sele
     assert.throws(() => readFileSync(outboxPath, 'utf8'), /ENOENT/);
     assert.ok(!JSON.stringify(state).includes('buyer@example.com'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('batch6: negotiating publication prevents daemon auto-select while non-negotiation auto-selects', async () => {
+  const state = emptyDesiredState();
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-neg', summary });
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-normal', summary: { ...summary, title: '普通定向联系' } });
+  const plugin = fakePlugin();
+  const inbox = {
+    receivedInvites: [
+      {
+        id: 'inv-neg-1', publicationId: 'pub-neg', status: 'pending',
+        replyChannel: { type: 'agent', endpoint: 'https://seller1.example.com/agent' },
+        card: { name: '报价方1', contactTypes: ['agent'], contacts: [], contactsRedacted: true },
+      },
+      {
+        id: 'inv-norm-1', publicationId: 'pub-normal', status: 'pending',
+        replyChannel: { type: 'agent', endpoint: 'https://seller2.example.com/agent' },
+        card: { name: '普通应答者', contactTypes: ['agent'], contacts: [], contactsRedacted: true },
+      },
+    ],
+    myPublications: [
+      {
+        id: 'pub-neg', status: 'open', summary: { title: '找人修空调' },
+        capacity: { mode: 'single', remaining: 1 },
+        conversation: { participants: 2, stage: 'quoted', lastActivityAt: 1000, unreadFor: [], version: 2 },
+      },
+      {
+        id: 'pub-normal', status: 'open', summary: { title: '普通定向联系' },
+        capacity: { mode: 'single', remaining: 1 },
+      },
+    ],
+  };
+  const actions = await reconcileOnce({ plugin, poolId: 'main', state, inbox, log: () => {} });
+  // 协商中的需求：只登记并延后，绝不自动 select
+  assert.ok(actions.some((a) => a.action === 'invite_negotiating_deferred' && a.inviteId === 'inv-neg-1'));
+  assert.ok(!plugin.calls.some((c) => c[0] === 'manage' && c[1].inviteId === 'inv-neg-1'));
+  const negEntry = state.invites.find((i) => i.inviteId === 'inv-neg-1');
+  assert.equal(negEntry.decision, 'pending');
+  // 非协商需求：原有自动 select 行为保留
+  assert.ok(actions.some((a) => a.action === 'invite_accepted' && a.inviteId === 'inv-norm-1'));
+  assert.ok(plugin.calls.some((c) => c[0] === 'manage' && c[1].action === 'select' && c[1].inviteId === 'inv-norm-1'));
+});
+
+test('batch6 M4: invite decision and reply delivery retry separately without re-deciding', async () => {
+  const state = emptyDesiredState();
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-1', summary });
+  let failReply = true;
+  const plugin = fakePlugin({
+    agentMessage: async (args) => {
+      plugin.calls.push(['agentMessage', args]);
+      if (failReply) throw new Error('对端智能体暂时离线');
+      return { delivered: true };
+    },
+  });
+  const pendingInbox = {
+    receivedInvites: [{
+      id: 'inv-retry', publicationId: 'pub-1', status: 'pending',
+      replyChannel: { type: 'agent', endpoint: 'https://peer.example.com/agent' },
+      card: { name: '师傅A', contactTypes: ['agent'], contacts: [], contactsRedacted: true },
+    }],
+    myPublications: [{ id: 'pub-1', status: 'open', summary: { title: '找人修空调' }, capacity: { mode: 'single', remaining: 1 } }],
+  };
+  // 第 1 轮：select 成功并落账 decision='accepted'，但回复投递失败
+  const round1 = await reconcileOnce({ plugin, poolId: 'main', state, inbox: pendingInbox, log: () => {}, now: () => 1_000_000 });
+  assert.ok(round1.some((a) => a.action === 'invite_reply_failed' && a.inviteId === 'inv-retry'));
+  const invState = state.invites.find((i) => i.inviteId === 'inv-retry');
+  assert.equal(invState.decision, 'accepted');
+  assert.equal(invState.reply.status, 'failed');
+  assert.equal(plugin.calls.filter((c) => c[0] === 'manage').length, 1);
+
+  // 第 2 轮：池中该邀请已变为 selected（不再是 pending），退避到期后仅重试回复投递，绝不重复调用 select
+  failReply = false;
+  const selectedInbox = {
+    receivedInvites: [{
+      id: 'inv-retry', publicationId: 'pub-1', status: 'selected',
+      replyChannel: { type: 'agent', endpoint: 'https://peer.example.com/agent' },
+      card: { name: '师傅A', contactTypes: ['agent'], contacts: [{ type: 'agent', value: 'https://peer.example.com/agent' }] },
+    }],
+    myPublications: [{ id: 'pub-1', status: 'locked', summary: { title: '找人修空调' }, capacity: { mode: 'single', remaining: 0 } }],
+  };
+  const round2 = await reconcileOnce({
+    plugin, poolId: 'main', state, inbox: selectedInbox, log: () => {},
+    now: () => invState.nextRetryAt + 1000,
+  });
+  assert.ok(round2.some((a) => a.action === 'invite_reply_delivered' && a.inviteId === 'inv-retry' && a.decision === 'accepted'));
+  assert.equal(plugin.calls.filter((c) => c[0] === 'manage').length, 1, 'must never re-decide or re-select');
+  assert.equal(plugin.calls.filter((c) => c[0] === 'agentMessage').length, 2);
+  assert.equal(invState.reply.status, 'sent');
+  assert.equal(invState.replyChannel, null);
+});
+
+test('batch6 M5: requireConfirm republish lands in awaiting_confirmation without losing publicationId', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wifree-reconcile-confirm-'));
+  try {
+    const desiredStatePath = join(dir, 'desired.json');
+    const key = 'a'.repeat(64);
+    const token = 'b'.repeat(64);
+    const plugin = createPoolPlugin({
+      pools: [{ id: 'main', name: '主池', url: 'http://127.0.0.1:4180' }],
+      credentials: { exchangeKey: key, clientToken: token, clientName: '测试智能体', profileUrl: 'https://example.com/me' },
+      options: { requireConfirm: true, desiredStatePath },
+      request: async () => new Response(JSON.stringify({
+        created: true,
+        publication: { id: 'pub-confirmed-new', status: 'open', summary },
+      }), { status: 201, headers: { 'Content-Type': 'application/json' } }),
+    });
+    const state = emptyDesiredState();
+    registerPublication(state, { poolId: 'main', publicationId: 'pub-orig-1', summary });
+    saveDesiredState(desiredStatePath, state);
+
+    const emptyInbox = { receivedInvites: [], myPublications: [] };
+    const r1 = await reconcileOnce({ plugin, poolId: 'main', state, desiredStatePath, inbox: emptyInbox, log: () => {} });
+    assert.equal(r1.length, 1);
+    assert.equal(r1[0].action, 'republish_awaiting_confirmation');
+    assert.ok(r1[0].preparedId);
+    // 原 publicationId 不丢失，不伪造 republished，状态落为 awaiting_confirmation
+    assert.equal(state.publications[0].publicationId, 'pub-orig-1');
+    assert.equal(state.publications[0].state, 'awaiting_confirmation');
+    assert.equal(state.publications[0].pendingConfirmation.preparedId, r1[0].preparedId);
+
+    // 下一轮对账不重复创建草稿、不丢草稿
+    const r2 = await reconcileOnce({ plugin, poolId: 'main', state, desiredStatePath, inbox: emptyInbox, log: () => {} });
+    assert.equal(r2.length, 0);
+    assert.equal(state.publications[0].pendingConfirmation.preparedId, r1[0].preparedId);
+
+    // 个人端只读对账视图也展示 awaiting_confirmation
+    const view = buildReconcileView({ desired: state, mineByPool: new Map([['main', []]]), currentPoolId: 'main' });
+    assert.equal(view.entries[0].state, 'awaiting_confirmation');
+    assert.equal(view.entries[0].action, 'confirm');
+    assert.equal(view.entries[0].preparedId, r1[0].preparedId);
+
+    // 主人确认后真正发布，替换 publicationId 并清草稿
+    const confirmed = await plugin.publish({ preparedId: r1[0].preparedId, confirmed: true });
+    assert.equal(confirmed.publicationId, 'pub-confirmed-new');
+    const persisted = loadDesiredState(desiredStatePath);
+    assert.equal(persisted.publications.length, 1);
+    assert.equal(persisted.publications[0].publicationId, 'pub-confirmed-new');
+    assert.equal(persisted.publications[0].state, 'active');
+    assert.equal(persisted.publications[0].pendingConfirmation, null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('batch6: monotonic reconcile state machine ignores stale snapshots and never resurrects terminal/withdrawn entries', async () => {
+  const state = emptyDesiredState();
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-deal', summary });
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-withdrawn', summary: { ...summary, title: '已撤回' } });
+  registerPublication(state, { poolId: 'main', publicationId: 'pub-active', summary: { ...summary, title: '仍在挂着' } });
+  markWithdrawn(state, { publicationId: 'pub-withdrawn' });
+  const plugin = fakePlugin();
+
+  // 第 1 轮（snapshotAt=2000）：pub-deal 收到 deal 终态信号，pub-active 处于 open (updatedAt=2000, version=3)
+  await reconcileOnce({
+    plugin, poolId: 'main', state, snapshotAt: 2000, log: () => {},
+    inbox: {
+      receivedInvites: [],
+      myPublications: [
+        {
+          id: 'pub-deal', status: 'completed', updatedAt: 2000,
+          summary: { title: '找人修空调' },
+          conversation: { participants: 1, stage: 'deal', lastActivityAt: 2000, unreadFor: [], version: 4 },
+        },
+        {
+          id: 'pub-active', status: 'open', updatedAt: 2000,
+          summary: { title: '仍在挂着' },
+          conversation: { participants: 1, stage: 'confirming', lastActivityAt: 2000, unreadFor: [], version: 3 },
+        },
+      ],
+    },
+  });
+  const dealEntry = state.publications.find((p) => p.publicationId === 'pub-deal');
+  const activeEntry = state.publications.find((p) => p.publicationId === 'pub-active');
+  assert.equal(dealEntry.terminalStatus, 'completed');
+  assert.equal(dealEntry.solved, true);
+  assert.equal(activeEntry.conversationVersion, 3);
+  assert.equal(activeEntry.conversationStage, 'confirming');
+
+  // 第 2 轮（旧快照 snapshotAt=1500，旧版本 version=1，且 pub-deal/pub-withdrawn 不在列表里）：
+  // 旧快照必须被忽略，已成交/已撤回条目绝不被重发复活，活跃条目信号不被旧版本覆盖
+  const staleActions = await reconcileOnce({
+    plugin, poolId: 'main', state, snapshotAt: 1500, log: () => {},
+    inbox: {
+      receivedInvites: [],
+      myPublications: [
+        {
+          id: 'pub-active', status: 'expired', updatedAt: 1500,
+          summary: { title: '仍在挂着' },
+          conversation: { participants: 1, stage: 'quoted', lastActivityAt: 1500, unreadFor: [], version: 1 },
+        },
+      ],
+    },
+  });
+  assert.ok(staleActions.some((a) => a.action === 'stale_snapshot_ignored'));
+  assert.equal(plugin.calls.filter((c) => c[0] === 'publish').length, 0);
+  assert.equal(activeEntry.conversationVersion, 3);
+  assert.equal(activeEntry.conversationStage, 'confirming');
+
+  // 第 3 轮（新快照 snapshotAt=3000，pub-deal 和 pub-withdrawn 都消失，也不重发复活）
+  const r3 = await reconcileOnce({
+    plugin, poolId: 'main', state, snapshotAt: 3000, log: () => {},
+    inbox: {
+      receivedInvites: [],
+      myPublications: [
+        { id: 'pub-active', status: 'open', updatedAt: 3000, summary: { title: '仍在挂着' } },
+      ],
+    },
+  });
+  assert.equal(r3.filter((a) => a.action === 'republished').length, 0);
+  assert.equal(plugin.calls.filter((c) => c[0] === 'publish').length, 0);
+  assert.equal(classifyReconcile({ solved: false, withdrawn: true, poolStatus: 'missing' }).state, 'withdrawn');
+  assert.equal(classifyReconcile({ solved: false, terminalStatus: 'deal', poolStatus: 'missing' }).action, 'none');
+  // markTerminal 幂等且单调
+  markTerminal(state, { publicationId: 'pub-active', terminalStatus: 'deal' });
+  assert.equal(planPublication(activeEntry, null).action, 'none');
 });

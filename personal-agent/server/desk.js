@@ -466,7 +466,22 @@ export class Desk {
 
   deletePersonal(kind, id) {
     requirePersonalModule(kind);
+    const existing = this.store.personalItem(kind, id);
     requiredItem(this.store.deletePersonal(kind, id), '记录');
+    // 本地条目已删除时，同步标记期望清单为已撤回，避免守护重发复活已删条目。
+    if (existing) {
+      const pubIds = new Set();
+      if (existing.publicationTaskId && uuidPattern.test(existing.publicationTaskId)) pubIds.add(existing.publicationTaskId);
+      if (existing.lastPublicationId && uuidPattern.test(existing.lastPublicationId)) pubIds.add(existing.lastPublicationId);
+      for (const pub of existing.publications ?? []) {
+        if (pub.publicationId && uuidPattern.test(pub.publicationId)) pubIds.add(pub.publicationId);
+      }
+      for (const publicationId of pubIds) {
+        try {
+          this.poolPlugin()?.desiredState({ action: 'mark_withdrawn', publicationId, localId: existing.id });
+        } catch { /* 清单未登记或未连池时忽略 */ }
+      }
+    }
   }
 
   // 已解决标记：本地 solved 列为准，不进入发布摘要；条目已发 v2 池子时
@@ -1090,6 +1105,10 @@ export class Desk {
     const plugin = targetPoolId ? this.poolPluginFor(targetPoolId) : this.#requirePoolPlugin();
     if (!plugin) throw new InputError('还没有连接池子，请先在「池子」里添加并选中。', 503);
     const result = await plugin.myPublications({ action: 'withdraw', publicationId });
+    // 确保期望状态清单同步标记为已撤回，守护后续对账不会重发复活。
+    try {
+      plugin.desiredState({ action: 'mark_withdrawn', publicationId, localId: assoc?.localItemId });
+    } catch { /* 清单未登记时忽略 */ }
     const updated = this.store.closePersonalPublication({
       poolId: targetPoolId,
       publicationId,

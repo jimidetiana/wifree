@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { mergeConversationSignal } from '@wifree/shared/negotiation.js';
 import {
   contactTypesOf, hasRedactedContacts, poolRules, replyChannelFromContacts,
   sanitizeCard, sanitizeContacts, sanitizeSummary,
@@ -357,17 +358,33 @@ export function createExchangeStore(filename, clock = Date.now) {
             invite: viewInvite(row, { includeCounterpartReplyChannel: true, includeRequesterReplyChannel: false }),
           };
         },
-        // conversation 信号：发布者或该发布邀请参与者可更新；只存白名单字段。
+        // conversation 信号：发布者或该发布邀请参与者可更新；只存白名单字段，单调版本递增，旧版本回放忽略。
         conversationSignal(id, actorId, signal) {
           sweep();
-          const pub = getPub(id);
-          if (!pub) return { error: 'not_found' };
-          const participant = pub.publisherId === actorId || db.prepare(
-            'SELECT 1 AS ok FROM invites_v2 WHERE publicationId=? AND requesterId=?').get(id, actorId);
-          if (!participant) return { error: 'not_participant' };
-          db.prepare('UPDATE publications_v2 SET conversationJson=?, updatedAt=? WHERE id=?')
-            .run(JSON.stringify(signal), clock(), id);
-          return { conversation: signal };
+          const now = clock();
+          const tx = db.prepare('BEGIN IMMEDIATE');
+          tx.run();
+          try {
+            const pub = getPub(id);
+            if (!pub) { db.exec('ROLLBACK'); return { error: 'not_found' }; }
+            const isPublisher = pub.publisherId === actorId;
+            const participant = isPublisher || db.prepare(
+              'SELECT 1 AS ok FROM invites_v2 WHERE publicationId=? AND requesterId=?').get(id, actorId);
+            if (!participant) { db.exec('ROLLBACK'); return { error: 'not_participant' }; }
+            const current = pub.conversationJson ? JSON.parse(pub.conversationJson) : null;
+            const merged = mergeConversationSignal(current, signal, { isPublisher });
+            if (merged.ignored) {
+              db.exec('COMMIT');
+              return { conversation: merged.signal, ignored: true, reason: merged.reason };
+            }
+            db.prepare('UPDATE publications_v2 SET conversationJson=?, updatedAt=? WHERE id=?')
+              .run(JSON.stringify(merged.signal), now, id);
+            db.exec('COMMIT');
+            return { conversation: merged.signal, ignored: false };
+          } catch (error) {
+            try { db.exec('ROLLBACK'); } catch { /* 已回滚 */ }
+            throw error;
+          }
         },
         inbox(actorId) {
           sweep();

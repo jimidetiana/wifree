@@ -58,13 +58,28 @@ export function extractEvents(inbox, poolId = 'default') {
     }
   }
   for (const pub of inbox.myPublications ?? []) {
-    if (pub.status === 'open') continue;
-    events.push({
-      id: `${poolId}:publication-${pub.status}:${pub.id}`,
-      type: 'publication_status', poolId,
-      publicationId: pub.id, publicationTitle: pub.summary?.title ?? '',
-      status: pub.status, fromName: '', profileUrl: '', at: pub.updatedAt ?? null,
-    });
+    if (pub.status !== 'open') {
+      events.push({
+        id: `${poolId}:publication-${pub.status}:${pub.id}`,
+        type: 'publication_status', poolId,
+        publicationId: pub.id, publicationTitle: pub.summary?.title ?? '',
+        status: pub.status, fromName: '', profileUrl: '', at: pub.updatedAt ?? null,
+      });
+    }
+    if (pub.conversation && typeof pub.conversation === 'object') {
+      const conv = pub.conversation;
+      const versionKey = conv.version != null
+        ? `v${conv.version}`
+        : `${conv.stage ?? ''}:${conv.participants ?? 0}:${conv.lastActivityAt ?? 0}`;
+      events.push({
+        id: `${poolId}:conversation:${pub.id}:${versionKey}`,
+        type: 'conversation_signal', poolId,
+        publicationId: pub.id, publicationTitle: pub.summary?.title ?? '',
+        stage: conv.stage ?? '', participants: conv.participants ?? 0,
+        version: conv.version ?? null,
+        fromName: '', profileUrl: '', at: conv.lastActivityAt ?? pub.updatedAt ?? null,
+      });
+    }
   }
   return events;
 }
@@ -98,6 +113,8 @@ export function describeEvent(event) {
       return `你发出的邀请已失效${title}。`;
     case 'publication_status':
       return `你的发布${title}状态变为 ${event.status}。`;
+    case 'conversation_signal':
+      return `你的发布${title}有协商进展（阶段 ${event.stage || '未知'}，${event.participants ?? 0} 个分支），请在个人端查看比价与选定。`;
     default:
       return `池子新事件 ${event.type}${title}`;
   }

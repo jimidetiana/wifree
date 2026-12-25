@@ -13,9 +13,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { signAgentMessage } from '@wifree/shared/agent-message.js';
 import {
-  marketSignalOf, NegotiationError, negotiationLimits, negotiationMessageHash,
+  marketSignalOf, mergeConversationSignal, NegotiationError, negotiationLimits, negotiationMessageHash,
   normalizeNegotiationNote, normalizeNegotiationPayload, rankNegotiationBranches,
-  validateNegotiationMessage,
+  summarizeNegotiationSignal, validateNegotiationMessage,
 } from '@wifree/shared/negotiation.js';
 import { field, InputError, jsonObject } from '@wifree/shared/validation.js';
 
@@ -88,17 +88,47 @@ export function createNegotiationService(deps) {
     };
   }
 
+  const signalCache = new Map();
+
+  function ingestPoolSignal(threadId, poolSignal, { isPublisher = true } = {}) {
+    if (!poolSignal || typeof poolSignal !== 'object') return signalCache.get(threadId) ?? null;
+    const current = signalCache.get(threadId) ?? null;
+    try {
+      const merged = mergeConversationSignal(current, poolSignal, { isPublisher });
+      if (!merged.ignored) signalCache.set(threadId, merged.signal);
+      return signalCache.get(threadId) ?? merged.signal;
+    } catch {
+      return current;
+    }
+  }
+
   function threadView(threadId) {
     const branches = store.negotiationBranches(threadId).map(branchView);
     const role = branches[0]?.role ?? null;
+    const cachedSignal = signalCache.get(threadId) ?? null;
+    const localSummary = branches.length
+      ? summarizeNegotiationSignal(branches, {
+        version: cachedSignal?.version ?? null,
+        lastActivityAt: Math.max(
+          cachedSignal?.lastActivityAt ?? 0,
+          ...branches.map((b) => b.updatedAt ?? 0),
+        ) || clock(),
+        unreadFor: cachedSignal?.unreadFor ?? [],
+      })
+      : cachedSignal;
     return {
       threadId,
       role,
       title: branches[0]?.title ?? '',
       branches,
-      // 发布者看全部分支比价；应答者只见聚合区间（防贴身压价）。
+      // 发布者看全部分支比价与按版本取最新的汇总信号；应答者只见聚合区间（防贴身压价）。
       ...(role === 'publisher'
-        ? { comparison: rankNegotiationBranches(branches) }
+        ? {
+          comparison: rankNegotiationBranches(branches),
+          signalSummary: cachedSignal && localSummary && (cachedSignal.version ?? 0) > (localSummary.version ?? 0)
+            ? cachedSignal
+            : localSummary,
+        }
         : { marketSignal: branches[0]?.marketSignal ?? { quoteCount: 0, priceRangeCents: null } }),
     };
   }
@@ -109,15 +139,23 @@ export function createNegotiationService(deps) {
       if (!client?.v2?.conversationSignal) return;
       const branches = store.negotiationBranches(threadId);
       if (!branches.length) return;
-      const stage = branches.some((b) => b.stage === 'deal') ? 'deal'
-        : branches.every((b) => b.stage === 'closed') ? 'closed'
-          : branches.map((b) => b.stage).sort().at(-1);
-      await client.v2.conversationSignal(threadId, {
-        participants: Math.min(branches.length, negotiationLimits.maxBranches),
-        stage,
+      const isPublisher = branches[0]?.role === 'publisher';
+      const prev = signalCache.get(threadId) ?? null;
+      const nextVersion = (prev?.version ?? 0) + 1;
+      const signal = summarizeNegotiationSignal(branches, {
+        version: nextVersion,
         lastActivityAt: clock(),
         unreadFor: unreadRole ? branches.map((b) => unreadHash(b.branchId, unreadRole)) : [],
       });
+      const response = await client.v2.conversationSignal(threadId, signal);
+      if (response?.conversation) {
+        const current = signalCache.get(threadId) ?? null;
+        if (!current || (response.conversation.version ?? 0) >= (current.version ?? 0)) {
+          signalCache.set(threadId, response.conversation);
+        }
+      } else {
+        ingestPoolSignal(threadId, signal, { isPublisher });
+      }
     } catch { /* 信号同步失败不挡协商，守护下一轮可补。 */ }
   }
 
@@ -908,5 +946,5 @@ export function createNegotiationService(deps) {
     throw new InputError('action 应为 status、reconcile、quote、question、answer、confirm、accept、select、decline、compare 或 approve（不还价，无 counter）。');
   }
 
-  return { negotiate, receive, threadView, syncSignal };
+  return { negotiate, receive, threadView, syncSignal, ingestPoolSignal };
 }
