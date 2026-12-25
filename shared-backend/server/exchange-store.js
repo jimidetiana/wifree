@@ -169,19 +169,31 @@ export function createExchangeStore(filename, clock = Date.now) {
           createdAt: row.createdAt, updatedAt: row.updatedAt,
         };
       };
-      // 惰性 sweep：过期摘要、锁定超时释放名额。
+      const selectedCount = (publicationId) =>
+        db.prepare("SELECT COUNT(*) AS n FROM invites_v2 WHERE publicationId=? AND status='selected'").get(publicationId).n;
+      // 惰性 sweep：过期摘要、锁定超时释放名额（遵循 remaining = total - 已占用）。
       function sweep() {
         const now = clock();
         db.prepare("UPDATE publications_v2 SET status='expired', updatedAt=? WHERE status IN ('open','locked') AND expiresAt<=?")
           .run(now, now);
         const timedOut = db.prepare(
-          "SELECT id, capacityTotal FROM publications_v2 WHERE status='locked' AND lockExpiresAt IS NOT NULL AND lockExpiresAt<=? AND expiresAt>?")
+          "SELECT id, capacityMode, capacityTotal FROM publications_v2 WHERE status='locked' AND lockExpiresAt IS NOT NULL AND lockExpiresAt<=? AND expiresAt>?")
           .all(now, now);
         for (const pub of timedOut) {
-          db.prepare("UPDATE invites_v2 SET status='expired', reason='lock_timeout', updatedAt=? WHERE publicationId=? AND status='selected'")
-            .run(now, pub.id);
-          db.prepare("UPDATE publications_v2 SET status='open', capacityRemaining=?, lockExpiresAt=NULL, updatedAt=? WHERE id=?")
-            .run(pub.capacityTotal, now, pub.id);
+          // 单接（single）锁定超时释放唯一占用名额；多接（multi）不重置已选定名额。
+          if (pub.capacityMode === 'single') {
+            db.prepare("UPDATE invites_v2 SET status='expired', reason='lock_timeout', updatedAt=? WHERE publicationId=? AND status='selected'")
+              .run(now, pub.id);
+          }
+          let nextRemaining = null;
+          let nextStatus = 'open';
+          if (pub.capacityMode !== 'unlimited') {
+            const occupied = selectedCount(pub.id);
+            nextRemaining = Math.max(0, (pub.capacityTotal ?? 0) - occupied);
+            nextStatus = nextRemaining > 0 ? 'open' : 'locked';
+          }
+          db.prepare('UPDATE publications_v2 SET status=?, capacityRemaining=?, lockExpiresAt=NULL, updatedAt=? WHERE id=?')
+            .run(nextStatus, nextRemaining, now, pub.id);
         }
       }
       const getPub = (id) => db.prepare('SELECT * FROM publications_v2 WHERE id=?').get(id);
@@ -220,9 +232,26 @@ export function createExchangeStore(filename, clock = Date.now) {
             if (action === 'modify') {
               if (pub.status !== 'open') { db.exec('ROLLBACK'); return { error: 'not_open' }; }
               const s = payload.summary;
-              db.prepare(`UPDATE publications_v2 SET summaryJson=?, capacityMode=?, capacityTotal=?,
-                capacityRemaining=?, updatedAt=? WHERE id=?`)
-                .run(JSON.stringify(s), s.capacity.mode, s.capacity.total, s.capacity.total, now, id);
+              const occupied = selectedCount(id);
+              let nextRemaining = null;
+              let nextStatus = 'open';
+              let nextLockExpiresAt = null;
+              if (s.capacity.mode !== 'unlimited') {
+                if (s.capacity.total < occupied) {
+                  db.exec('ROLLBACK');
+                  return { error: 'capacity_below_occupied' };
+                }
+                nextRemaining = s.capacity.total - occupied;
+                if (nextRemaining === 0) {
+                  nextStatus = 'locked';
+                  nextLockExpiresAt = now + lockTimeoutMs;
+                  db.prepare("UPDATE invites_v2 SET status='expired', reason='taken', updatedAt=? WHERE publicationId=? AND status='pending'")
+                    .run(now, id);
+                }
+              }
+              db.prepare(`UPDATE publications_v2 SET summaryJson=?, status=?, capacityMode=?, capacityTotal=?,
+                capacityRemaining=?, lockExpiresAt=?, updatedAt=? WHERE id=?`)
+                .run(JSON.stringify(s), nextStatus, s.capacity.mode, s.capacity.total, nextRemaining, nextLockExpiresAt, now, id);
             } else if (action === 'withdraw') {
               db.prepare("UPDATE publications_v2 SET status='withdrawn', updatedAt=? WHERE id=?").run(now, id);
               db.prepare("UPDATE invites_v2 SET status='expired', reason='withdrawn', updatedAt=? WHERE publicationId=? AND status='pending'")
@@ -235,8 +264,16 @@ export function createExchangeStore(filename, clock = Date.now) {
               if (!['locked', 'withdrawn'].includes(pub.status) || pub.expiresAt <= now) {
                 db.exec('ROLLBACK'); return { error: 'not_reopenable' };
               }
+              let nextRemaining = null;
+              if (pub.capacityMode !== 'unlimited') {
+                const occupied = selectedCount(id);
+                nextRemaining = Math.max(0, (pub.capacityTotal ?? 0) - occupied);
+                if (nextRemaining === 0) {
+                  db.exec('ROLLBACK'); return { error: 'no_capacity' };
+                }
+              }
               db.prepare("UPDATE publications_v2 SET status='open', capacityRemaining=?, lockExpiresAt=NULL, updatedAt=? WHERE id=?")
-                .run(pub.capacityTotal, now, id);
+                .run(nextRemaining, now, id);
             } else if (action === 'decline') {
               const invite = db.prepare('SELECT * FROM invites_v2 WHERE id=? AND publicationId=? AND status=?')
                 .get(payload.inviteId, id, 'pending');

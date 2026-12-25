@@ -228,6 +228,7 @@ const v2Errors = {
   not_open: ['发布不在开放状态。', 409],
   invite_not_pending: ['邀请不存在或已失效。', 409],
   no_capacity: ['名额已满。', 409],
+  capacity_below_occupied: ['新名额上限不能小于已选定人数。', 409],
   not_reopenable: ['当前状态不能重新开放。', 409],
   bad_action: ['不支持的操作。', 400],
   self: ['不能邀请自己的发布。', 409],

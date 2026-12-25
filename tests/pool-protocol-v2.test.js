@@ -172,3 +172,110 @@ test('v2 profileUrl: no-website user can publish but cannot invite', async (t) =
   const selftest = await noSite.selftest();
   assert.equal(selftest.stages.find((s) => s.name === 'config').ok, true);
 });
+
+test('v2 multi capacity invariant: modify, reopen, and lock timeout never reset occupied slots', async (t) => {
+  let now = Date.now();
+  const { make } = setup(t, () => now);
+  const a = make('发布者A');
+  const b = make('接取者B');
+  const c = make('接取者C');
+  const d = make('接取者D');
+  const e = make('接取者E');
+
+  const multiNeed = {
+    ...needSummary,
+    title: '招 3 位帮手搬家',
+    capacity: { mode: 'multi', total: 3 },
+  };
+  const published = await a.publish({ summary: multiNeed, ttlSeconds: 7 * 24 * 3600 });
+  assert.equal(published.summary.capacity.total, 3);
+  const initialMine = await a.myPublications({ action: 'list' });
+  assert.equal(initialMine.items[0].capacity.remaining, 3);
+
+  // 选定 1 人后 remaining=2
+  const invB = await b.invite({ publicationId: published.publicationId, message: 'B 报名' });
+  const invC = await c.invite({ publicationId: published.publicationId, message: 'C 报名' });
+  const invD = await d.invite({ publicationId: published.publicationId, message: 'D 报名' });
+  const invE = await e.invite({ publicationId: published.publicationId, message: 'E 报名' });
+  const selB = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: invB.invite.id });
+  assert.equal(selB.publication.status, 'open');
+  assert.equal(selB.publication.capacity.remaining, 2);
+
+  // modify 仅改标题（total 仍为 3）：remaining 保持 2，不得重置为 3
+  const modTitle = await a.myPublications({
+    action: 'modify', publicationId: published.publicationId,
+    summary: { ...multiNeed, title: '招 3 位帮手搬家（包午饭）' },
+  });
+  assert.equal(modTitle.publication.capacity.total, 3);
+  assert.equal(modTitle.publication.capacity.remaining, 2);
+
+  // modify 调小 total 到 2：remaining = 2 - 1 = 1
+  const modSmaller = await a.myPublications({
+    action: 'modify', publicationId: published.publicationId,
+    summary: { ...multiNeed, capacity: { mode: 'multi', total: 2 } },
+  });
+  assert.equal(modSmaller.publication.capacity.total, 2);
+  assert.equal(modSmaller.publication.capacity.remaining, 1);
+
+  // modify 调回 total=3：remaining = 3 - 1 = 2
+  const modBack = await a.myPublications({
+    action: 'modify', publicationId: published.publicationId,
+    summary: { ...multiNeed, capacity: { mode: 'multi', total: 3 } },
+  });
+  assert.equal(modBack.publication.capacity.remaining, 2);
+
+  // withdraw 后 reopen：已占用 1 个名额不丢失，remaining=2（不重置为 3）
+  await a.myPublications({ action: 'withdraw', publicationId: published.publicationId });
+  const reopened = await a.myPublications({ action: 'reopen', publicationId: published.publicationId });
+  assert.equal(reopened.publication.status, 'open');
+  assert.equal(reopened.publication.capacity.remaining, 2);
+
+  // 重新邀请 C/D/E（withdraw 已使原 pending 邀请失效），选定 C 后 remaining=1
+  const invC2 = await c.invite({ publicationId: published.publicationId, message: 'C 再报名' });
+  const invD2 = await d.invite({ publicationId: published.publicationId, message: 'D 再报名' });
+  const invE2 = await e.invite({ publicationId: published.publicationId, message: 'E 再报名' });
+  assert.equal(invC2.created, false); // 已存在 (publicationId, requesterId) 唯一键；改用新接取者
+  const f = make('接取者F');
+  const g = make('接取者G');
+  const h = make('接取者H');
+  const invF = await f.invite({ publicationId: published.publicationId, message: 'F 报名' });
+  const invG = await g.invite({ publicationId: published.publicationId, message: 'G 报名' });
+  const invH = await h.invite({ publicationId: published.publicationId, message: 'H 报名' });
+
+  const selF = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: invF.invite.id });
+  assert.equal(selF.publication.capacity.remaining, 1);
+
+  // 已选定 2 人时，modify 把 total 降到 1（小于已占用）明确拒绝，不超卖
+  await assert.rejects(
+    () => a.myPublications({
+      action: 'modify', publicationId: published.publicationId,
+      summary: { ...multiNeed, capacity: { mode: 'single', total: 1 } },
+    }),
+    /新名额上限不能小于已选定人数/,
+  );
+
+  // 选定第 3 人 G：remaining=0 且锁定，H 邀请失效（不超卖）
+  const selG = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: invG.invite.id });
+  assert.equal(selG.publication.status, 'locked');
+  assert.equal(selG.publication.capacity.remaining, 0);
+  await assert.rejects(
+    () => a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: invH.invite.id }),
+    /不在开放状态/,
+  );
+
+  // 已满（3/3）时 reopen 明确拒绝，不得重置名额超卖
+  await assert.rejects(
+    () => a.myPublications({ action: 'reopen', publicationId: published.publicationId }),
+    /名额已满/,
+  );
+
+  // 多接锁超时后 sweep 不重置已选定名额（remaining 保持 0，已选定 3 人不被清空）
+  now += 73 * 3600_000;
+  const mine = await a.myPublications({ action: 'list' });
+  assert.equal(mine.items[0].capacity.remaining, 0);
+  assert.equal(mine.items[0].status, 'locked');
+  const bInbox = await b.inbox();
+  assert.equal(bInbox.sentInvites[0].status, 'selected');
+  assert.equal(invD2.invite.id, invD.invite.id);
+  assert.equal(invE2.invite.id, invE.invite.id);
+});
