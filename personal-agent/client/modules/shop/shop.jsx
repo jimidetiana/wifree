@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { BadgeCheck, Bike, Bot, Check, ClipboardList, Copy, Download, ExternalLink, Eye, Globe, Mail, MapPin, Minus, Package, Plus, Search, Send, Settings2, ShieldCheck, ShoppingCart, Sparkles, Store, Trash2, X } from 'lucide-react';
 import { api } from '../core/index.js';
 import { Button, Field, Modal, Notice } from '../core/index.js';
 import {
-  buildDeliveryJudgeBody, buildShopOrderBody, checkoutPoint,
+  buildDeliveryJudgeBody, buildShopOrderBody, checkoutPoint, createOrderIdempotencyKey,
   emptyCheckout, numberOrNull, prefillCheckout, updateCheckoutAddress,
 } from './checkout.js';
 
@@ -600,6 +600,7 @@ export function ShopStorefront({ standalone = false } = {}) {
   const [submitting, setSubmitting] = useState(false);
   const [paying, setPaying] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const orderKeyRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -669,6 +670,7 @@ export function ShopStorefront({ standalone = false } = {}) {
     const stock = item.kind === 'products' ? item.details?.stock : null;
     const capped = Math.max(0, Math.min(99, stock ?? 99, quantity));
     setCart((current) => ({ ...current, [item.kind + '/' + item.id]: capped }));
+    orderKeyRef.current = null;
     setPlaced(null);
   }
 
@@ -686,10 +688,12 @@ export function ShopStorefront({ standalone = false } = {}) {
   async function submitOrder() {
     setSubmitting(true);
     try {
+      if (!orderKeyRef.current) orderKeyRef.current = createOrderIdempotencyKey();
       const order = await api('shop/orders', {
         method: 'POST',
-        body: buildShopOrderBody(checkout, cartLines),
+        body: buildShopOrderBody(checkout, cartLines, orderKeyRef.current),
       });
+      orderKeyRef.current = null;
       setPlaced(order);
       setCart({});
       setFeeQuote(null);

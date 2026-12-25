@@ -1,6 +1,7 @@
 // 店铺在线下单：顾客在店铺页选商品、填收货信息提交订单，店家在店铺管理确认。
-// 订单存个人端 app_settings 键 'shopOrders'（JSON 数组，最多 500 单），不新增表、
-// 不进池子。收款走店家自己的收款码（免费、直达店家、平台不抽成），人工确认：
+// 订单存个人端 app_settings 键 'shopOrders'（JSON 数组，终态历史最多保留 500 单，
+// 未完成订单永不淘汰），不新增表、不进池子。收款走店家自己的收款码（免费、直达店家、
+// 平台不抽成），人工确认：
 // paymentStatus 与订单 status 分开流转 unpaid（待付款）→ claimed_paid（顾客称已付）
 // → paid（店家确认已收款）。金额未确认（面议/配送费待确认）时不能称已付。
 // 顾客精确地址/坐标只存个人端本地，永不进池子摘要。
@@ -22,6 +23,7 @@ const orderableKinds = ['products'];
 const maxOrders = 500;
 const maxLines = 20;
 const maxQuantity = 99;
+const terminalStatuses = new Set(['completed', 'cancelled']);
 
 // 合法状态流转：待确认→已确认/已取消；已确认→已完成/已取消；终态不可再变。
 const transitions = {
@@ -30,6 +32,17 @@ const transitions = {
   completed: [],
   cancelled: [],
 };
+
+export function normalizeIdempotencyKey(value) {
+  if (value == null) return null;
+  const key = field(value, '幂等键', 128);
+  return key || null;
+}
+
+export function findShopOrderByIdempotencyKey(orders, idempotencyKey) {
+  if (!idempotencyKey) return null;
+  return orders.find((order) => order.idempotencyKey === idempotencyKey) ?? null;
+}
 
 export function parseShopOrders(raw) {
   if (!raw) return [];
@@ -114,6 +127,7 @@ function judgeOrderDelivery(shop, fulfillment, point) {
 export function buildShopOrder({ shop, items, input, now = Date.now(), id = randomUUID() }) {
   if (!shop?.enabled) throw new InputError('店铺已打烊，暂时不接单。', 409);
   const body = jsonObject(input ?? {}, '订单');
+  const idempotencyKey = normalizeIdempotencyKey(body.idempotencyKey);
   const lines = normalizeLines(body.items);
   const customer = normalizeCustomer(body.customer);
   const fulfillment = body.fulfillment ?? 'delivery';
@@ -162,6 +176,7 @@ export function buildShopOrder({ shop, items, input, now = Date.now(), id = rand
   const order = {
     id,
     code: id.replace(/-/g, '').slice(0, 8).toUpperCase(),
+    ...(idempotencyKey ? { idempotencyKey } : {}),
     status: 'pending',
     items: orderLines,
     customer,
@@ -183,8 +198,19 @@ export function buildShopOrder({ shop, items, input, now = Date.now(), id = rand
   return { order, stockChanges };
 }
 
+// 500 仅作终态（completed/cancelled）历史保留上限：超出时只淘汰最老的终态订单，
+// 未完成订单（pending/confirmed）全部保留，哪怕总数超过 500。
 export function appendShopOrder(orders, order) {
-  return [order, ...orders].slice(0, maxOrders);
+  const retained = [];
+  let terminalCount = 0;
+  for (const item of [order, ...orders]) {
+    if (terminalStatuses.has(item?.status)) {
+      if (terminalCount >= maxOrders) continue;
+      terminalCount += 1;
+    }
+    retained.push(item);
+  }
+  return retained;
 }
 
 // 需求协商成交生成的订单草稿（纯函数）：进既有订单流，金额/数量/单位/条件完全引用冻结的报价快照，

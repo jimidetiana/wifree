@@ -241,7 +241,7 @@ export function createStore(filename, key) {
       db.exec('COMMIT');
       return result;
     } catch (error) {
-      db.exec('ROLLBACK');
+      try { db.exec('ROLLBACK'); } catch { /* 已回滚 */ }
       throw error;
     }
   }
@@ -342,6 +342,9 @@ export function createStore(filename, key) {
   return {
     close() {
       db.close();
+    },
+    transaction(callback) {
+      return transaction(callback);
     },
     // 供池子清单等本地配置复用同一套 AES-256-GCM 加密；调用方不得把明文写入日志。
     encryptSecret(value) {

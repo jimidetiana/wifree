@@ -22,7 +22,8 @@ import { field, InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { buildShowcaseHtml, showcaseFilename } from './modules/showcase/index.js';
 import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './modules/reconcile/index.js';
 import {
-  appendShopOrder, buildNegotiationOrderDraft, buildShopHtml, buildShopOrder, copySuggestion, normalizeShop, parseShop,
+  appendShopOrder, buildNegotiationOrderDraft, buildShopHtml, buildShopOrder, copySuggestion,
+  findShopOrderByIdempotencyKey, normalizeIdempotencyKey, normalizeShop, parseShop,
   parseShopOrders, shopFilename, transitionShopOrder, transitionShopPayment,
 } from './modules/shop/index.js';
 import {
@@ -287,14 +288,16 @@ export class Desk {
       // 成交生成订单草稿/约定单：进既有订单流（待确认→…），金额=成交价，
       // 备注标明协商来源；付款仍走收款码直达，协商层不碰资金。
       createOrderDraft: (branch, agreedPriceCents) => {
-        const order = buildNegotiationOrderDraft({
-          branch,
-          agreedPriceCents,
-          paymentNote: desk.shop().paymentNote ?? '',
-          now: desk.clock(),
+        return desk.store.transaction(() => {
+          const order = buildNegotiationOrderDraft({
+            branch,
+            agreedPriceCents,
+            paymentNote: desk.shop().paymentNote ?? '',
+            now: desk.clock(),
+          });
+          desk.#saveShopOrders(appendShopOrder(desk.shopOrders(), order));
+          return order;
         });
-        desk.#saveShopOrders(appendShopOrder(desk.shopOrders(), order));
-        return order;
       },
     });
     return this.#negotiation;
@@ -874,38 +877,60 @@ export class Desk {
 
   async placeShopOrder(input) {
     const body = { ...(input ?? {}) };
+    const idempotencyKey = normalizeIdempotencyKey(body.idempotencyKey);
+    if (idempotencyKey) {
+      const existing = findShopOrderByIdempotencyKey(this.shopOrders(), idempotencyKey);
+      if (existing) return existing;
+    }
     // 顾客只填收货地址即可：无坐标时自动解析，配送费照常自动算；
     // 解析失败不拦单，配送费标待店家确认（原 pending_manual 口径）。
     if ((body.fulfillment ?? 'delivery') === 'delivery' && !body.point?.lat && body.addressText) {
       const resolved = await this.#tryGeocode(body.addressText);
       if (resolved) body.point = { lat: resolved.lat, lng: resolved.lng, crs: resolved.crs };
     }
-    const { order, stockChanges } = buildShopOrder({
-      shop: this.shop(), items: this.allPersonalItems(), input: body, now: this.clock(),
+    return this.store.transaction(() => {
+      const orders = this.shopOrders();
+      if (idempotencyKey) {
+        const existing = findShopOrderByIdempotencyKey(orders, idempotencyKey);
+        if (existing) return existing;
+      }
+      const { order, stockChanges } = buildShopOrder({
+        shop: this.shop(), items: this.allPersonalItems(), input: body, now: this.clock(),
+      });
+      for (const change of stockChanges) this.#applyStock(change.item, change.stock);
+      this.#saveShopOrders(appendShopOrder(orders, order));
+      return order;
     });
-    for (const change of stockChanges) this.#applyStock(change.item, change.stock);
-    this.#saveShopOrders(appendShopOrder(this.shopOrders(), order));
-    return order;
   }
 
   updateShopOrder(id, input) {
-    const orders = this.shopOrders();
-    const index = orders.findIndex((order) => order.id === id);
-    if (index < 0) throw new InputError('订单不存在。', 404);
-    // 支付状态与订单状态分开：body.paymentStatus 走收款流转，body.status 走订单流转。
-    if (input?.paymentStatus != null) {
-      orders[index] = transitionShopPayment(orders[index], input.paymentStatus, this.clock());
+    return this.store.transaction(() => {
+      const orders = this.shopOrders();
+      const index = orders.findIndex((order) => order.id === id);
+      if (index < 0) throw new InputError('订单不存在。', 404);
+      const now = this.clock();
+      const hasPayment = input?.paymentStatus != null;
+      const hasStatus = input?.status != null;
+      // 支付状态与订单状态分开：支持单独或组合流转，同一事务内先校验全部状态机再落库，
+      // 任一步失败全部回滚，不留半成品状态；取消回补库存与订单状态原子提交。
+      let nextOrder = orders[index];
+      let restoreLines = [];
+      if (hasPayment) {
+        nextOrder = transitionShopPayment(nextOrder, input.paymentStatus, now);
+      }
+      if (hasStatus || !hasPayment) {
+        const transitioned = transitionShopOrder(nextOrder, input?.status, now);
+        nextOrder = transitioned.order;
+        restoreLines = transitioned.restoreLines;
+      }
+      for (const line of restoreLines) {
+        const item = this.store.personalItem(line.kind, line.itemId);
+        if (item && item.details?.stock != null) this.#applyStock(item, item.details.stock + line.quantity);
+      }
+      orders[index] = nextOrder;
       this.#saveShopOrders(orders);
-      return orders[index];
-    }
-    const { order, restoreLines } = transitionShopOrder(orders[index], input?.status, this.clock());
-    for (const line of restoreLines) {
-      const item = this.store.personalItem(line.kind, line.itemId);
-      if (item && item.details?.stock != null) this.#applyStock(item, item.details.stock + line.quantity);
-    }
-    orders[index] = order;
-    this.#saveShopOrders(orders);
-    return order;
+      return nextOrder;
+    });
   }
 
   // 买家常用地址：精确地址只存本机 app_settings.addresses，不进池子、不写日志。

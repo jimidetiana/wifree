@@ -62,7 +62,12 @@ export function buildDeliveryJudgeBody(checkout) {
     : { addressText: checkout?.addressText ?? '' };
 }
 
-export function buildShopOrderBody(checkout, cartLines) {
+export function createOrderIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  return `ord-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function buildShopOrderBody(checkout, cartLines, idempotencyKey) {
   return {
     items: cartLines.map((line) => ({
       kind: line.item.kind,
@@ -74,5 +79,6 @@ export function buildShopOrderBody(checkout, cartLines) {
     addressText: checkout.addressText,
     point: checkoutPoint(checkout),
     note: checkout.note,
+    ...(idempotencyKey ? { idempotencyKey } : {}),
   };
 }

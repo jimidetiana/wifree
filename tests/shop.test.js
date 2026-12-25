@@ -4,9 +4,9 @@ import test from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
-import { buildShopHtml, normalizeShop } from '../personal-agent/server/modules/shop/index.js';
+import { appendShopOrder, buildShopHtml, normalizeShop } from '../personal-agent/server/modules/shop/index.js';
 import {
-  buildDeliveryJudgeBody, buildShopOrderBody, checkoutPoint,
+  buildDeliveryJudgeBody, buildShopOrderBody, checkoutPoint, createOrderIdempotencyKey,
   emptyCheckout, numberOrNull, prefillCheckout, updateCheckoutAddress,
 } from '../personal-agent/client/modules/shop/checkout.js';
 import { jsonRequest } from './helpers/json-request.js';
@@ -25,7 +25,7 @@ function app(t) {
     assert.equal(response.status, status, method + ' ' + path);
     return response.json();
   }
-  return { call, request };
+  return { call, request, store, desk };
 }
 
 test('shop is off by default, opens via wizard fields, closes without losing data', async (t) => {
@@ -367,4 +367,211 @@ test('free payment: QR config stored, claim paid, owner confirms, states separat
   assert.equal(cancelled.paymentStatus, 'unpaid');
   await call('shop/orders/' + pendingAmount.id,
     { method: 'PATCH', body: { paymentStatus: 'claimed_paid' }, status: 409 });
+});
+
+test('appendShopOrder never evicts unfinished orders; only terminal orders over 500 are evicted', () => {
+  const oldestPending = { id: 'pending-oldest', status: 'pending', createdAt: 1 };
+  const oldestConfirmed = { id: 'confirmed-oldest', status: 'confirmed', createdAt: 2 };
+  const oldestCompleted = { id: 'completed-oldest', status: 'completed', createdAt: 3 };
+  // 构造 499 笔较新的终态订单 + 1 笔最老终态订单（共 500 笔终态）+ 2 笔最老未完成订单
+  const existing = [];
+  for (let i = 0; i < 499; i++) {
+    existing.push({ id: 'term-' + i, status: i % 2 === 0 ? 'completed' : 'cancelled', createdAt: 1000 - i });
+  }
+  existing.push(oldestCompleted, oldestConfirmed, oldestPending);
+
+  // 第 501 笔为未完成订单：总数为 503，所有未完成订单与 500 笔终态均保留
+  const afterPending = appendShopOrder(existing, { id: 'pending-new', status: 'pending', createdAt: 2000 });
+  assert.equal(afterPending.length, 503);
+  assert.ok(afterPending.some((o) => o.id === 'pending-oldest'));
+  assert.ok(afterPending.some((o) => o.id === 'confirmed-oldest'));
+  assert.ok(afterPending.some((o) => o.id === 'completed-oldest'));
+
+  // 再追加一笔终态订单（终态达到 501）：只淘汰最老终态 completed-oldest，未完成订单仍保留
+  const afterTerminal = appendShopOrder(afterPending, { id: 'completed-new', status: 'completed', createdAt: 3000 });
+  assert.equal(afterTerminal.length, 503);
+  assert.ok(afterTerminal.some((o) => o.id === 'pending-oldest'), '最老 pending 永不淘汰');
+  assert.ok(afterTerminal.some((o) => o.id === 'confirmed-oldest'), '最老 confirmed 永不淘汰');
+  assert.ok(!afterTerminal.some((o) => o.id === 'completed-oldest'), '超限最老终态订单被淘汰');
+
+  // 全部 501 笔均为未完成订单时全部保留
+  let allPending = [];
+  for (let i = 0; i < 501; i++) {
+    allPending = appendShopOrder(allPending, { id: 'p-' + i, status: 'pending', createdAt: i });
+  }
+  assert.equal(allPending.length, 501);
+  assert.ok(allPending.some((o) => o.id === 'p-0'));
+});
+
+test('order idempotency: duplicate idempotencyKey returns original order and deducts stock once', async (t) => {
+  const { call } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  const key = createOrderIdempotencyKey();
+  assert.ok(typeof key === 'string' && key.length > 0);
+  const body = buildShopOrderBody(
+    { ...emptyCheckout(), name: '李四', contact: '13800000000', fulfillment: 'pickup' },
+    [{ item: dumplings, quantity: 2 }],
+    key,
+  );
+  assert.equal(body.idempotencyKey, key);
+
+  const first = await call('shop/orders', { method: 'POST', status: 201, body });
+  const second = await call('shop/orders', { method: 'POST', status: 201, body });
+  assert.equal(second.id, first.id);
+  assert.equal(second.idempotencyKey, key);
+  assert.equal((await call('shop/orders')).length, 1);
+  const products = await call('personal/products');
+  assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 1);
+
+  // 并发提交同一幂等键也只成一单、库存只扣一次
+  const key2 = 'concurrent-key-1';
+  const body2 = {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 1 }],
+    customer: { name: '王五', contact: '13900000000' },
+    fulfillment: 'pickup',
+    idempotencyKey: key2,
+  };
+  const [r1, r2, r3] = await Promise.all([
+    call('shop/orders', { method: 'POST', status: 201, body: body2 }),
+    call('shop/orders', { method: 'POST', status: 201, body: body2 }),
+    call('shop/orders', { method: 'POST', status: 201, body: body2 }),
+  ]);
+  assert.equal(r1.id, r2.id);
+  assert.equal(r2.id, r3.id);
+  assert.equal((await call('shop/orders')).length, 2);
+  const productsAfter = await call('personal/products');
+  assert.equal(productsAfter.find((item) => item.id === dumplings.id).details.stock, 0);
+});
+
+test('order atomicity: mid-transaction failure rolls back both stock and orders', async (t) => {
+  const { call, store, desk } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  const buns = await call('personal/products', { method: 'POST', status: 201, body: {
+    title: '鲜肉包', status: 'available', details: { priceCents: 1000, stock: 1 },
+  } });
+
+  // 1) 多商品订单第二项库存不足：第一项库存不扣、不落单
+  await call('shop/orders', { method: 'POST', status: 409, body: {
+    items: [
+      { kind: 'products', itemId: dumplings.id, quantity: 2 },
+      { kind: 'products', itemId: buns.id, quantity: 2 },
+    ],
+    customer: { name: '张三', contact: '13800000000' },
+    fulfillment: 'pickup',
+  } });
+  let products = await call('personal/products');
+  assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 3);
+  assert.equal(products.find((item) => item.id === buns.id).details.stock, 1);
+  assert.equal((await call('shop/orders')).length, 0);
+
+  // 2) 注入保存订单失败（已执行完扣库存后抛出）：事务回滚，两项商品库存均恢复
+  const originalSaveAppSetting = store.saveAppSetting.bind(store);
+  store.saveAppSetting = (key, value) => {
+    if (key === 'shopOrders') throw new Error('simulated disk full');
+    return originalSaveAppSetting(key, value);
+  };
+  await assert.rejects(
+    () => desk.placeShopOrder({
+      items: [
+        { kind: 'products', itemId: dumplings.id, quantity: 2 },
+        { kind: 'products', itemId: buns.id, quantity: 1 },
+      ],
+      customer: { name: '张三', contact: '13800000000' },
+      fulfillment: 'pickup',
+    }),
+    /simulated disk full/,
+  );
+  store.saveAppSetting = originalSaveAppSetting;
+  products = await call('personal/products');
+  assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 3);
+  assert.equal(products.find((item) => item.id === buns.id).details.stock, 1);
+  assert.equal((await call('shop/orders')).length, 0);
+
+  // 3) 取消中途保存失败：回补库存也回滚，订单仍为 pending
+  const created = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 2 }],
+    customer: { name: '张三', contact: '13800000000' },
+    fulfillment: 'pickup',
+  } });
+  assert.equal((await call('personal/products')).find((item) => item.id === dumplings.id).details.stock, 1);
+  store.saveAppSetting = (key, value) => {
+    if (key === 'shopOrders') throw new Error('simulated cancel write failure');
+    return originalSaveAppSetting(key, value);
+  };
+  assert.throws(
+    () => desk.updateShopOrder(created.id, { status: 'cancelled' }),
+    /simulated cancel write failure/,
+  );
+  store.saveAppSetting = originalSaveAppSetting;
+  assert.equal((await call('personal/products')).find((item) => item.id === dumplings.id).details.stock, 1);
+  assert.equal((await call('shop/orders'))[0].status, 'pending');
+
+  // 4) paymentStatus + status 非法组合变更（确认收款同时取消）不留半成品状态
+  await call('shop/orders/' + created.id, {
+    method: 'PATCH', status: 409, body: { paymentStatus: 'paid', status: 'cancelled' },
+  });
+  const afterInvalidCombo = (await call('shop/orders')).find((o) => o.id === created.id);
+  assert.equal(afterInvalidCombo.paymentStatus, 'unpaid');
+  assert.equal(afterInvalidCombo.status, 'pending');
+});
+
+test('cancel restores stock only once; duplicate cancel and cancel/complete race are safe', async (t) => {
+  const { call, request } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  const order1 = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 2 }],
+    customer: { name: '甲', contact: '13800000001' },
+    fulfillment: 'pickup',
+  } });
+  assert.equal((await call('personal/products')).find((item) => item.id === dumplings.id).details.stock, 1);
+
+  // 重复取消：第一次回补，第二次 409 且不再回补
+  await call('shop/orders/' + order1.id, { method: 'PATCH', body: { status: 'cancelled' } });
+  await call('shop/orders/' + order1.id, { method: 'PATCH', body: { status: 'cancelled' }, status: 409 });
+  assert.equal((await call('personal/products')).find((item) => item.id === dumplings.id).details.stock, 3);
+
+  // 取消与完成竞态：只有一个成功，库存回补与胜出状态严格一致
+  const order2 = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 2 }],
+    customer: { name: '乙', contact: '13800000002' },
+    fulfillment: 'pickup',
+  } });
+  await call('shop/orders/' + order2.id, { method: 'PATCH', body: { status: 'confirmed' } });
+  const [resCancel, resComplete] = await Promise.all([
+    request('http://127.0.0.1:4173/api/shop/orders/' + order2.id, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'cancelled' }),
+    }),
+    request('http://127.0.0.1:4173/api/shop/orders/' + order2.id, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'completed' }),
+    }),
+  ]);
+  const statuses = [resCancel.status, resComplete.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 409]);
+  const finalOrder = (await call('shop/orders')).find((o) => o.id === order2.id);
+  const finalStock = (await call('personal/products')).find((item) => item.id === dumplings.id).details.stock;
+  assert.equal(finalStock, finalOrder.status === 'cancelled' ? 3 : 1);
+});
+
+test('concurrent orders for same product never oversell stock', async (t) => {
+  const { call, request } = app(t);
+  const { dumplings } = await openShopWithGoods(call); // stock = 3
+
+  const responses = await Promise.all(Array.from({ length: 5 }, (_, i) =>
+    request('http://127.0.0.1:4173/api/shop/orders', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        items: [{ kind: 'products', itemId: dumplings.id, quantity: 1 }],
+        customer: { name: '顾客' + i, contact: '1380000000' + i },
+        fulfillment: 'pickup',
+      }),
+    })));
+  const succeeded = responses.filter((r) => r.status === 201);
+  const rejected = responses.filter((r) => r.status === 409);
+  assert.equal(succeeded.length, 3);
+  assert.equal(rejected.length, 2);
+  assert.equal((await call('shop/orders')).length, 3);
+  assert.equal((await call('personal/products')).find((item) => item.id === dumplings.id).details.stock, 0);
 });
