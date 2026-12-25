@@ -5,6 +5,10 @@ import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { buildShopHtml, normalizeShop } from '../personal-agent/server/modules/shop/index.js';
+import {
+  buildDeliveryJudgeBody, buildShopOrderBody, checkoutPoint,
+  emptyCheckout, numberOrNull, prefillCheckout, updateCheckoutAddress,
+} from '../personal-agent/client/modules/shop/checkout.js';
 import { jsonRequest } from './helpers/json-request.js';
 
 function app(t) {
@@ -143,21 +147,51 @@ test('online order validation: closed shop, sold out, missing fields, out of ran
   assert.equal((await call('shop/orders')).length, 0);
 });
 
-test('online order: no coordinates means fee pending manual; cancel restores stock', async (t) => {
+test('online order rejects non-product kinds (services/skills and mixed orders)', async (t) => {
   const { call } = app(t);
   const { dumplings, repair } = await openShopWithGoods(call);
-  const order = await call('shop/orders', { method: 'POST', status: 201, body: {
+  const skill = await call('personal/skills', { method: 'POST', status: 201, body: {
+    title: '修电脑', status: 'proficient', details: { priceCents: 5000 },
+  } });
+  const base = {
+    customer: { name: '赵六', contact: 'zhao@example.com' },
+    fulfillment: 'delivery', addressText: '和平路 88 号',
+  };
+  // 混合订单（商品+服务）拒绝，不落单不扣库存
+  const mixedErr = await call('shop/orders', { method: 'POST', status: 400, body: {
+    ...base,
     items: [
-      { kind: 'products', itemId: dumplings.id, quantity: 3 },
+      { kind: 'products', itemId: dumplings.id, quantity: 2 },
       { kind: 'services', itemId: repair.id, quantity: 1 },
     ],
+  } });
+  assert.match(mixedErr.error, /商品|products/);
+  // 纯服务、纯特长订单同样拒绝
+  const svcErr = await call('shop/orders', { method: 'POST', status: 400, body: {
+    ...base, items: [{ kind: 'services', itemId: repair.id, quantity: 1 }],
+  } });
+  assert.match(svcErr.error, /商品|products/);
+  const skillErr = await call('shop/orders', { method: 'POST', status: 400, body: {
+    ...base, items: [{ kind: 'skills', itemId: skill.id, quantity: 1 }],
+  } });
+  assert.match(skillErr.error, /商品|products/);
+  assert.equal((await call('shop/orders')).length, 0);
+  const products = await call('personal/products');
+  assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 3);
+});
+
+test('online order: pure product with no coordinates means fee pending manual; cancel restores stock', async (t) => {
+  const { call } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  const order = await call('shop/orders', { method: 'POST', status: 201, body: {
+    items: [{ kind: 'products', itemId: dumplings.id, quantity: 3 }],
     customer: { name: '赵六', contact: 'zhao@example.com' },
     fulfillment: 'delivery', addressText: '和平路 88 号',
   } });
   assert.equal(order.delivery.status, 'pending_manual');
   assert.equal(order.delivery.feeCents, null);
   assert.equal(order.totalCents, null);
-  assert.equal(order.knownGoodsCents, 14000);
+  assert.equal(order.knownGoodsCents, 6000);
   let products = await call('personal/products');
   assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 0);
   const cancelled = await call('shop/orders/' + order.id, { method: 'PATCH', body: { status: 'cancelled' } });
@@ -166,6 +200,57 @@ test('online order: no coordinates means fee pending manual; cancel restores sto
   assert.equal(products.find((item) => item.id === dumplings.id).details.stock, 3);
   await call('shop/orders/' + order.id, { method: 'PATCH', body: { status: 'confirmed' }, status: 409 });
   await call('shop/orders/nope', { method: 'PATCH', body: { status: 'confirmed' }, status: 404 });
+});
+
+test('checkout prefill with numeric address coordinates does not crash and clears coords on address edit', async (t) => {
+  const { call } = app(t);
+  const { dumplings } = await openShopWithGoods(call);
+  // 常用地址经服务端保存后 lat/lng 为数字类型
+  const savedAddr = await call('addresses', { method: 'POST', status: 201, body: {
+    label: '家', addressText: '幸福小区 3 栋 501', lat: 30.265, lng: 120.135, crs: 'gcj02',
+  } });
+  assert.equal(typeof savedAddr.lat, 'number');
+  assert.equal(typeof savedAddr.lng, 'number');
+
+  const prefilled = prefillCheckout(
+    emptyCheckout(),
+    { displayName: '张三', phone: '13800000000' },
+    [savedAddr],
+  );
+  assert.equal(prefilled.lat, 30.265);
+  assert.equal(prefilled.lng, 120.135);
+  assert.deepEqual(checkoutPoint(prefilled), { lat: 30.265, lng: 120.135, crs: 'gcj02' });
+
+  // 配送费试算与下单输入路径（数字坐标不触发 .trim() 崩溃）
+  const judgeBody = buildDeliveryJudgeBody(prefilled);
+  assert.deepEqual(judgeBody, { buyerPoint: { lat: 30.265, lng: 120.135, crs: 'gcj02' } });
+  const judge = await call('shop/delivery-judge', { method: 'POST', body: judgeBody });
+  assert.equal(judge.decision, 'accept');
+  assert.equal(judge.feeCents, 0);
+
+  const orderBody = buildShopOrderBody(prefilled, [{ item: dumplings, quantity: 1 }]);
+  assert.deepEqual(orderBody.point, { lat: 30.265, lng: 120.135, crs: 'gcj02' });
+  const order = await call('shop/orders', { method: 'POST', status: 201, body: orderBody });
+  assert.equal(order.delivery.status, 'calculated');
+  assert.equal(order.delivery.feeCents, 0);
+
+  // 修改收货地址文字时清除旧坐标，配送费请求退回按新地址判定
+  const edited = updateCheckoutAddress(prefilled, '文三路 99 号');
+  assert.equal(edited.addressText, '文三路 99 号');
+  assert.equal(edited.lat, null);
+  assert.equal(edited.lng, null);
+  assert.equal(checkoutPoint(edited), null);
+  assert.deepEqual(buildDeliveryJudgeBody(edited), { addressText: '文三路 99 号' });
+  assert.equal(buildShopOrderBody(edited, [{ item: dumplings, quantity: 1 }]).point, null);
+
+  // numberOrNull 边界值（含 0 与空串/非法值）
+  assert.equal(numberOrNull(0), 0);
+  assert.equal(numberOrNull('0'), 0);
+  assert.equal(numberOrNull(' 30.5 '), 30.5);
+  assert.equal(numberOrNull(''), null);
+  assert.equal(numberOrNull('   '), null);
+  assert.equal(numberOrNull(null), null);
+  assert.equal(numberOrNull('abc'), null);
 });
 
 test('online order: pickup has no delivery fee and needs no address', async (t) => {

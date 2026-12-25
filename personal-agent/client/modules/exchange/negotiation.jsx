@@ -26,7 +26,7 @@ function messageText(message) {
     case 'question': return '问：' + p.field;
     case 'answer': return '答 ' + p.field + '：' + p.value;
     case 'confirm': return '确认条件 ' + price;
-    case 'accept': return '接受成交 ' + price;
+    case 'accept': return '接受成交' + (price ? ' ' + price : '') + (p.ownerApprovedBelowCost ? '（主人已批准低于成本）' : '');
     case 'decline': return '拒绝（' + (p.reason ?? 'other') + '）';
     default: return message.type;
   }
