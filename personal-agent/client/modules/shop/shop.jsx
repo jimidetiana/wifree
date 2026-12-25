@@ -2,6 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { BadgeCheck, Bike, Bot, Check, ClipboardList, Copy, Download, ExternalLink, Eye, Globe, Mail, MapPin, Minus, Package, Plus, Search, Send, Settings2, ShieldCheck, ShoppingCart, Sparkles, Store, Trash2, X } from 'lucide-react';
 import { api } from '../core/index.js';
 import { Button, Field, Modal, Notice } from '../core/index.js';
+import {
+  buildDeliveryJudgeBody, buildShopOrderBody, checkoutPoint,
+  emptyCheckout, numberOrNull, prefillCheckout, updateCheckoutAddress,
+} from './checkout.js';
 
 // 店铺是「我的」之下的一个可开关功能模块，不是工作站中心。
 // 「店铺」页以顾客为主、只卖商品：商品按类目货架陈列，可进购物车下单。
@@ -43,10 +47,6 @@ function deliveryForm(delivery) {
 
 function shopForm(shop) {
   return { ...emptyShopForm(), ...shop, payment: { ...emptyShopForm().payment, ...(shop?.payment ?? {}) }, delivery: deliveryForm(shop?.delivery) };
-}
-
-function numberOrNull(value) {
-  return String(value ?? '').trim() === '' ? null : Number(value);
 }
 
 // 把表单里的字符串换算成服务端 JSON：档位半径用公里，配送费由元换算为整数分。
@@ -590,9 +590,8 @@ export function ShopStorefront({ standalone = false } = {}) {
   const [items, setItems] = useState([]);
   const [error, setError] = useState('');
   const [cart, setCart] = useState({});
-  const [checkout, setCheckout] = useState({
-    name: '', contact: '', fulfillment: 'delivery', addressText: '', lat: '', lng: '', crs: 'gcj02', note: '',
-  });
+  const [checkout, setCheckout] = useState(emptyCheckout);
+  const [coordDraft, setCoordDraft] = useState(null);
   const [feeQuote, setFeeQuote] = useState(null);
   const [placed, setPlaced] = useState(null);
   const [detailItem, setDetailItem] = useState(null);
@@ -616,15 +615,7 @@ export function ShopStorefront({ standalone = false } = {}) {
         try {
           const [profile, addresses] = await Promise.all([api('profile'), api('addresses')]);
           if (cancelled) return;
-          const first = addresses[0];
-          setCheckout((prev) => ({
-            ...prev,
-            name: prev.name || profile.displayName || profile.name || '',
-            contact: prev.contact || profile.phone || profile.email || '',
-            addressText: prev.addressText || first?.addressText || '',
-            lat: prev.lat || (first?.lat ?? ''), lng: prev.lng || (first?.lng ?? ''),
-            crs: first?.crs || prev.crs,
-          }));
+          setCheckout((prev) => prefillCheckout(prev, profile, addresses));
         } catch { /* 个人信息未填不影响顾客下单 */ }
       } catch (failure) { if (!cancelled) setError(failure.message); }
     })();
@@ -684,12 +675,9 @@ export function ShopStorefront({ standalone = false } = {}) {
   async function quoteFee() {
     try {
       // 只填收货地址即可：服务端自动解析坐标算配送费；手填坐标时优先用坐标。
-      const hasPoint = checkout.lat.trim() !== '' && checkout.lng.trim() !== '';
       const result = await api('shop/delivery-judge', {
         method: 'POST',
-        body: hasPoint
-          ? { buyerPoint: { lat: Number(checkout.lat), lng: Number(checkout.lng), crs: checkout.crs } }
-          : { addressText: checkout.addressText },
+        body: buildDeliveryJudgeBody(checkout),
       });
       setFeeQuote(result); setError('');
     } catch (failure) { setError(failure.message); }
@@ -698,17 +686,9 @@ export function ShopStorefront({ standalone = false } = {}) {
   async function submitOrder() {
     setSubmitting(true);
     try {
-      const hasPoint = checkout.lat.trim() !== '' && checkout.lng.trim() !== '';
       const order = await api('shop/orders', {
         method: 'POST',
-        body: {
-          items: cartLines.map((line) => ({ kind: line.item.kind, itemId: line.item.id, quantity: line.quantity })),
-          customer: { name: checkout.name, contact: checkout.contact },
-          fulfillment: checkout.fulfillment,
-          addressText: checkout.addressText,
-          point: hasPoint ? { lat: Number(checkout.lat), lng: Number(checkout.lng), crs: checkout.crs } : null,
-          note: checkout.note,
-        },
+        body: buildShopOrderBody(checkout, cartLines),
       });
       setPlaced(order);
       setCart({});
@@ -937,7 +917,11 @@ export function ShopStorefront({ standalone = false } = {}) {
                 {checkout.fulfillment === 'delivery' && (
                   <Field label="收货地址" hint="精确地址只发给店家个人端，不进池子。">
                     <input maxLength={300} value={checkout.addressText} placeholder="小区、楼栋、门牌"
-                      onChange={(e) => setCheckout({ ...checkout, addressText: e.target.value })} /></Field>
+                      onChange={(e) => {
+                        setCheckout((prev) => updateCheckoutAddress(prev, e.target.value));
+                        setCoordDraft(null);
+                        setFeeQuote(null);
+                      }} /></Field>
                 )}
               </div>
               {checkout.fulfillment === 'delivery' && tiers.length > 0 && (
@@ -949,19 +933,31 @@ export function ShopStorefront({ standalone = false } = {}) {
                   <details>
                     <summary className="muted">手动填坐标（可选兜底）</summary>
                     <div className="shop-form-grid shop-form-grid-2">
-                      <Field label="收货纬度"><input inputMode="decimal" value={checkout.lat}
-                        onChange={(e) => { setCheckout({ ...checkout, lat: e.target.value }); setFeeQuote(null); }} /></Field>
-                      <Field label="收货经度"><input inputMode="decimal" value={checkout.lng}
-                        onChange={(e) => { setCheckout({ ...checkout, lng: e.target.value }); setFeeQuote(null); }} /></Field>
+                      <Field label="收货纬度"><input inputMode="decimal" value={coordDraft?.lat ?? (checkout.lat ?? '')}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCoordDraft((prev) => ({ ...(prev ?? {}), lat: raw }));
+                          setCheckout((prev) => ({ ...prev, lat: numberOrNull(raw) }));
+                          setFeeQuote(null);
+                        }}
+                        onBlur={() => setCoordDraft((prev) => (prev ? { ...prev, lat: undefined } : null))} /></Field>
+                      <Field label="收货经度"><input inputMode="decimal" value={coordDraft?.lng ?? (checkout.lng ?? '')}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setCoordDraft((prev) => ({ ...(prev ?? {}), lng: raw }));
+                          setCheckout((prev) => ({ ...prev, lng: numberOrNull(raw) }));
+                          setFeeQuote(null);
+                        }}
+                        onBlur={() => setCoordDraft((prev) => (prev ? { ...prev, lng: undefined } : null))} /></Field>
                       <Field label="坐标系">
-                        <select value={checkout.crs} onChange={(e) => setCheckout({ ...checkout, crs: e.target.value })}>
+                        <select value={checkout.crs} onChange={(e) => { setCheckout((prev) => ({ ...prev, crs: e.target.value })); setFeeQuote(null); }}>
                           {coordinateSystems.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                         </select>
                       </Field>
                     </div>
                   </details>
                   <div className="shop-form-actions">
-                    <Button variant="quiet" disabled={!checkout.addressText && !(checkout.lat && checkout.lng)} onClick={() => void quoteFee()}>
+                    <Button variant="quiet" disabled={!checkout.addressText && !checkoutPoint(checkout)} onClick={() => void quoteFee()}>
                       按地址计算配送费</Button>
                     {feeQuote && <span className="shop-fee-quote">{feeQuote.replyText}</span>}
                   </div>

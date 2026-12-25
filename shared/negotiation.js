@@ -17,6 +17,9 @@ export class NegotiationError extends InputError {
   }
 }
 
+const MAX_VALID_UNTIL_MS = Date.UTC(2100, 0, 1);
+const MAX_QUOTE_VALIDITY_MS = 365 * 24 * 60 * 60 * 1000;
+
 function cents(value, label, { required = false } = {}) {
   if (value == null) {
     if (required) throw new NegotiationError('missing_field', '请填写' + label + '（分）。', 400);
@@ -26,6 +29,38 @@ function cents(value, label, { required = false } = {}) {
     throw new NegotiationError('bad_field', label + '应为 0 到 100000000 之间的整数分。', 400);
   }
   return value;
+}
+
+function timestampMs(value, label) {
+  if (value == null) return null;
+  if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_VALID_UNTIL_MS) {
+    throw new NegotiationError('bad_field', label + '应为合法的 Unix 毫秒时间戳（正整数且不过分遥远）。', 400);
+  }
+  return value;
+}
+
+function snapshotFromQuotePayload(payload) {
+  if (!payload) return null;
+  return {
+    priceCents: payload.priceCents,
+    quantity: payload.quantity ?? null,
+    unit: payload.unit ?? '',
+    costBreakdown: payload.costBreakdown ?? null,
+    validUntil: payload.validUntil ?? null,
+    conditions: payload.conditions ?? '',
+  };
+}
+
+function resolveQuoteSnapshot(branch, messages) {
+  if (branch?.quoteSnapshot) return branch.quoteSnapshot;
+  const quote = [...messages].reverse().find((m) => m.type === 'quote');
+  return quote ? snapshotFromQuotePayload(quote.payload) : null;
+}
+
+function assertQuoteNotExpired(snapshot, now, actionLabel) {
+  if (snapshot?.validUntil != null && snapshot.validUntil <= now) {
+    throw new NegotiationError('quote_expired', '报价已过期（validUntil 已过去），无法' + actionLabel + '。');
+  }
 }
 
 // 成本构成：[{label, amountCents}]，总成本由引擎算，不接受手填总数。
@@ -67,7 +102,7 @@ export function normalizeNegotiationPayload(type, input) {
         unit: field(body.unit, '计价单位', 20),
         quantity: body.quantity == null ? null : cents(body.quantity, '数量'),
         costBreakdown,
-        validUntil: body.validUntil == null ? null : cents(body.validUntil, '报价有效期'),
+        validUntil: timestampMs(body.validUntil, '报价有效期'),
         conditions: field(body.conditions, '条件', 200),
       };
     }
@@ -80,8 +115,13 @@ export function normalizeNegotiationPayload(type, input) {
       };
     case 'confirm':
       return { priceCents: cents(body.priceCents, '确认价格', { required: true }) };
-    case 'accept':
-      return { priceCents: cents(body.priceCents, '成交价格') };
+    case 'accept': {
+      // accept 只表达同意，忽略携带的任何金额（成交价完全引用冻结的报价快照）；
+      // 仅允许发布者附带 ownerApprovedBelowCost 标记供应答端校验。
+      const normalized = {};
+      if (body.ownerApprovedBelowCost === true) normalized.ownerApprovedBelowCost = true;
+      return normalized;
+    }
     case 'decline':
       return { reason: declineReasons.includes(body.reason) ? body.reason : 'other' };
     default:
@@ -136,10 +176,9 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
   normalizeNegotiationNote(note);
   const open = unansweredQuestions(messages);
   const ownPrice = latestPrice(messages, from);
-  const peerPrice = latestPrice(messages, from === 'publisher' ? 'responder' : 'publisher');
-  const latestAnyPrice = latestPrice(messages, 'responder') ?? latestPrice(messages, 'publisher');
   const lastOffer = [...messages].reverse().find((m) => ['quote', 'counter'].includes(m.type));
-  const currentPrice = lastOffer?.payload.priceCents ?? null;
+  let quoteSnapshot = resolveQuoteSnapshot(branch, messages);
+  const currentPrice = quoteSnapshot?.priceCents ?? lastOffer?.payload.priceCents ?? null;
 
   // 信息增量：与本方上一条同类型消息 payload 完全相同 → 拒收。
   const lastOwnSameType = [...messages].reverse().find((m) => m.from === from && m.type === type);
@@ -152,6 +191,7 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
   let belowCost = false;
   let needsOwner = Boolean(branch.needsOwner);
   let ownerReason = branch.ownerReason ?? '';
+  let ownerApprovedBelowCost = Boolean(branch.ownerApprovedBelowCost);
 
   switch (type) {
     case 'quote': {
@@ -162,7 +202,11 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
       if (payload.validUntil != null && payload.validUntil <= now) {
         throw new NegotiationError('quote_expired', '报价已过期（validUntil 已过去），请重新报价。');
       }
+      if (payload.validUntil != null && payload.validUntil > now + MAX_QUOTE_VALIDITY_MS) {
+        throw new NegotiationError('bad_field', '报价有效期过远，不能超过 365 天。', 400);
+      }
       belowCost = payload.costBreakdown.totalCents > payload.priceCents;
+      quoteSnapshot = snapshotFromQuotePayload(payload);
       nextStage = 'quoted';
       break;
     }
@@ -191,6 +235,7 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
       if (open.length) {
         throw new NegotiationError('open_questions', '还有 ' + open.length + ' 个未答问题，悬空问题阻塞确认。');
       }
+      assertQuoteNotExpired(quoteSnapshot, now, '确认');
       if (currentPrice == null || payload.priceCents !== currentPrice) {
         throw new NegotiationError('price_mismatch', '确认价格必须等于当前最新报价（' + currentPrice + ' 分）。');
       }
@@ -204,13 +249,26 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
         if (!['quoted', 'confirming', 'agreed'].includes(stage)) {
           throw new NegotiationError('bad_stage', '当前阶段（' + stage + '）不能选定成交。');
         }
-        if (branch.belowCost && !branch.ownerApprovedBelowCost) {
+        assertQuoteNotExpired(quoteSnapshot, now, '选定');
+        // 发布者侧发送时必须本地已批准；应答者侧收到发布者签名 accept 时承认其携带的批准标记。
+        const approved = branch.role === 'responder'
+          ? Boolean(branch.ownerApprovedBelowCost || payload.ownerApprovedBelowCost === true)
+          : Boolean(branch.ownerApprovedBelowCost);
+        if (branch.belowCost && !approved) {
           throw new NegotiationError('below_cost', '该报价低于成本，默认不选；主人明确同意后带 force 才能选定。');
         }
+        ownerApprovedBelowCost = approved;
         nextStage = 'accepted';
       } else {
+        if (payload.ownerApprovedBelowCost === true) {
+          throw new NegotiationError('bad_role', '低于成本批准只能由发布者发出，应答者不能伪造批准。');
+        }
         if (stage !== 'accepted') {
           throw new NegotiationError('bad_stage', '发布者还没选定（当前阶段 ' + stage + '），应答者不能先 accept。');
+        }
+        assertQuoteNotExpired(quoteSnapshot, now, '成交');
+        if (branch.belowCost && !branch.ownerApprovedBelowCost) {
+          throw new NegotiationError('below_cost', '该报价低于成本且未获发布者批准，不能成交。');
         }
         nextStage = 'deal';
       }
@@ -225,7 +283,7 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
   }
 
   // 超预算主人介入：发布者分支预算已知且一口价报价超预算 → 暂停等拍板。
-  const price = payload.priceCents;
+  const price = type === 'quote' ? quoteSnapshot.priceCents : payload.priceCents;
   if (branch.role === 'publisher' && branch.budgetCents != null && price != null
     && type === 'quote' && price > branch.budgetCents && !branch.ownerApproved) {
     needsOwner = true;
@@ -236,14 +294,17 @@ export function validateNegotiationMessage({ branch, messages = [], from, type, 
     throw new NegotiationError('needs_owner', '协商已暂停等待主人拍板：' + ownerReason);
   }
 
+  const frozenPrice = quoteSnapshot?.priceCents ?? currentPrice;
   return {
     stage: nextStage,
     belowCost: type === 'quote' ? belowCost : Boolean(branch.belowCost),
     needsOwner,
     ownerReason,
+    ownerApprovedBelowCost,
+    quoteSnapshot,
     agreedPriceCents: nextStage === 'deal' || nextStage === 'accepted' || nextStage === 'agreed'
-      ? (payload.priceCents ?? currentPrice) : null,
-    currentPriceCents: type === 'quote' ? price : currentPrice,
+      ? frozenPrice : null,
+    currentPriceCents: frozenPrice,
   };
 }
 

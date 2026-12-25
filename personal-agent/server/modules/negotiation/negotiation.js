@@ -28,7 +28,7 @@ export function createNegotiationService(deps) {
     const lastOffer = [...messages].reverse().find((m) => ['quote', 'counter'].includes(m.type));
     return {
       ...branch,
-      currentPriceCents: lastOffer?.payload.priceCents ?? null,
+      currentPriceCents: branch.quoteSnapshot?.priceCents ?? lastOffer?.payload.priceCents ?? null,
       messageCount: messages.length,
       messages,
     };
@@ -92,6 +92,7 @@ export function createNegotiationService(deps) {
       peerName: peerName ?? '', peerEndpoint: peerEndpoint ?? '',
       budgetCents: budgetCents ?? null, belowCost: false,
       needsOwner: false, ownerReason: '', ownerApproved: false,
+      ownerApprovedBelowCost: false, quoteSnapshot: null,
       marketSignal: null, orderDraftId: null, createdAt: now, updatedAt: now,
     });
   }
@@ -103,13 +104,16 @@ export function createNegotiationService(deps) {
       belowCost: result.belowCost,
       needsOwner: result.needsOwner,
       ownerReason: result.ownerReason,
+      ownerApprovedBelowCost: result.ownerApprovedBelowCost ?? Boolean(branch.ownerApprovedBelowCost),
+      quoteSnapshot: branch.quoteSnapshot ?? result.quoteSnapshot ?? null,
       updatedAt: clock(),
     });
   }
 
   async function maybeCreateDraft(branch, agreedPriceCents) {
     if (branch.orderDraftId || !createOrderDraft) return branch;
-    const draft = createOrderDraft(branch, agreedPriceCents);
+    const finalPriceCents = branch.quoteSnapshot?.priceCents ?? agreedPriceCents;
+    const draft = createOrderDraft(branch, finalPriceCents);
     if (!draft) return branch;
     return store.saveNegotiationBranch({ ...branch, orderDraftId: draft.id, updatedAt: clock() });
   }
@@ -117,7 +121,11 @@ export function createNegotiationService(deps) {
   // 发送一条协商消息：引擎自检 → 签名直连对方 /agent → 落本地记录。
   // 对方拒收（收敛拦截等）时本地不落账，错误原样回给助手修正。
   async function sendMessage(branch, type, rawPayload, note) {
-    const payload = normalizeNegotiationPayload(type, rawPayload);
+    const effectiveRaw = type === 'accept' && branch.role === 'publisher'
+      && branch.belowCost && branch.ownerApprovedBelowCost
+      ? { ...(rawPayload ?? {}), ownerApprovedBelowCost: true }
+      : rawPayload;
+    const payload = normalizeNegotiationPayload(type, effectiveRaw);
     const cleanNote = normalizeNegotiationNote(note);
     const messages = store.negotiationMessages(branch.branchId);
     const from = branch.role;
@@ -184,6 +192,9 @@ export function createNegotiationService(deps) {
       peerEndpoint: content.senderEndpoint || '',
       budgetCents: meta?.budgetCents ?? null,
     });
+    if (branch.role === from) {
+      throw new NegotiationError('bad_role', '协商消息发送方角色与本端冲突，已拒收。');
+    }
     const messages = store.negotiationMessages(branchId);
     if (messages.some((m) => m.id === incoming.id)) {
       return { ok: true, duplicate: true, stage: branch.stage };
@@ -245,6 +256,9 @@ export function createNegotiationService(deps) {
     if (action === 'approve') {
       // 主人拍板：超预算/低于成本的介入点，批准后协商继续。
       const branch = requireBranch(args.branchId);
+      if (branch.role !== 'publisher') {
+        throw new NegotiationError('bad_role', '只有发布者主人能拍板批准超预算或低于成本报价。');
+      }
       const updated = store.saveNegotiationBranch({
         ...branch, needsOwner: false, ownerApproved: true,
         ownerApprovedBelowCost: true, updatedAt: clock(),
@@ -280,9 +294,12 @@ export function createNegotiationService(deps) {
     if (action === 'accept') {
       let branch = requireBranch(args.branchId);
       if (args.force === true) {
-        branch = store.saveNegotiationBranch({
-          ...branch, ownerApprovedBelowCost: true, ownerApproved: true, needsOwner: false, updatedAt: clock(),
-        });
+        if (branch.role !== 'publisher') {
+          throw new NegotiationError('bad_role', '只有发布者能 force 批准低于成本报价。');
+        }
+        branch = {
+          ...branch, ownerApprovedBelowCost: true, ownerApproved: true, needsOwner: false,
+        };
       }
       const sent = await sendMessage(branch, 'accept', args, args.note);
       if (branch.role === 'publisher') {

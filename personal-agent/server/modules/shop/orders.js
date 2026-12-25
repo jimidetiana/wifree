@@ -18,7 +18,7 @@ export const shopPaymentStatusLabels = {
 export const shopOrderStatusLabels = {
   pending: '待确认', confirmed: '已确认', completed: '已完成', cancelled: '已取消',
 };
-const orderableKinds = ['products', 'services', 'skills'];
+const orderableKinds = ['products'];
 const maxOrders = 500;
 const maxLines = 20;
 const maxQuantity = 99;
@@ -46,7 +46,9 @@ function normalizeLines(input) {
   for (const raw of input) {
     const line = jsonObject(raw, '订单商品');
     const kind = line.kind;
-    if (!orderableKinds.includes(kind)) throw new InputError('订单商品类型无效。');
+    if (!orderableKinds.includes(kind)) {
+      throw new InputError('店铺订单只支持商品（products），不支持服务或特长。', 400);
+    }
     const itemId = field(line.itemId ?? line.id, '商品编号', 100, { required: true });
     const quantity = line.quantity;
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > maxQuantity) {
@@ -128,10 +130,10 @@ export function buildShopOrder({ shop, items, input, now = Date.now(), id = rand
   for (const line of lines) {
     const item = byKey.get(line.kind + '/' + line.itemId);
     if (!item) throw new InputError('所选商品已下架，请刷新店铺页后重试。', 404);
-    if ((line.kind === 'products' || line.kind === 'services') && item.status !== 'available') {
+    if (item.status !== 'available') {
       throw new InputError('「' + item.title + '」当前不可售。', 409);
     }
-    const stock = line.kind === 'products' ? item.details?.stock : null;
+    const stock = item.details?.stock ?? null;
     if (stock != null && line.quantity > stock) {
       throw new InputError(
         stock === 0 ? '「' + item.title + '」已售罄。' : '「' + item.title + '」库存不足，仅剩 ' + stock + '。',
@@ -185,27 +187,40 @@ export function appendShopOrder(orders, order) {
   return [order, ...orders].slice(0, maxOrders);
 }
 
-// 需求协商成交生成的订单草稿（纯函数）：进既有订单流，金额=成交价，
+// 需求协商成交生成的订单草稿（纯函数）：进既有订单流，金额/数量/单位/条件完全引用冻结的报价快照，
 // 备注标明协商来源；付款仍走收款码直达，协商层不碰资金。
 export function buildNegotiationOrderDraft({ branch, agreedPriceCents, paymentNote = '', now = Date.now(), id = randomUUID() }) {
+  const snapshot = branch.quoteSnapshot ?? null;
+  const dealPriceCents = snapshot?.priceCents ?? agreedPriceCents ?? null;
+  const quantity = snapshot?.quantity != null && snapshot.quantity > 0 ? snapshot.quantity : 1;
+  const unit = snapshot?.unit ?? '';
+  const unitPriceCents = dealPriceCents == null
+    ? null
+    : (quantity === 1 ? dealPriceCents : Math.round(dealPriceCents / quantity));
   return {
     id,
     code: id.replace(/-/g, '').slice(0, 8).toUpperCase(),
     status: 'pending',
     source: 'negotiation',
-    negotiation: { threadId: branch.threadId, branchId: branch.branchId },
+    negotiation: {
+      threadId: branch.threadId,
+      branchId: branch.branchId,
+      ...(snapshot ? { quoteSnapshot: snapshot } : {}),
+    },
     items: [{
       kind: 'products', itemId: branch.threadId, title: branch.title || '协商成交',
-      unit: '', unitPriceCents: agreedPriceCents, quantity: 1,
-      subtotalCents: agreedPriceCents,
+      unit, unitPriceCents, quantity,
+      subtotalCents: dealPriceCents,
     }],
     customer: { name: branch.peerName || '协商对方', contact: '' },
     fulfillment: 'delivery',
     addressText: '',
     point: null,
-    note: '需求协商成交自动生成订单草稿（' + branch.title + '），请核对配送与付款。',
-    knownGoodsCents: agreedPriceCents ?? 0,
-    hasUnpriced: agreedPriceCents == null,
+    note: '需求协商成交自动生成订单草稿（' + branch.title + '）'
+      + (snapshot?.conditions ? '，条件：' + snapshot.conditions : '')
+      + '，请核对配送与付款。',
+    knownGoodsCents: dealPriceCents ?? 0,
+    hasUnpriced: dealPriceCents == null,
     delivery: { status: 'pending_manual', feeCents: null, distanceKm: null, tierMaxKm: null },
     totalCents: null,
     paymentStatus: 'unpaid',
