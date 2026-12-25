@@ -4,12 +4,14 @@ import test from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { executeAssistantTool } from '../personal-agent/server/modules/assistant/index.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 function fixture(t, responses = []) {
   const store = createStore(':memory:', randomBytes(32));
   const requests = [];
   const desk = new Desk(store, {
     env: {},
+    desiredStatePath: tempDesiredStatePath(t),
     request: async (_, { body }) => {
       requests.push(JSON.parse(body));
       const content = responses[requests.length - 1] ?? '好的。';

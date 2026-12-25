@@ -10,6 +10,7 @@ import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const token = () => randomBytes(32).toString('hex');
 const future = Date.now() + 7 * 24 * 3600_000;
@@ -153,7 +154,7 @@ test('agent message sign/verify and forgery rejection', () => {
 function workstation(t, { enabled = true, rateLimitPerMinute } = {}) {
   const store = createStore(':memory:', randomBytes(32));
   t.after(() => store.close());
-  const desk = new Desk(store);
+  const desk = new Desk(store, { desiredStatePath: tempDesiredStatePath(t) });
   const server = createHttpServer(desk, { agentEndpoint: { enabled, rateLimitPerMinute } });
   return { store, request: jsonRequest(server) };
 }

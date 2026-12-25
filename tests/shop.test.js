@@ -10,10 +10,11 @@ import {
   emptyCheckout, numberOrNull, prefillCheckout, updateCheckoutAddress,
 } from '../personal-agent/client/modules/shop/checkout.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 function app(t) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { env: { WIFREE_GEOCODE: 'off' } });
+  const desk = new Desk(store, { env: { WIFREE_GEOCODE: 'off' }, desiredStatePath: tempDesiredStatePath(t) });
   const request = jsonRequest(createHttpServer(desk, {}));
   t.after(() => store.close());
   async function call(path, { method = 'GET', body, status = 200 } = {}) {

@@ -7,11 +7,13 @@ import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 async function app(t, options = {}) {
   const store = createStore(':memory:', randomBytes(32));
   let lastPush;
   const desk = new Desk(store, {
+    desiredStatePath: tempDesiredStatePath(t),
     request: async (url, options) => {
       if (url.startsWith('http://hook.test')) {
         lastPush = JSON.parse(options.body);

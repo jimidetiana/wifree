@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const connection = {
   name: '本地测试', format: 'openai', model: 'fixture-chat',
@@ -17,7 +18,7 @@ const startTime = new Date(2026, 11, 10, 8).getTime();
 function fixture(t, request = async () => mockOutput('回复')) {
   const store = createStore(':memory:', randomBytes(32));
   let now = startTime;
-  const desk = new Desk(store, { clock: () => now, request });
+  const desk = new Desk(store, { clock: () => now, request, desiredStatePath: tempDesiredStatePath(t) });
   t.after(async () => {
     await desk.stop();
     store.close();
@@ -227,7 +228,8 @@ test('reopens stored data and credentials from SQLite', async (t) => {
     for (const file of readdirSync(directory)) unlinkSync(join(directory, file));
     rmdirSync(directory);
   });
-  const first = new Desk(store, { request: async () => mockOutput('磁盘回复') });
+  const desiredStatePath = join(directory, 'desired-state.json');
+  const first = new Desk(store, { desiredStatePath, request: async () => mockOutput('磁盘回复') });
   const provider = first.saveProvider(connection);
   const agent = first.saveAgent({ name: '持久化 Agent', providerId: provider.id });
   const task = first.saveSchedule({ name: '持久化任务', agentId: agent.id, prompt: '输入', timing: { type: 'interval', minutes: 1 } });
@@ -236,7 +238,7 @@ test('reopens stored data and credentials from SQLite', async (t) => {
   first.saveSettings({ enabled: false, url: 'http://hook.test/path', channel: 'generic' });
   store.close();
   store = createStore(filename, key);
-  const reopened = new Desk(store);
+  const reopened = new Desk(store, { desiredStatePath });
   assert.equal(reopened.state().providers[0].hasKey, true);
   assert.equal(store.provider(provider.id).apiKey, connection.apiKey);
   assert.equal(store.settings().url, 'http://hook.test/path');

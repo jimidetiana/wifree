@@ -8,6 +8,7 @@ import { normalizeSpacetime } from '@wifree/shared/spacetime.js';
 import { taskIdForRequest, Tasks } from '@wifree/shared/tasks.js';
 import { InputError } from '@wifree/shared/validation.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const spacetime = normalizeSpacetime({
   startsAt: Date.UTC(2028, 0, 1, 1), endsAt: Date.UTC(2028, 0, 1, 3), timezone: 'Asia/Shanghai',
@@ -17,7 +18,7 @@ const timeAndPlace = '\n时间窗 2028/01/01 09:00:00 至 2028/01/01 11:00:00（
 
 async function app(t, { request, tasks, clock } = {}) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { request, tasks, clock });
+  const desk = new Desk(store, { request, tasks, clock, desiredStatePath: tempDesiredStatePath(t) });
   const send = jsonRequest(createHttpServer(desk, { tasks: tasks && { service: tasks, token: 'fixture-task-token' } }));
   t.after(async () => {
     await desk.stop();

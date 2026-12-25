@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
@@ -17,6 +14,7 @@ import {
   rankNegotiationBranches, summarizeNegotiationStage, validateNegotiationMessage,
 } from '@wifree/shared/negotiation.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const token = () => randomBytes(32).toString('hex');
 const quotePayload = (priceCents, costCents = 600) => normalizeNegotiationPayload('quote', {
@@ -115,7 +113,7 @@ function setup(t, { clock, intercept } = {}) {
     const desk = new Desk(store, {
       request, clientName: name,
       ...(clock ? { clock } : {}),
-      desiredStatePath: join(mkdtempSync(join(tmpdir(), 'wifree-desired-')), 'state.json'),
+      desiredStatePath: tempDesiredStatePath(t),
       env: { AGENT_DESK_PUBLIC_URL: 'http://' + host, AGENT_DESK_AGENT_ENDPOINT: '1' },
     });
     const send = jsonRequest(createHttpServer(desk, {
@@ -227,14 +225,24 @@ test('two personal ends: one-price quotes, compare, deal, order draft, pool sign
   assert.equal(buyerOrders[0].source, 'negotiation');
   assert.equal(buyerOrders[0].items[0].unitPriceCents, 1980);
 
-  // 池中只有信号，无消息原文/价格/成本
+  // 池中只有信号白名单字段，无消息原文/价格/成本
   const poolPub = poolStore.v2.get(publicationId);
   assert.ok(poolPub.conversation, 'conversation signal in pool');
+  assert.deepEqual(
+    Object.keys(poolPub.conversation).sort(),
+    ['lastActivityAt', 'participants', 'stage', 'unreadFor', 'version'],
+  );
   assert.equal(poolPub.conversation.stage, 'deal');
-  const poolJson = JSON.stringify(poolPub);
-  assert.ok(!poolJson.includes('抽纸2提含配送'), 'note not in pool');
-  assert.ok(!poolJson.includes('costBreakdown'), 'cost breakdown not in pool');
-  assert.ok(!poolJson.includes('1980'), 'deal price not in pool signal');
+  assert.equal(poolPub.conversation.participants, 2);
+  assert.equal(poolPub.conversation.priceCents, undefined);
+  assert.equal(poolPub.conversation.agreedPriceCents, undefined);
+  assert.equal(poolPub.conversation.costBreakdown, undefined);
+  assert.equal(poolPub.conversation.note, undefined);
+  assert.equal(poolPub.conversation.messages, undefined);
+  assert.equal(poolPub.summary.extensions?.costBreakdown, undefined);
+  assert.equal(poolPub.summary.extensions?.agreedPriceCents, undefined);
+  assert.equal(poolPub.summary.price, null);
+  assert.notEqual(poolPub.summary.summary, '抽纸2提含配送');
 });
 
 test('engine: quote snapshot freezes price and accept deviating price cannot alter deal price', () => {
@@ -444,10 +452,15 @@ test('two personal ends: below-cost requires publisher force approval and closes
   assert.equal(buyer.desk.shopOrders()[0].knownGoodsCents, 500);
   assert.equal(seller.desk.shopOrders()[0].knownGoodsCents, 500);
 
-  // 池信号不变（不含批准/价格等原文）
+  // 池信号仅保留白名单字段（不含批准/价格等原文）
   const poolPub = poolStore.v2.get(publicationId);
+  assert.deepEqual(
+    Object.keys(poolPub.conversation).sort(),
+    ['lastActivityAt', 'participants', 'stage', 'unreadFor', 'version'],
+  );
   assert.equal(poolPub.conversation.stage, 'deal');
-  assert.ok(!JSON.stringify(poolPub).includes('ownerApprovedBelowCost'));
+  assert.equal(poolPub.conversation.ownerApprovedBelowCost, undefined);
+  assert.equal(poolPub.conversation.agreedPriceCents, undefined);
 });
 
 test('two personal ends: validUntil expires across clock advance and blocks confirm/accept', async (t) => {
@@ -620,10 +633,14 @@ test('H4: pool select transient failure retains accepted state and recovers on r
   assert.equal(firstAccept.selectionStatus, 'selection_pending');
   assert.equal(firstAccept.branch.selectionStatus, 'selection_pending');
   assert.ok(firstAccept.selectionError);
-  // 池摘要信号不泄露本地 selectionStatus
+  // 池摘要信号仅保留白名单字段，不泄露本地 selectionStatus
   const poolPubBefore = poolStore.v2.get(pubId);
   assert.equal(poolPubBefore.status, 'open');
-  assert.ok(!JSON.stringify(poolPubBefore).includes('selection_pending'));
+  assert.deepEqual(
+    Object.keys(poolPubBefore.conversation).sort(),
+    ['lastActivityAt', 'participants', 'stage', 'unreadFor', 'version'],
+  );
+  assert.equal(poolPubBefore.conversation.selectionStatus, undefined);
 
   // 恢复池服务，重复调用 accept（不被 bad_stage 拦截）完成池 select
   failPoolSelectMode = null;

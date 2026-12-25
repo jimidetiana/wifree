@@ -8,6 +8,7 @@ import { createExchangeServer } from '../shared-backend/server/exchange.js';
 import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
 import { Tasks } from '@wifree/shared/tasks.js';
 import { jsonRequest } from './helpers/json-request.js';
+import { tempDesiredStatePath } from './helpers/temp-dir.js';
 
 const host = 'http://127.0.0.1:4173';
 const token = () => randomBytes(32).toString('hex');
@@ -55,7 +56,7 @@ function routedRequest(backends) {
 
 function app(t, { request, exchange, env = {}, tasks, clientName, clock } = {}) {
   const store = createStore(':memory:', randomBytes(32));
-  const desk = new Desk(store, { request, exchange, env, tasks, clientName, clock });
+  const desk = new Desk(store, { request, exchange, env, tasks, clientName, clock, desiredStatePath: tempDesiredStatePath(t) });
   const server = createHttpServer(desk, { tasks: tasks && { service: tasks, token: token() } });
   const send = jsonRequest(server);
   t.after(async () => {
