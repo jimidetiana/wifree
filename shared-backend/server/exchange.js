@@ -269,7 +269,10 @@ export function createExchangeServer(store, tasks, key) {
     }),
     v2('POST', /^\/api\/exchange\/v2\/invites$/, (_, body, { actor }) => {
       const publicationId = field(body.publicationId, '发布编号', 64, { required: true });
-      const card = normalizeContactCard(body.card);
+      const cardInput = body.replyChannel != null && body.card && typeof body.card === 'object' && !Array.isArray(body.card)
+        ? { ...body.card, replyChannel: body.card.replyChannel ?? body.replyChannel }
+        : body.card;
+      const card = normalizeContactCard(cardInput);
       const message = field(body.message, '来意', 500);
       const result = store.v2.invite(publicationId, actor.id, card, message);
       if (result.error) throw new InputError(...(v2Errors[result.error] ?? ['邀请失败。', 409]));

@@ -3,7 +3,7 @@
 // 未解决却消失 → 重新发布；已解决还挂着 → 取消；定向联系全部接收，
 // 按规则判定接收/取消，并经对方联系方式回复「已接收/已取消」。
 // 清单不存凭据；摘要不存联系方式原文（重发时由插件配置补）；
-// 邀请联系方式只在回复完成前最小化保存，回复后只留类型。
+// 选定前不保存对方邮箱/智能体联系方式原文，仅保留协商专用 agent replyChannel（回复后剥除）。
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -145,10 +145,44 @@ function pickContact(contacts = []) {
     ?? null;
 }
 
-// 经对方联系方式回复。返回 {channel, status}；不回显联系方式原文到日志。
-export async function sendReply({ plugin, poolId, invite, decision, reason, publicationTitle, outboxPath, text: customText }) {
-  const contact = pickContact(invite.contacts ?? invite.card?.contacts ?? []);
+function extractAgentReplyChannel(invite) {
+  const ch = invite?.replyChannel ?? invite?.card?.replyChannel ?? null;
+  if (ch?.type === 'agent' && ch.endpoint) {
+    return { type: 'agent', endpoint: ch.endpoint, ...(ch.publicKey ? { publicKey: ch.publicKey } : {}) };
+  }
+  return null;
+}
+
+// 经对方回复通道或选定后互换的联系方式回复。返回 {channel, status}；不回显联系方式原文到日志。
+// 选定前只允许使用本次协商专用 agent replyChannel；email 绝不在选定前读取或发送，只记录待回复/靠池状态信号。
+export async function sendReply({
+  plugin, poolId, invite, decision, reason, publicationTitle, outboxPath, text: customText,
+  selected = false, contacts = null, replyChannel = null,
+}) {
+  const channel = replyChannel ?? extractAgentReplyChannel(invite);
   const text = replyText({ decision, reason, publicationTitle, text: customText });
+  if (channel?.type === 'agent' && channel.endpoint) {
+    await plugin.agentMessage({
+      poolId, agentUrl: channel.endpoint, type: 'confirm',
+      publicationId: invite.publicationId,
+      content: { decision, reason, publicationTitle, text },
+    });
+    return { channel: 'agent', status: 'sent' };
+  }
+  if (!selected) {
+    const types = invite?.contactTypes ?? invite?.card?.contactTypes ?? [];
+    if (types.includes('email')) {
+      return {
+        channel: 'pool_signal', status: 'pending_reply',
+        note: '选定前不获取对方邮箱原文，已记录待回复，对方通过池状态信号同步。',
+      };
+    }
+    if (types.includes('website')) {
+      return { channel: 'website', status: 'manual', note: '对方只有个人网站，无法主动回复，已记录待人工/智能体处理。' };
+    }
+    return { channel: 'none', status: 'manual', note: '选定前无可用智能体回复通道，已记录待人工/智能体处理。' };
+  }
+  const contact = pickContact(contacts ?? invite?.contacts ?? invite?.card?.contacts ?? []);
   if (!contact) return { channel: 'none', status: 'manual', note: '邀请未带可回复联系方式，待人工/智能体处理。' };
   if (contact.type === 'agent') {
     await plugin.agentMessage({
@@ -197,13 +231,17 @@ export async function reconcileOnce({
         publicationTitle: titles.get(invite.publicationId) ?? '',
         fromName: invite.card?.name ?? '',
         contactTypes: invite.card?.contactTypes ?? (invite.card?.contacts ?? []).map((c) => c.type),
-        // 回复完成前最小化保存联系方式原文；回复后剥除，只留类型。
-        contacts: invite.card?.contacts ?? [],
+        // 选定前不保存对方 email/agent 原文；只保存本次协商专用 agent replyChannel（回复后剥除）。
+        contacts: [],
+        replyChannel: extractAgentReplyChannel(invite),
         decision: 'pending', reason: null, reply: null,
         receivedAt: invite.createdAt ?? at, decidedAt: null, failureCount: 0, nextRetryAt: null,
       };
       if (!readOnly) state.invites.push(entry);
       record({ action: 'invite_registered', poolId, inviteId: invite.id, publicationId: invite.publicationId, readOnly });
+    } else if (entry.contacts?.length) {
+      // 旧清单兼容：历史记录若含联系方式原文，在选定前读取时立即剥离。
+      entry.contacts = [];
     }
     if (!autoAccept || entry.decision !== 'pending' && entry.reply?.status !== 'failed') continue;
     if (entry.nextRetryAt && entry.nextRetryAt > at) continue;
@@ -244,6 +282,7 @@ export async function reconcileOnce({
         const reply = await sendReply({
           plugin, poolId, invite: entry, decision: 'need_address', reason: needAddress.reason,
           publicationTitle: entry.publicationTitle, outboxPath, text: needAddress.replyText,
+          selected: false, replyChannel: entry.replyChannel,
         });
         entry.addressRequestedAt = at;
         entry.reply = { ...reply, at, kind: 'need_address' };
@@ -261,13 +300,19 @@ export async function reconcileOnce({
     }
     budgetLeft -= 1;
     try {
+      let selectedContacts = [];
+      let selectedReplyChannel = entry.replyChannel;
       if (entry.decision === 'pending') {
-        // 池内动作：接收=select 占名额；取消=decline 失效邀请。
+        // 池内动作：接收=select 占名额（此时才互换联系方式原文）；取消=decline 失效邀请。
         try {
-          await plugin.myPublications({
+          const manageResult = await plugin.myPublications({
             poolId, action: decision === 'accepted' ? 'select' : 'decline',
             publicationId: invite.publicationId, inviteId: invite.id,
           });
+          if (decision === 'accepted') {
+            selectedContacts = manageResult?.selectedInvite?.card?.contacts ?? [];
+            selectedReplyChannel = selectedReplyChannel ?? extractAgentReplyChannel(manageResult?.selectedInvite);
+          }
         } catch (error) {
           if (decision === 'accepted') {
             // 选定失败（如名额刚被占）→ 转取消并回复。
@@ -284,10 +329,16 @@ export async function reconcileOnce({
       const reply = await sendReply({
         plugin, poolId, invite: entry, decision, reason, text: replyCustomText,
         publicationTitle: entry.publicationTitle, outboxPath,
+        selected: decision === 'accepted',
+        contacts: selectedContacts,
+        replyChannel: selectedReplyChannel,
       });
       entry.reply = { ...reply, at };
       entry.failureCount = 0; entry.nextRetryAt = null;
-      if (reply.status === 'sent' || reply.status === 'queued') entry.contacts = [];
+      entry.contacts = [];
+      if (reply.status === 'sent' || reply.status === 'queued' || reply.status === 'pending_reply') {
+        entry.replyChannel = null;
+      }
       record({
         action: decision === 'accepted' ? 'invite_accepted' : 'invite_cancelled',
         poolId, inviteId: invite.id, publicationId: invite.publicationId,

@@ -53,7 +53,35 @@ export function contactTypesOf(contacts = []) {
   return contacts.map((c) => c.type);
 }
 
-// 公开视图：只标联系方式类型，不公开邮箱/智能体地址原文；网站本为展示页可公开。
+// 协商专用回复通道：与 contacts[] 长期联系方式分离，仅允许 type:'agent'（含 endpoint 与可选 publicKey）。
+// email 绝不得作为选定前回复通道原文下发。
+export function normalizeReplyChannel(input) {
+  if (input == null) return null;
+  const ch = jsonObject(input, '回复通道');
+  if (ch.type !== 'agent') {
+    throw new InputError('协商回复通道仅支持 agent（含 endpoint），email 不得作为选定前回复通道。');
+  }
+  const endpoint = httpUrl(field(ch.endpoint, '回复通道地址', 500, { required: true }), '回复通道地址').toString();
+  const publicKey = ch.publicKey ? field(ch.publicKey, '回复通道公钥', 200, { required: true }) : null;
+  return { type: 'agent', endpoint, ...(publicKey ? { publicKey } : {}) };
+}
+
+export function replyChannelFromContacts(contacts = []) {
+  const agent = (contacts ?? []).find((c) => c?.type === 'agent' && c.value);
+  if (!agent) return null;
+  return {
+    type: 'agent',
+    endpoint: agent.value,
+    ...(agent.publicKey ? { publicKey: agent.publicKey } : {}),
+  };
+}
+
+export function hasRedactedContacts(contacts = [], reveal = false) {
+  if (reveal) return false;
+  return (contacts ?? []).some((c) => c && c.type !== 'website');
+}
+
+// 公开视图与选定前视图：只标联系方式类型，不公开邮箱/智能体地址原文；网站本为展示页可公开。
 export function sanitizeContacts(contacts = [], reveal = false) {
   if (reveal) return contacts;
   return contacts.filter((c) => c.type === 'website');
@@ -62,12 +90,14 @@ export function sanitizeContacts(contacts = [], reveal = false) {
 export function sanitizeSummary(summary, revealContacts = false) {
   if (!summary?.publisher) return summary;
   const contacts = summary.publisher.contacts ?? normalizeContacts(null, { profileUrl: summary.publisher.profileUrl });
+  const { email: _e, agentUrl: _a, agentPublicKey: _k, ...pubRest } = summary.publisher;
   return {
     ...summary,
     publisher: {
-      ...summary.publisher,
+      ...pubRest,
       contacts: sanitizeContacts(contacts, revealContacts),
       contactTypes: contactTypesOf(contacts),
+      contactsRedacted: hasRedactedContacts(contacts, revealContacts),
     },
   };
 }
@@ -75,7 +105,13 @@ export function sanitizeSummary(summary, revealContacts = false) {
 export function sanitizeCard(card, revealContacts = false) {
   if (!card) return card;
   const contacts = card.contacts ?? normalizeContacts(null, { profileUrl: card.profileUrl });
-  return { ...card, contacts: sanitizeContacts(contacts, revealContacts), contactTypes: contactTypesOf(contacts) };
+  const { email: _e, agentUrl: _a, agentPublicKey: _k, replyChannel: _r, ...rest } = card;
+  return {
+    ...rest,
+    contacts: sanitizeContacts(contacts, revealContacts),
+    contactTypes: contactTypesOf(contacts),
+    contactsRedacted: hasRedactedContacts(contacts, revealContacts),
+  };
 }
 
 function optionalInt(value, label, min, max) {
@@ -137,9 +173,54 @@ function normalizeTimeWindow(input) {
   };
 }
 
+const sensitiveExtensionExactKeys = new Set([
+  'lat', 'lng', 'lon', 'latitude', 'longitude', 'coord', 'coords', 'coordinate', 'coordinates',
+  'exactlocation', 'preciselocation', 'preciseaddress', 'detailaddress', 'detailedaddress',
+  'fulladdress', 'streetaddress', 'doornumber', 'addresstext',
+  'contact', 'contacts', 'email', 'mail', 'phone', 'mobile', 'tel', 'telephone',
+  'wechat', 'wx', 'qq', 'whatsapp', 'telegram',
+  'agenturl', 'agentaddress', 'agentendpoint', 'agentpublickey', 'publickey', 'privatekey', 'replychannel',
+  'paymenturl', 'payurl', 'paymentlink', 'paylink', 'checkouturl', 'qrcode', 'payqr', 'paymentqr',
+  'alipay', 'wechatpay',
+]);
+
+const sensitiveExtensionSubstrings = [
+  'latitude', 'longitude', 'exactcoord', 'precisecoord', 'preciseaddress', 'detailaddress',
+  'contactemail', 'agentaddress', 'agenturl', 'agentendpoint',
+  'paymenturl', 'paymentlink', 'payurl', 'paylink', 'checkouturl',
+  '精确坐标', '经纬度', '经度', '纬度', '门牌号', '详细地址',
+  '联系方式', '邮箱', '手机号', '电话', '微信号', '智能体地址',
+  '支付链接', '付款链接', '收款码',
+];
+
+function isSensitiveExtensionKey(key) {
+  const lower = String(key).toLowerCase();
+  const compact = lower.replace(/[\s_-]+/g, '');
+  if (sensitiveExtensionExactKeys.has(compact)) return true;
+  return sensitiveExtensionSubstrings.some((pattern) => compact.includes(pattern) || lower.includes(pattern));
+}
+
+function assertNoSensitiveExtensionKeys(value, path = '') {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      assertNoSensitiveExtensionKeys(value[i], `${path}[${i}]`);
+    }
+    return;
+  }
+  if (!value || typeof value !== 'object') return;
+  for (const [k, v] of Object.entries(value)) {
+    const full = path ? `${path}.${k}` : k;
+    if (isSensitiveExtensionKey(k)) {
+      throw new InputError(`扩展字段禁止包含敏感键（精确坐标/联系方式/支付链接等）：${full}。`);
+    }
+    assertNoSensitiveExtensionKeys(v, full);
+  }
+}
+
 function normalizeExtensions(input) {
   if (input == null) return {};
   const ext = jsonObject(input, '扩展字段');
+  assertNoSensitiveExtensionKeys(ext);
   const entries = Object.entries(ext);
   if (entries.length > 32) throw new InputError('扩展字段最多 32 个。');
   for (const [k, v] of entries) {
@@ -149,8 +230,8 @@ function normalizeExtensions(input) {
     }
     if (typeof v === 'string' && v.length > 500) throw new InputError('扩展字段字符串值不能超过 500 个字符。');
   }
-  if (JSON.stringify(ext).length > summaryLimits.extensionsBytes) {
-    throw new InputError('扩展字段总大小不能超过 4KB，详情请放在个人网站。');
+  if (Buffer.byteLength(JSON.stringify(ext), 'utf8') > summaryLimits.extensionsBytes) {
+    throw new InputError('扩展字段总大小不能超过 4KB（按 UTF-8 字节计算），详情请放在个人网站。');
   }
   return ext;
 }
@@ -214,13 +295,15 @@ export function normalizeSummary(input, { now = Date.now() } = {}) {
   };
 }
 
-// 邀请个人信息卡：只给被邀请发布的发布者看。
+// 邀请个人信息卡：只给被邀请发布的发布者看；选定前剥离 email/agent 原文，选定后互换。
+// 可选携带本次协商专用 replyChannel（仅 type:'agent'，与长期联系方式 contacts[] 分离）。
 export function normalizeContactCard(input) {
   const card = jsonObject(input, '个人信息卡');
   const url = profileUrl(card.profileUrl);
   const contacts = normalizeContacts(card.contacts, {
     profileUrl: url, email: card.email, agentUrl: card.agentUrl, agentPublicKey: card.agentPublicKey,
   });
+  const replyChannel = normalizeReplyChannel(card.replyChannel);
   if (!contacts.length) {
     throw new InputError('邀请必须附至少一种联系方式（邮箱、个人网站或智能体地址任一，邮箱即可）；发布则不强制。' +
       '请设置 WIFREE_CONTACT_EMAIL 或 WIFREE_PROFILE_URL 后重试。');
@@ -231,6 +314,7 @@ export function normalizeContactCard(input) {
     profileUrl: url,
     contacts,
     contactTypes: contactTypesOf(contacts),
+    ...(replyChannel ? { replyChannel } : {}),
     intro: field(card.intro, '一句话介绍', 200),
     areaLabel: field(card.areaLabel, '所在区域', 80),
     proposedTime: field(card.proposedTime, '提议时间', 80),

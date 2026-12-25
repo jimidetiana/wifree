@@ -176,8 +176,22 @@ test('two personal ends: one-price quotes, compare, deal, order draft, pool sign
   });
   const branchId = quoted.branch.branchId;
   assert.equal(quoted.branch.stage, 'quoted');
+  // 选定前：协商分支视图不得泄露对方智能体地址/公钥或邮箱原文，只给通信能力与脱敏标记
+  assert.equal(quoted.branch.contactsRedacted, true);
+  assert.equal(quoted.branch.hasReplyChannel, true);
+  assert.equal(quoted.branch.replyChannelType, 'agent');
+  assert.equal(quoted.branch.peerEndpoint, undefined);
+  assert.equal(quoted.branch.peerPublicKey, undefined);
+  assert.ok(!JSON.stringify(quoted.branch).includes('buyer.test/agent'));
+  assert.ok(!JSON.stringify(quoted.branch).includes('buyer@example.com'));
+
   let buyerThread = await buyer.desk.negotiate({ action: 'status', publicationId });
   assert.equal(buyerThread.branches.length, 1);
+  assert.equal(buyerThread.branches[0].contactsRedacted, true);
+  assert.equal(buyerThread.branches[0].peerEndpoint, undefined);
+  assert.equal(buyerThread.branches[0].peerPublicKey, undefined);
+  assert.ok(!JSON.stringify(buyerThread).includes('seller.test/agent'));
+  assert.ok(!JSON.stringify(buyerThread).includes('shop@example.com'));
   assert.equal(buyerThread.branches[0].currentPriceCents, 2200);
   assert.equal(buyerThread.branches[0].messages[0].payload.costBreakdown.totalCents, 1600);
 

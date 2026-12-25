@@ -279,3 +279,140 @@ test('v2 multi capacity invariant: modify, reopen, and lock timeout never reset 
   assert.equal(invD2.invite.id, invD.invite.id);
   assert.equal(invE2.invite.id, invE.invite.id);
 });
+
+test('v2 extensions: UTF-8 byte limit for multi-byte Chinese, sensitive keys rejected, valid extensions kept', async () => {
+  const { normalizeSummary } = await import('@wifree/shared/pool-summary.js');
+  const base = {
+    ...needSummary,
+    publisher: { name: '发布者' },
+  };
+
+  // 多字节中文：字符串长度 < 4096，但 UTF-8 字节数 > 4096 必须拒绝
+  const bigChinese = {};
+  for (let i = 0; i < 4; i += 1) {
+    bigChinese['k' + i] = '中'.repeat(350); // 4 * (350 * 3) = 4200 bytes > 4096, string length ~ 1425 < 4096
+  }
+  assert.ok(JSON.stringify(bigChinese).length < 4096);
+  assert.ok(Buffer.byteLength(JSON.stringify(bigChinese), 'utf8') > 4096);
+  assert.throws(
+    () => normalizeSummary({ ...base, extensions: bigChinese }),
+    /4KB|UTF-8/,
+  );
+
+  // 敏感键拒绝：精确坐标、联系方式、支付链接类键
+  const badKeys = [
+    { latitude: 30.2596 },
+    { longitude: 120.1303 },
+    { contacts: 'a@b.com' },
+    { email: 'a@b.com' },
+    { agentAddress: 'https://agent.example.com/agent' },
+    { paymentUrl: 'https://pay.example.com/once' },
+    { 支付链接: 'https://pay.example.com/once' },
+    { 精确坐标: '30.2596,120.1303' },
+  ];
+  for (const extensions of badKeys) {
+    assert.throws(
+      () => normalizeSummary({ ...base, extensions }),
+      /敏感键/,
+      'must reject sensitive extension key: ' + Object.keys(extensions)[0],
+    );
+  }
+
+  // 合法扩展字段仍可用
+  const valid = normalizeSummary({
+    ...base,
+    extensions: { units: 2, brand: '某品牌', floor: '三楼无电梯', urgent: true },
+  });
+  assert.deepEqual(valid.extensions, { units: 2, brand: '某品牌', floor: '三楼无电梯', urgent: true });
+});
+
+test('v2 summary whitelist & leakage audit across publish, search, invite, inbox, myPublications, desiredState', async (t) => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'wifree-audit-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const key = token();
+  const store = createExchangeStore(':memory:');
+  const tasks = new Tasks({
+    async ping() {},
+    async update() { throw new Error('unused'); },
+    async find() { return { task: undefined, now: Date.now() }; },
+    async list() { return { tasks: [], now: Date.now() }; },
+  });
+  const request = jsonRequest(createExchangeServer(store, tasks, key));
+  t.after(() => store.close());
+
+  const desiredStatePath = join(dir, 'desired.json');
+  const a = createPoolPlugin({
+    pools: [{ id: 'main', name: '主池', url: 'http://pool.test' }],
+    credentials: {
+      exchangeKey: key, clientToken: token(), clientName: '发布者A',
+      contactEmail: 'secret-pub@example.com', profileUrl: 'https://pub.example.com',
+    },
+    options: { desiredStatePath },
+    request,
+  });
+  const b = createPoolPlugin({
+    pools: [{ id: 'main', name: '主池', url: 'http://pool.test' }],
+    credentials: {
+      exchangeKey: key, clientToken: token(), clientName: '应答者B',
+      contactEmail: 'secret-resp@example.com',
+    },
+    request,
+  });
+
+  const exactLat = 30.259612;
+  const exactLng = 120.130345;
+  const published = await a.publish({
+    summary: {
+      ...needSummary,
+      locations: [{ role: 'service', mode: 'onsite', latitude: exactLat, longitude: exactLng, label: '西湖区', regionCode: '330106' }],
+    },
+  });
+
+  const assertNoLeak = (obj, label) => {
+    const serialized = JSON.stringify(obj);
+    assert.ok(!serialized.includes('secret-pub@example.com'), label + ' leaked publisher email');
+    assert.ok(!serialized.includes('secret-resp@example.com'), label + ' leaked responder email');
+    assert.ok(!serialized.includes(String(exactLat)), label + ' leaked exact latitude');
+    assert.ok(!serialized.includes(String(exactLng)), label + ' leaked exact longitude');
+    assert.ok(!serialized.includes('paymentUrl') && !serialized.includes('payUrl'), label + ' leaked payment link');
+  };
+
+  // 字段级检查：坐标已模糊且不等于原始精确值
+  const pubLoc = published.summary.locations[0];
+  assert.notEqual(pubLoc.latitude, exactLat);
+  assert.notEqual(pubLoc.longitude, exactLng);
+  assert.ok(pubLoc.precisionMeters >= 500);
+  assert.deepEqual(published.summary.publisher.contacts, [{ type: 'website', value: 'https://pub.example.com/' }]);
+  assert.equal(published.summary.publisher.contactsRedacted, true);
+  assertNoLeak(published, 'publish');
+
+  const found = await b.search({ q: '空调' });
+  assert.equal(found.items.length, 1);
+  assert.notEqual(found.items[0].summary.locations[0].latitude, exactLat);
+  assert.deepEqual(found.items[0].summary.publisher.contacts, [{ type: 'website', value: 'https://pub.example.com/' }]);
+  assertNoLeak(found, 'search');
+
+  const inv = await b.invite({ publicationId: published.publicationId, message: '我可以上门' });
+  assert.deepEqual(inv.invite.card.contacts, []);
+  assert.deepEqual(inv.invite.counterpart.contacts, [{ type: 'website', value: 'https://pub.example.com/' }]);
+  assertNoLeak(inv, 'invite');
+
+  const aInbox = await a.inbox();
+  assert.deepEqual(aInbox.receivedInvites[0].card.contacts, []);
+  assert.equal(aInbox.receivedInvites[0].card.contactsRedacted, true);
+  assertNoLeak(aInbox, 'a.inbox');
+
+  const bInbox = await b.inbox();
+  assert.deepEqual(bInbox.sentInvites[0].counterpart.contacts, [{ type: 'website', value: 'https://pub.example.com/' }]);
+  assertNoLeak(bInbox, 'b.inbox');
+
+  const mine = await a.myPublications({ action: 'list' });
+  assertNoLeak(mine, 'myPublications');
+
+  const desired = a.desiredState({ action: 'list' });
+  assertNoLeak(desired, 'desiredState');
+});

@@ -1,8 +1,10 @@
 // 需求协商服务（docs/need-conversation.md 最小版）：
-// 对话挂一条需求发布，发布者与每个应答者一个分支；消息本体经智能体
-// 地址签名直连、只存双方个人端（negotiation_* 表），池子只更新
-// conversation 信号（参与者数/阶段/活动时间/未读哈希）。
-// 邀请即建分支入口并互换智能体地址；选定映射为 accept + 池 select。
+// 对话挂一条需求发布，发布者与每个应答者一个分支；消息本体经本次协商专用
+// 回复通道（replyChannel，type:'agent'）签名直连、只存双方个人端（negotiation_* 表），
+// 池子只更新 conversation 信号（参与者数/阶段/活动时间/未读哈希）。
+// 邀请可携带协商专用 replyChannel（与长期联系方式 contacts[] 分离）；
+// 邮箱/智能体联系方式原文选定后才互换，选定前分支视图不下发对端地址原文；
+// 选定映射为 accept + 池 select。
 // 一致性保证（H4）：
 // 1. 发送前持久化待发记录（稳定 messageId/seq/payloadDigest），重试复用；接收端按 messageId 去重。
 // 2. accept 与池 select 解耦可恢复：本地保留 selectionStatus（selection_pending/selected/selection_failed），
@@ -65,9 +67,17 @@ export function createNegotiationService(deps) {
     const messages = store.negotiationMessages(branch.branchId);
     const pending = store.negotiationPending ? store.negotiationPending(branch.branchId) : null;
     const lastOffer = [...messages].reverse().find((m) => ['quote', 'counter'].includes(m.type));
+    const selectionStatus = branch.selectionStatus ?? 'none';
+    const isSelected = selectionStatus === 'selected' || branch.stage === 'deal';
+    // 选定前分支视图不得暴露对端智能体地址/公钥原文，只给通道能力与脱敏标记。
+    const { peerEndpoint, peerPublicKey, ...safeBranch } = branch;
     return {
-      ...branch,
-      selectionStatus: branch.selectionStatus ?? 'none',
+      ...safeBranch,
+      ...(isSelected ? { peerEndpoint: peerEndpoint ?? '', peerPublicKey: peerPublicKey ?? '' } : {}),
+      hasReplyChannel: Boolean(peerEndpoint),
+      replyChannelType: peerEndpoint ? 'agent' : null,
+      contactsRedacted: !isSelected,
+      selectionStatus,
       selectionError: branch.selectionError ?? '',
       selectionTerminalReason: branch.selectionTerminalReason ?? '',
       selectionAttempts: branch.selectionAttempts ?? 0,
@@ -767,19 +777,21 @@ export function createNegotiationService(deps) {
       return { branch: branchView(updated), note: '主人已拍板，协商可继续。' };
     }
     if (action === 'quote') {
-      // 主动应答：邀请建分支（附信息卡、互换智能体地址）后直接报价。
+      // 主动应答：邀请建分支（附信息卡与本次协商专用 replyChannel）后直接报价；长期联系方式原文选定后才互换。
       const publicationId = field(args.publicationId, '发布编号', 64, { required: true });
       let branch = store.negotiationBranches(publicationId).find((b) => b.role === 'responder');
       if (!branch) {
         const invited = await inviteToPublication(publicationId, args.message || '想参与协商报价。');
         const invite = invited.invite ?? invited;
+        const replyCh = invite.counterpart?.replyChannel?.type === 'agent'
+          ? invite.counterpart.replyChannel : null;
         const agentContact = (invite.counterpart?.contacts ?? []).find((c) => c.type === 'agent');
         branch = ensureBranch({
           branchId: invite.id, threadId: publicationId, role: 'responder',
           title: invite.publicationTitle || args.title || '',
           peerName: invite.counterpart?.name || invite.publisherName || '',
-          peerEndpoint: agentContact?.value || '',
-          peerPublicKey: agentContact?.publicKey || '',
+          peerEndpoint: replyCh?.endpoint || agentContact?.value || '',
+          peerPublicKey: replyCh?.publicKey || agentContact?.publicKey || '',
         });
       }
       return sendMessage(branch, 'quote', args, args.note);

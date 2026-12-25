@@ -1,4 +1,4 @@
-import { normalizeContactCard } from '@wifree/shared/pool-summary.js';
+import { normalizeContactCard, replyChannelFromContacts, sanitizeCard } from '@wifree/shared/pool-summary.js';
 import { field, InputError, uuidPattern } from '@wifree/shared/validation.js';
 
 // 池子页统一服务：v2 摘要与旧 exchange 条目合并成同一列表形状，
@@ -60,24 +60,27 @@ export function createPoolService({
     summary: pub.summary,
     conversation: pub.conversation ?? null,
   });
-  const normalizeInvite = (invite, direction) => ({
-    id: invite.id,
-    protocolVersion: 2,
-    direction,
-    publicationId: invite.publicationId,
-    title: invite.publicationTitle ?? '池中发布',
-    message: invite.message ?? '',
-    card: invite.card ?? null,
-    status: invite.status,
-    createdAt: invite.createdAt,
-    acceptedAt: invite.status === 'selected' ? invite.updatedAt : null,
-    publisher: direction === 'received'
-      ? { id: 'self', name: identityName() }
-      : { id: 'peer', name: invite.publisherName ?? '发布者' },
-    requester: direction === 'received'
-      ? { id: 'peer', name: invite.card?.name ?? '邀请者' }
-      : { id: 'self', name: identityName() },
-  });
+  const normalizeInvite = (invite, direction) => {
+    const isSelected = invite.status === 'selected';
+    return {
+      id: invite.id,
+      protocolVersion: 2,
+      direction,
+      publicationId: invite.publicationId,
+      title: invite.publicationTitle ?? '池中发布',
+      message: invite.message ?? '',
+      card: invite.card ? sanitizeCard(invite.card, isSelected) : null,
+      status: invite.status,
+      createdAt: invite.createdAt,
+      acceptedAt: isSelected ? invite.updatedAt : null,
+      publisher: direction === 'received'
+        ? { id: 'self', name: identityName() }
+        : { id: 'peer', name: invite.publisherName ?? '发布者' },
+      requester: direction === 'received'
+        ? { id: 'peer', name: invite.card?.name ?? '邀请者' }
+        : { id: 'self', name: identityName() },
+    };
+  };
   return {
     session: async () => {
       const session = await exchange.session();
@@ -129,10 +132,13 @@ export function createPoolService({
     invite: async (body) => {
       if (uuidPattern.test(body?.publicationId ?? '')) {
         const currentProfile = profile();
+        const ownContacts = contacts(currentProfile);
+        const replyChannel = replyChannelFromContacts(ownContacts);
         const card = normalizeContactCard({
           name: identityName(),
           profileUrl: currentProfile.website || undefined,
-          contacts: contacts(currentProfile),
+          contacts: ownContacts,
+          ...(replyChannel ? { replyChannel } : {}),
           intro: currentProfile.bio,
           areaLabel: currentProfile.region,
         });

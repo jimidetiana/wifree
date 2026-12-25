@@ -34,7 +34,7 @@ import { createAssistantHost } from './modules/assistant/index.js';
 import { createDevPagesService } from './modules/dev-pages/index.js';
 import { normalizeProfile, parseProfile, profileContacts } from './modules/profile/index.js';
 import { createMemory } from './modules/memory/index.js';
-import { normalizeContactCard } from '@wifree/shared/pool-summary.js';
+import { normalizeContactCard, replyChannelFromContacts } from '@wifree/shared/pool-summary.js';
 import { createNegotiationService } from './modules/negotiation/index.js';
 
 const runRecoveryMs = 90_000;
@@ -239,7 +239,8 @@ export class Desk {
   }
 
   // 联系方式 = 个人信息邮箱/网站 + 智能体地址（开启端点且有对外地址时）。
-  // 公开摘要只标类型；邀请成立互换智能体地址供协商直连，邮箱选定后互换。
+  // 公开摘要与待处理邀请只标类型；邀请可附本次协商专用 replyChannel（仅 agent），
+  // 邮箱与智能体长期联系方式原文选定后才互换。
   poolContacts(profile = this.profile()) {
     const contacts = profileContacts(profile);
     const agentUrl = this.publicAgentUrl();
@@ -262,10 +263,13 @@ export class Desk {
       poolClient: () => desk.poolPlugin()?.client() ?? null,
       inviteToPublication: async (publicationId, message) => {
         const profile = desk.profile();
+        const ownContacts = desk.poolContacts(profile);
+        const replyChannel = replyChannelFromContacts(ownContacts);
         const card = normalizeContactCard({
           name: desk.poolIdentityName(),
           profileUrl: profile.website || undefined,
-          contacts: desk.poolContacts(profile),
+          contacts: ownContacts,
+          ...(replyChannel ? { replyChannel } : {}),
           intro: profile.bio,
           areaLabel: profile.region,
         });
