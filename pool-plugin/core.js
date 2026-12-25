@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { tokenPattern } from '@wifree/shared/credentials.js';
 import { requirePublication } from '@wifree/shared/personal-item.js';
-import { normalizeContactCard, normalizeContacts, normalizeSummary } from '@wifree/shared/pool-summary.js';
+import { normalizeContactCard, normalizeContacts, normalizeSummary, replyChannelFromContacts } from '@wifree/shared/pool-summary.js';
 import { signAgentMessage } from '@wifree/shared/agent-message.js';
 import { field, httpUrl, InputError, jsonObject } from '@wifree/shared/validation.js';
 import {
@@ -593,10 +593,16 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
     async invite(args = {}) {
       guardWrite('invite');
       const entry = poolEntry(args.poolId);
-      const card = normalizeContactCard({
+      const ownContacts = profileOf(entry).contacts;
+      const defaultReplyChannel = replyChannelFromContacts(ownContacts);
+      const cardInput = {
         name: entry.clientName, profileUrl: entry.profileUrl,
-        contacts: profileOf(entry).contacts, ...(args.card ?? {}),
-      });
+        contacts: ownContacts,
+        ...(defaultReplyChannel ? { replyChannel: defaultReplyChannel } : {}),
+        ...(args.card ?? {}),
+        ...(args.replyChannel !== undefined ? { replyChannel: args.replyChannel } : {}),
+      };
+      const card = normalizeContactCard(cardInput);
       const result = await client(args.poolId).v2.invite({
         publicationId: field(args.publicationId, '发布编号', 64, { required: true }),
         card, message: field(args.message, '来意', 500),
@@ -643,7 +649,11 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
           publications: state.publications.map(({ summary, ...rest }) => ({
             ...rest, title: summary?.title ?? '', kind: summary?.kind ?? '',
           })),
-          invites: state.invites.map(({ contacts, ...rest }) => rest),
+          invites: state.invites.map(({ contacts, replyChannel, ...rest }) => ({
+            ...rest,
+            hasReplyChannel: Boolean(replyChannel?.type === 'agent' && replyChannel?.endpoint),
+            contactsRedacted: true,
+          })),
         };
       }
       if (options.readOnly) throw new InputError('插件处于只读暂停，期望清单不可改。', 403);

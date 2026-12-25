@@ -145,16 +145,27 @@ test('buildPoolSummary strips product detail and keeps capacity/contact rules', 
     id: 'item-1', kind: 'products', title: '辣椒酱', description: '手工辣椒酱。', category: '调味品',
     details: {
       priceCents: 1800, stock: 20, spacetime: future(),
-      productInfo: { costCents: 950, invoice: { number: 'INV-1' } },
+      productInfo: {
+        cost: { totalCents: 950, parts: [{ label: '原料', amountCents: 950 }] },
+        invoice: { number: 'INV-1' },
+      },
     },
   };
   const summary = buildPoolSummary(item, {
     publisher: { name: '幸福小区小卖部', profileUrl: null, contacts: [{ type: 'email', value: 'shop@example.com' }] },
   });
+  const allowedTopKeys = [
+    'budgetCents', 'capacity', 'category', 'extensions', 'kind', 'locations',
+    'price', 'protocolVersion', 'publisher', 'publisherLocation', 'summary', 'timeWindow', 'title',
+  ];
+  assert.deepEqual(Object.keys(summary).sort(), allowedTopKeys);
   assert.equal(summary.capacity.mode, 'unlimited');
   assert.equal(summary.extensions.stock, 20);
-  assert.ok(!JSON.stringify(summary).includes('INV-1'));
-  assert.ok(!JSON.stringify(summary).includes('950'));
+  assert.equal(summary.extensions.productInfo, undefined);
+  assert.equal(summary.extensions.cost, undefined);
+  assert.equal(summary.extensions.invoice, undefined);
+  assert.notEqual(summary.locations[0].latitude, 30.274741);
+  assert.notEqual(summary.locations[0].longitude, 120.147823);
   const need = buildPoolSummary(
     { ...item, kind: 'needs', details: { budgetCents: 3000, spacetime: future() } },
     { publisher: { name: '买家', profileUrl: null, contacts: [] } },

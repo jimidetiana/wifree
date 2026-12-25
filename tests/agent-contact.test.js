@@ -40,37 +40,95 @@ function poolSetup(t) {
   return { make };
 }
 
-test('email contact: publish zero-threshold, summary hides email, select exchanges contacts', async (t) => {
+test('email contact: publish zero-threshold, summary & pre-select inbox hide email, select exchanges contacts', async (t) => {
   const { make } = poolSetup(t);
-  const a = make('发布者', { contactEmail: 'publisher@example.com' });
-  const b = make('接单者', { contactEmail: 'worker@example.com' });
+  const a = make('发布者', { contactEmail: 'publisher@example.com', profileUrl: 'https://pub.example.com' });
+  const b = make('接单者', { contactEmail: 'worker@example.com', profileUrl: 'https://worker.example.com' });
   const noContact = make('无联系方式');
 
   const published = await a.publish({ summary });
-  assert.deepEqual(published.summary.publisher.contactTypes, ['email']);
+  assert.deepEqual(published.summary.publisher.contactTypes.sort(), ['email', 'website']);
+  assert.equal(published.summary.publisher.contactsRedacted, true);
+  assert.deepEqual(published.summary.publisher.contacts, [{ type: 'website', value: 'https://pub.example.com/' }]);
+  assert.ok(!JSON.stringify(published).includes('publisher@example.com'), 'publish response must not expose email');
 
   const found = await b.search({ q: '搬家' });
   assert.equal(found.items.length, 1);
-  assert.deepEqual(found.items[0].summary.publisher.contactTypes, ['email']);
+  assert.deepEqual(found.items[0].summary.publisher.contactTypes.sort(), ['email', 'website']);
+  assert.equal(found.items[0].summary.publisher.contactsRedacted, true);
   assert.ok(!JSON.stringify(found).includes('publisher@example.com'), 'email must not appear in public summary');
 
   // 无联系方式不能邀请；只有邮箱可以邀请
   await assert.rejects(noContact.invite({ publicationId: published.publicationId, message: '我来' }), /联系方式/);
   const inv = await b.invite({ publicationId: published.publicationId, message: '周末有空', card: { intro: '搬家队' } });
+  assert.equal(inv.invite.card.contactsRedacted, true);
+  assert.equal(inv.invite.counterpart.contactsRedacted, true);
+  assert.ok(!JSON.stringify(inv).includes('publisher@example.com'), 'pre-select invite response must not leak publisher email');
+  assert.ok(!JSON.stringify(inv).includes('worker@example.com'), 'pre-select invite response must not leak requester email');
 
-  // 定向联系：邀请卡联系方式对发布者本人可见（判定接收/取消后回复要用），
-  // 公开搜索仍只标类型、不公开邮箱原文（上方已断言）。
+  // 选定前：发布者收件箱只见 contactTypes + 脱敏标记 + 公开 website，拿不到邀请者邮箱原文；
+  // 邀请者收件箱同样拿不到发布者邮箱原文。
   const inbox = await a.inbox();
-  assert.deepEqual(inbox.receivedInvites[0].card.contactTypes, ['email']);
-  assert.ok(JSON.stringify(inbox.receivedInvites).includes('worker@example.com'));
+  const pendingInv = inbox.receivedInvites[0];
+  assert.deepEqual(pendingInv.card.contactTypes.sort(), ['email', 'website']);
+  assert.equal(pendingInv.card.contactsRedacted, true);
+  assert.deepEqual(pendingInv.card.contacts, [{ type: 'website', value: 'https://worker.example.com/' }]);
+  assert.ok(!JSON.stringify(inbox.receivedInvites).includes('worker@example.com'), 'pre-select inbox must not leak requester email');
+  assert.ok(!JSON.stringify(inbox.myPublications).includes('publisher@example.com'), 'myPublications must not leak email');
+
+  const bInboxBefore = await b.inbox();
+  const sentBefore = bInboxBefore.sentInvites.find((i) => i.id === inv.invite.id);
+  assert.equal(sentBefore.status, 'pending');
+  assert.equal(sentBefore.counterpart.contactsRedacted, true);
+  assert.ok(!JSON.stringify(sentBefore).includes('publisher@example.com'), 'pre-select sent invite must not leak publisher email');
 
   // 选定后互换：发布者拿到邀请者邮箱，邀请者拿到发布者邮箱
   const selected = await a.myPublications({ action: 'select', publicationId: published.publicationId, inviteId: inv.invite.id });
-  assert.ok(JSON.stringify(selected.selectedInvite.card.contacts).includes('worker@example.com'));
+  assert.equal(selected.selectedInvite.card.contactsRedacted, false);
+  assert.ok(selected.selectedInvite.card.contacts.some((c) => c.type === 'email' && c.value === 'worker@example.com'));
+  const aInboxAfter = await a.inbox();
+  const selectedReceived = aInboxAfter.receivedInvites.find((i) => i.id === inv.invite.id);
+  assert.equal(selectedReceived.status, 'selected');
+  assert.ok(selectedReceived.card.contacts.some((c) => c.type === 'email' && c.value === 'worker@example.com'));
+
   const bInbox = await b.inbox();
   const sent = bInbox.sentInvites.find((i) => i.id === inv.invite.id);
   assert.equal(sent.status, 'selected');
-  assert.ok(JSON.stringify(sent.counterpart.contacts).includes('publisher@example.com'));
+  assert.equal(sent.counterpart.contactsRedacted, false);
+  assert.ok(sent.counterpart.contacts.some((c) => c.type === 'email' && c.value === 'publisher@example.com'));
+});
+
+test('replyChannel rejects email and legacy raw contacts are redacted before selection', async (t) => {
+  const { make } = poolSetup(t);
+  const a = make('发布者', { contactEmail: 'pub@example.com', agentUrl: 'https://pub.example.com/agent', agentPublicKey: 'pk-pub' });
+  const b = make('应答者', { contactEmail: 'resp@example.com', agentUrl: 'https://resp.example.com/agent', agentPublicKey: 'pk-resp' });
+
+  const published = await a.publish({ summary });
+  // email 不得作为选定前回复通道
+  await assert.rejects(
+    b.invite({
+      publicationId: published.publicationId,
+      message: '尝试用邮箱当回复通道',
+      replyChannel: { type: 'email', endpoint: 'mailto:resp@example.com' },
+    }),
+    /回复通道仅支持 agent/,
+  );
+
+  // 合法邀请：选定前 card.contacts 不含 agent/email 原文，仅分离携带 agent replyChannel
+  const inv = await b.invite({ publicationId: published.publicationId, message: '有智能体通道' });
+  assert.deepEqual(inv.invite.card.contacts, []);
+  assert.deepEqual(inv.invite.counterpart.contacts, []);
+  assert.equal(inv.invite.counterpart.replyChannel.type, 'agent');
+  assert.equal(inv.invite.counterpart.replyChannel.endpoint, 'https://pub.example.com/agent');
+
+  const aInbox = await a.inbox();
+  const received = aInbox.receivedInvites[0];
+  assert.deepEqual(received.card.contacts, []);
+  assert.equal(received.card.contactsRedacted, true);
+  assert.equal(received.replyChannel.type, 'agent');
+  assert.equal(received.replyChannel.endpoint, 'https://resp.example.com/agent');
+  assert.ok(!JSON.stringify(received.card).includes('resp@example.com'));
+  assert.ok(!JSON.stringify(received.card).includes('https://resp.example.com/agent'));
 });
 
 test('agent message sign/verify and forgery rejection', () => {

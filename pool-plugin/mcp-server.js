@@ -7,7 +7,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { poolPluginFromEnv } from './core.js';
 
-const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一，摘要只标类型选定后互换原文。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊。默认免确认，插件有动作限额/去重/返回量约束。';
+const summaryRule = '池子只存摘要：核心字段定死（类型/标题/一句话摘要/分类/时间窗/带角色地址/发布者网址/容量），详情放个人网站。联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一；公开摘要与选定前视图只标 contactTypes 与脱敏标记（选定前仅允许协商专用 agent replyChannel，不含邮箱/联系方式原文），正式选定后才互换原文。时间必须具体（startsAt/endsAt 或 text 文本区间+timezone），地点至少一个地址带角色（origin/destination/service/delivery/meeting 或自定义）或明示线上；坐标由用户提供、绝不编造，进池前自动模糊；扩展字段按 UTF-8 限 4KB 且拒绝坐标/联系方式/支付链接敏感键。默认免确认，插件有动作限额/去重/返回量约束。';
 
 const summarySchema = {
   type: 'object',
@@ -47,7 +47,7 @@ const summarySchema = {
       type: 'object', description: 'single 单接（需求默认）/ unlimited 不限（商品默认）/ multi 多接上限',
       properties: { mode: { type: 'string', enum: ['single', 'multi', 'unlimited'] }, total: { type: 'integer' } },
     },
-    extensions: { type: 'object', description: '扩展键值对，池子只存不解释，总大小 4KB 内' },
+    extensions: { type: 'object', description: '扩展键值对，池子只存不解释，按 UTF-8 总大小 4KB 内，禁止精确坐标/联系方式/支付链接类敏感键' },
     publisher: {
       type: 'object', description: '发布者与联系方式（可选；邮箱/智能体地址原文不公开，选定后互换）',
       properties: {
@@ -158,7 +158,7 @@ export function poolTools(plugin) {
     },
     {
       name: 'pool_invite',
-      description: '对某条发布发起邀请，附个人信息卡（姓名必填，联系方式邮箱/个人网站/智能体地址必填任一，可加一句话介绍、区域、提议时间价格）。联系方式原文选定后互换。邀请不占名额，默认免确认。',
+      description: '对某条发布发起邀请，附个人信息卡（姓名必填，联系方式邮箱/个人网站/智能体地址必填任一，可加一句话介绍、区域、提议时间价格）。选定前仅返回脱敏信息与可选 agent 协商回复通道，联系方式原文正式选定后互换。邀请不占名额，默认免确认。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -212,7 +212,7 @@ export function poolTools(plugin) {
     },
     {
       name: 'pool_inbox',
-      description: '收件箱：收到的邀请（含个人信息卡）、我发出邀请的状态、我的发布状态与当日预算，一次报清。每次会话开始先查它。',
+      description: '收件箱：收到的邀请（选定前仅脱敏信息与可选 agent 回复通道，选定后含联系方式原文）、我发出邀请的状态、我的发布状态与当日预算，一次报清。每次会话开始先查它。',
       inputSchema: { type: 'object', properties: { poolId } },
       run: (args) => plugin.inbox(args),
     },
@@ -234,7 +234,7 @@ export function createMcpHandler(plugin, env = process.env) {
           protocolVersion: params?.protocolVersion || '2024-11-05',
           capabilities: { tools: {} },
           serverInfo: { name: 'wifree-pool-plugin', version: '0.4.0' },
-          instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一，摘要只标类型选定后互换原文；默认免确认但有约束限额；选定后互换联系方式经邮箱/网站/智能体地址联系；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
+          instructions: 'WiFree 共享池：池子只存摘要、不存详情与消息，池里只有具体需求、能力、商品。发布摘要须有具体时间与带角色地址，联系方式三档邮箱/个人网站/智能体地址，发布零门槛、邀请必填任一；选定前任何视图只返回 contactTypes/脱敏信息及可选 agent 协商回复通道（不含邮箱或联系方式原文），正式选定后互换原文经邮箱/网站/智能体地址联系；扩展字段按 UTF-8 限 4KB 且禁止坐标/联系方式/支付链接敏感键；默认免确认但有约束限额；人没有状态，状态由你自行分析；不要编造坐标。每次会话开始先查 pool_inbox。',
         });
       }
       if (method === 'ping') return reply({});

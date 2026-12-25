@@ -100,22 +100,51 @@ test('reconcile: missing unsolved republishes, solved open withdraws', async () 
   assert.ok(logs.every((l) => l.kind === 'wifree-pool-reconcile'));
 });
 
-test('reconcile invite: accept selects + agent reply; solved cancels + email outbox', async () => {
+test('reconcile invite: agent replyChannel sends direct; email-only never sends before select, queues after select', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'wifree-reconcile-'));
   try {
     const outboxPath = join(dir, 'outbox.jsonl');
     const state = emptyDesiredState();
     registerPublication(state, { poolId: 'main', publicationId: 'pub-1', summary });
     registerPublication(state, { poolId: 'main', publicationId: 'pub-2', summary: { ...summary, title: '已解决' }, solved: true });
-    const plugin = fakePlugin();
+    registerPublication(state, { poolId: 'main', publicationId: 'pub-3', summary: { ...summary, title: '邮箱接单' } });
+    const plugin = fakePlugin({
+      myPublications: async (args) => {
+        plugin.calls.push(['manage', args]);
+        if (args.action === 'select' && args.inviteId === 'inv-3') {
+          return {
+            selectedInvite: {
+              id: 'inv-3',
+              status: 'selected',
+              card: { name: '师傅D', contactTypes: ['email'], contacts: [{ type: 'email', value: 'd@example.com' }] },
+            },
+          };
+        }
+        return {};
+      },
+    });
     const inbox = {
       receivedInvites: [
-        { id: 'inv-1', publicationId: 'pub-1', status: 'pending', card: { name: '师傅B', contactTypes: ['agent'], contacts: [{ type: 'agent', value: 'https://b.example.com/agent' }] } },
-        { id: 'inv-2', publicationId: 'pub-2', status: 'pending', card: { name: '师傅C', contactTypes: ['email'], contacts: [{ type: 'email', value: 'c@example.com' }] } },
+        {
+          id: 'inv-1', publicationId: 'pub-1', status: 'pending',
+          replyChannel: { type: 'agent', endpoint: 'https://b.example.com/agent' },
+          card: { name: '师傅B', contactTypes: ['agent'], contacts: [], contactsRedacted: true },
+        },
+        {
+          // 即使旧数据里误带了 email 原文，未选定（cancelled/decline）前也不得拿邮箱原文发送！
+          id: 'inv-2', publicationId: 'pub-2', status: 'pending',
+          card: { name: '师傅C', contactTypes: ['email'], contacts: [{ type: 'email', value: 'c@example.com' }], contactsRedacted: true },
+        },
+        {
+          // 只有邮箱：选定前无原文，select 成功后才拿到互换后的 d@example.com 入待发队列
+          id: 'inv-3', publicationId: 'pub-3', status: 'pending',
+          card: { name: '师傅D', contactTypes: ['email'], contacts: [], contactsRedacted: true },
+        },
       ],
       myPublications: [
         { id: 'pub-1', status: 'open', summary: { title: '找人修空调' }, capacity: { mode: 'single', remaining: 1 } },
         { id: 'pub-2', status: 'open', summary: { title: '已解决' }, capacity: { mode: 'single', remaining: 1 } },
+        { id: 'pub-3', status: 'open', summary: { title: '邮箱接单' }, capacity: { mode: 'single', remaining: 1 } },
       ],
     };
     const actions = await reconcileOnce({ plugin, poolId: 'main', state, inbox, outboxPath, log: () => {} });
@@ -127,10 +156,18 @@ test('reconcile invite: accept selects + agent reply; solved cancels + email out
     assert.ok(agentCall[1].content.text.includes('已被接收'));
     const manage = plugin.calls.filter((c) => c[0] === 'manage').map((c) => c[1].action);
     assert.ok(manage.includes('select') && manage.includes('decline'));
+    // 未选定的 email-only 邀请不写邮箱发件队列，走 pool_signal 待回复
+    const cancelledAction = actions.find((a) => a.inviteId === 'inv-2' && a.action === 'invite_cancelled');
+    assert.equal(cancelledAction.replyChannel, 'pool_signal');
+    assert.equal(cancelledAction.replyStatus, 'pending_reply');
+    // 已选定的 email-only 邀请在 select 互换后入待发队列
     const outbox = readFileSync(outboxPath, 'utf8');
-    assert.ok(outbox.includes('c@example.com') && outbox.includes('已被取消') && outbox.includes('未发送'));
-    // 回复后联系方式原文剥除
-    assert.deepEqual(state.invites.map((i) => i.contacts), [[], []]);
+    assert.ok(!outbox.includes('c@example.com'), 'pre-select/cancelled email must never be queued');
+    assert.ok(outbox.includes('d@example.com') && outbox.includes('已被接收') && outbox.includes('未发送'));
+    // 本地清单不保留联系方式原文与已用完的回复通道
+    assert.deepEqual(state.invites.map((i) => i.contacts), [[], [], []]);
+    assert.ok(!JSON.stringify(state).includes('c@example.com'));
+    assert.ok(!JSON.stringify(state).includes('d@example.com'));
     // 第二轮不重复判定
     const again = await reconcileOnce({ plugin, poolId: 'main', state, inbox, outboxPath, log: () => {} });
     assert.equal(again.filter((a) => a.action.startsWith('invite_') && a.action !== 'invite_registered').length, 0);
@@ -188,7 +225,11 @@ test('delivery judge in daemon: in-range accept with fee, out-of-range decline, 
   const state = emptyDesiredState();
   registerPublication(state, { poolId: 'main', publicationId: 'pub-shop', summary });
   const plugin = fakePlugin();
-  const mkInvite = (id) => ({ id, publicationId: 'pub-shop', status: 'pending', card: { name: '买家', contactTypes: ['agent'], contacts: [{ type: 'agent', value: 'https://buyer.example.com/agent' }] } });
+  const mkInvite = (id) => ({
+    id, publicationId: 'pub-shop', status: 'pending',
+    replyChannel: { type: 'agent', endpoint: 'https://buyer.example.com/agent' },
+    card: { name: '买家', contactTypes: ['agent'], contacts: [], contactsRedacted: true },
+  });
   const inbox = {
     receivedInvites: [mkInvite('inv-near'), mkInvite('inv-far'), mkInvite('inv-noaddr')],
     myPublications: [{ id: 'pub-shop', status: 'open', summary: { title: '店铺商品' }, capacity: { mode: 'unlimited', remaining: null } }],
@@ -216,4 +257,32 @@ test('delivery judge in daemon: in-range accept with fee, out-of-range decline, 
   buyerPoints['inv-noaddr'] = { lat: 30.255, lng: 120.165, crs: 'gcj02' };
   const third = await reconcileOnce({ plugin, poolId: 'main', state, inbox, delivery, buyerPoints, log: () => {} });
   assert.ok(third.some((a) => a.action === 'invite_accepted' && a.inviteId === 'inv-noaddr'));
+});
+
+test('delivery need_address on email-only invite does not send email before selection', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wifree-reconcile-email-'));
+  try {
+    const outboxPath = join(dir, 'outbox.jsonl');
+    const delivery = { center: { lat: 30.25, lng: 120.16, crs: 'gcj02' }, tiers: [{ maxKm: 5, feeCents: 0 }] };
+    const state = emptyDesiredState();
+    registerPublication(state, { poolId: 'main', publicationId: 'pub-shop', summary });
+    const plugin = fakePlugin();
+    const inbox = {
+      receivedInvites: [{
+        id: 'inv-email-noaddr',
+        publicationId: 'pub-shop',
+        status: 'pending',
+        card: { name: '邮箱买家', contactTypes: ['email'], contacts: [{ type: 'email', value: 'buyer@example.com' }] },
+      }],
+      myPublications: [{ id: 'pub-shop', status: 'open', summary: { title: '店铺商品' }, capacity: { mode: 'unlimited', remaining: null } }],
+    };
+    const actions = await reconcileOnce({ plugin, poolId: 'main', state, inbox, delivery, buyerPoints: {}, outboxPath, log: () => {} });
+    const reqAction = actions.find((a) => a.action === 'invite_need_address');
+    assert.ok(reqAction);
+    assert.equal(reqAction.replyChannel, 'pool_signal');
+    assert.equal(reqAction.replyStatus, 'pending_reply');
+    assert.equal(plugin.calls.filter((c) => c[0] === 'agentMessage').length, 0);
+    assert.throws(() => readFileSync(outboxPath, 'utf8'), /ENOENT/);
+    assert.ok(!JSON.stringify(state).includes('buyer@example.com'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { poolRules, sanitizeCard, sanitizeSummary } from '@wifree/shared/pool-summary.js';
+import {
+  contactTypesOf, hasRedactedContacts, poolRules, replyChannelFromContacts,
+  sanitizeCard, sanitizeContacts, sanitizeSummary,
+} from '@wifree/shared/pool-summary.js';
 
 const schema = `
   PRAGMA journal_mode = WAL;
@@ -150,21 +153,39 @@ export function createExchangeStore(filename, clock = Date.now) {
         expiresAt: row.expiresAt, lockExpiresAt: row.lockExpiresAt,
         createdAt: row.createdAt, updatedAt: row.updatedAt, publisherId: row.publisherId,
       };
-      const viewInvite = (row, revealContacts = false) => {
+      const viewInvite = (row, { includeCounterpartReplyChannel = false, includeRequesterReplyChannel = true } = {}) => {
         if (!row) return row;
+        const isSelected = row.status === 'selected';
         const pub = db.prepare('SELECT summaryJson FROM publications_v2 WHERE id=?').get(row.publicationId);
         const summary = pub ? JSON.parse(pub.summaryJson) : null;
         const allContacts = summary?.publisher?.contacts ?? [];
+        const rawCard = JSON.parse(row.cardJson);
+        const requesterReplyChannel = includeRequesterReplyChannel
+          && row.status !== 'expired'
+          && rawCard?.replyChannel?.type === 'agent'
+          && rawCard.replyChannel.endpoint
+          ? {
+            type: 'agent',
+            endpoint: rawCard.replyChannel.endpoint,
+            ...(rawCard.replyChannel.publicKey ? { publicKey: rawCard.replyChannel.publicKey } : {}),
+          }
+          : null;
+        const publisherReplyChannel = includeCounterpartReplyChannel && row.status !== 'expired'
+          ? replyChannelFromContacts(allContacts)
+          : null;
         return {
           id: row.id, publicationId: row.publicationId, status: row.status, reason: row.reason,
           publicationTitle: summary?.title ?? '', publisherName: summary?.publisher?.name ?? '',
-          card: sanitizeCard(JSON.parse(row.cardJson), revealContacts), message: row.message,
-          // 协商通道：邀请成立即互换智能体/网站地址；邮箱选定后才互换。
+          // 选定前一律剥离 email/agent 原文，只保留公开网站、contactTypes 与脱敏标记；旧数据读取时同样按阶段剥离。
+          card: sanitizeCard(rawCard, isSelected), message: row.message,
+          ...(requesterReplyChannel ? { replyChannel: requesterReplyChannel } : {}),
+          // 选定前 counterpart 不给 email/agent 原文；协商专用 replyChannel（仅 agent）与 contacts[] 分离。
           counterpart: {
             name: summary?.publisher?.name ?? '',
-            contacts: row.status === 'selected'
-              ? allContacts : allContacts.filter((c) => c.type === 'agent' || c.type === 'website'),
-            contactTypes: summary?.publisher?.contactTypes ?? [],
+            contacts: sanitizeContacts(allContacts, isSelected),
+            contactTypes: summary?.publisher?.contactTypes ?? contactTypesOf(allContacts),
+            contactsRedacted: hasRedactedContacts(allContacts, isSelected),
+            ...(publisherReplyChannel ? { replyChannel: publisherReplyChannel } : {}),
           },
           createdAt: row.createdAt, updatedAt: row.updatedAt,
         };
@@ -207,7 +228,7 @@ export function createExchangeStore(filename, clock = Date.now) {
             VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?) RETURNING *`)
             .get(randomUUID(), publisherId, JSON.stringify(summary), summary.capacity.mode,
               summary.capacity.total, summary.capacity.total, now + ttlSeconds * 1000, now, now);
-          return viewPub(row, true);
+          return viewPub(row, false);
         },
         listOpen() {
           sweep();
@@ -217,7 +238,7 @@ export function createExchangeStore(filename, clock = Date.now) {
         mine(publisherId) {
           sweep();
           return db.prepare('SELECT * FROM publications_v2 WHERE publisherId=? ORDER BY sequence DESC')
-            .all(publisherId).map((row) => viewPub(row, true));
+            .all(publisherId).map((row) => viewPub(row, false));
         },
         get(id) { sweep(); return viewPub(getPub(id)); },
         // 修改/撤回/改状态/选定邀请者：action 由路由层校验后传入。
@@ -301,10 +322,10 @@ export function createExchangeStore(filename, clock = Date.now) {
             let selectedInvite = null;
             if (action === 'select') {
               const row = db.prepare('SELECT * FROM invites_v2 WHERE id=?').get(payload.inviteId);
-              selectedInvite = viewInvite(row, true);
+              selectedInvite = viewInvite(row, { includeRequesterReplyChannel: true });
             }
             db.exec('COMMIT');
-            return { publication: viewPub(getPub(id), true), ...(selectedInvite ? { selectedInvite } : {}) };
+            return { publication: viewPub(getPub(id), false), ...(selectedInvite ? { selectedInvite } : {}) };
           } catch (error) {
             try { db.exec('ROLLBACK'); } catch { /* 已回滚 */ }
             throw error;
@@ -318,7 +339,12 @@ export function createExchangeStore(filename, clock = Date.now) {
           if (pub.publisherId === requesterId) return { error: 'self' };
           const existing = db.prepare('SELECT * FROM invites_v2 WHERE publicationId=? AND requesterId=?')
             .get(publicationId, requesterId);
-          if (existing) return { created: false, invite: viewInvite(existing, true) };
+          if (existing) {
+            return {
+              created: false,
+              invite: viewInvite(existing, { includeCounterpartReplyChannel: true, includeRequesterReplyChannel: false }),
+            };
+          }
           const pending = db.prepare("SELECT COUNT(*) AS n FROM invites_v2 WHERE publicationId=? AND status='pending'")
             .get(publicationId).n;
           if (pending >= pendingInviteLimit) return { error: 'invite_full' };
@@ -326,7 +352,10 @@ export function createExchangeStore(filename, clock = Date.now) {
             (id, publicationId, publisherId, requesterId, cardJson, message, status, createdAt, updatedAt)
             VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?) RETURNING *`)
             .get(randomUUID(), publicationId, pub.publisherId, requesterId, JSON.stringify(card), message, now, now);
-          return { created: true, invite: viewInvite(row, true) };
+          return {
+            created: true,
+            invite: viewInvite(row, { includeCounterpartReplyChannel: true, includeRequesterReplyChannel: false }),
+          };
         },
         // conversation 信号：发布者或该发布邀请参与者可更新；只存白名单字段。
         conversationSignal(id, actorId, signal) {
@@ -343,9 +372,9 @@ export function createExchangeStore(filename, clock = Date.now) {
         inbox(actorId) {
           sweep();
           const received = db.prepare('SELECT * FROM invites_v2 WHERE publisherId=? ORDER BY sequence DESC LIMIT 50')
-            .all(actorId).map((row) => viewInvite(row, true));
+            .all(actorId).map((row) => viewInvite(row, { includeCounterpartReplyChannel: false, includeRequesterReplyChannel: true }));
           const sent = db.prepare('SELECT * FROM invites_v2 WHERE requesterId=? ORDER BY sequence DESC LIMIT 50')
-            .all(actorId).map((row) => viewInvite(row, true));
+            .all(actorId).map((row) => viewInvite(row, { includeCounterpartReplyChannel: false, includeRequesterReplyChannel: false }));
           const mine = this.mine(actorId);
           return {
             receivedInvites: received, sentInvites: sent, myPublications: mine,
