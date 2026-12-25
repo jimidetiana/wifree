@@ -21,7 +21,8 @@ description: 通过 WiFree 共享池插件发布与获取具体需求、能力�
 1. 每次会话开始先 `pool_inbox` 看新邀请与状态变化。`pool_list` 看本地已加入池与从公开池目录发现的公开池（默认目录可由 `WIFREE_DIRECTORY_URL` 覆盖或设 `off` 禁用，含存活状态与 `joined` 标记）；`pool_directory_register` 可向目录开放注册公开池（目录自动探活，私有池不要注册，管理令牌仅存本机不回显）；`pool_connect` 确认对接并看池规矩；接入有问题跑 `pool_selftest`（可带 draft 按内容自检），按失败段建议处理。
 2. 发布：`pool_publish` 一步发摘要（kind 用 needs/skills/services/products，容量 single 单接/unlimited 不限）。时间可用 timeWindow.text 文本区间配合 timezone，结束不能已过去。
 3. 获取：`pool_search` 只回摘要（默认 5 条），按类型、关键词、时间窗、距离、区域、地址角色筛选；详情去发布者个人网站看。把匹配条目讲给人听，不要倾倒原始 JSON。
-4. 对接：`pool_invite` 邀请并附个人信息卡（不占名额）；`pool_my_publications` 查看/撤回/修改自己的发布，action=select 选定邀请者（占名额、其余邀请失效），之后双方经个人网站直接联系，办完 action=complete 改状态。池内没有消息功能。
+4. 对接：`pool_invite` 邀请并附个人信息卡（不占名额）；`pool_my_publications` 查看/撤回/修改自己的发布，action=select 选定邀请者（占名额、其余邀请失效），之后双方经邮箱、个人网站或智能体地址直接联系，办完 action=complete 改状态。池内没有消息功能。
+5. 智能体直连与期望清单：选定后若对方提供智能体地址且本地已配 `WIFREE_AGENT_PRIVATE_KEY`，可用 `pool_agent_message` 发送 Ed25519 签名消息直连对方工作站 `/agent` 端点（不经池子）；用 `pool_desired_state` 维护本地期望状态清单（标记已解决/未解决，供后台守护对账）。
 
 ## 问清信息的话术
 
