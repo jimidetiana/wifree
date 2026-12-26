@@ -204,6 +204,8 @@ export function buildPoolSummary(item, { publisher, deliveryLocation = null } = 
 }
 
 export function statusAfterPublicationExpires(item) {
+  // 独立业务的池摘要到期只关闭关联，履约状态由所属模块维护。
+  if (!Object.hasOwn(personalPublications, item.kind)) return item.status;
   const { publishedStatus, draftStatus } = personalPublications[item.kind];
   return item.status === publishedStatus ? draftStatus : item.status;
 }
@@ -358,9 +360,11 @@ export async function publishPersonal(desk, tasks, { kind, id, item: input, ttlS
   }
   const hasDraft = input != null;
   if (hasDraft && !draftIdPattern.test(personalId)) throw new InputError(singular + '草稿编号无效。');
-  let item = hasDraft
-    ? desk.savePersonalDraft(kind, personalId, normalizePublicationItem(kind, input), publication)
-    : desk.getPersonal(kind, personalId);
+  const fields = hasDraft ? normalizePublicationItem(kind, input) : desk.getPersonal(kind, personalId);
+  if (['travel.carpool', 'travel.ride_hailing'].includes(fields.category)) {
+    throw new InputError('请从出行模块发布顺风车，专业打车尚未开放。', 409);
+  }
+  let item = hasDraft ? desk.savePersonalDraft(kind, personalId, fields, publication) : fields;
 
   // 店铺开启且配置配送中心时，发布摘要自动带一条已模糊的 delivery 地点；
   // 精确坐标只留在个人端，不进入池子。发布结构不接受时至少保证纯函数被调用。

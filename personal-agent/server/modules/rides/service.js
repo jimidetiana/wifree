@@ -1,0 +1,227 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import { InputError, uuidPattern } from '@wifree/shared/validation.js';
+import { checkDailyLimit, hangzhouRules } from './rules.js';
+import { areas, normalizeTrip, rideSummary, routeTitle, searchRides } from './publications.js';
+
+// 本地独立 kind，通用个人条目接口不接受它。对外只使用 v2 services。
+const kind = 'rides';
+function requireStatus(item, ...allowed) {
+  if (!allowed.includes(item.status)) throw new InputError('当前行程状态不允许此操作，已发布的价格和路线不可修改。', 409);
+}
+
+function view(item, detail = false) {
+  const { locationRoomId, roomSource, travelRef, poolUrlSnapshot, ...fields } = item.details;
+  const code = item.status === 'published' ? locationRoomId ?? null : null;
+  return {
+    id: item.id, status: item.status, ...fields, updatedAt: item.updatedAt,
+    publicationId: item.lastPublicationId ?? null, poolActive: Boolean(item.publicationTaskId),
+    ...(detail ? { locationRoomId: code, locationRoom: code ? { code, source: roomSource, protocol: 'rides-app' } : null } : {}),
+  };
+}
+
+export function createRidesService({ store, clock = Date.now, env, currentPoolId, poolPluginFor, contacts }) {
+  const settings = () => ({ enabled: store.appSetting('rides.enabled') === '1' });
+  function requireEnabled() {
+    if (!settings().enabled) throw new InputError('出行服务未开启，请先在设置中开启。', 403);
+  }
+  function get(id) {
+    const item = store.personalItem(kind, id);
+    if (!item) throw new InputError('行程不存在。', 404);
+    return item;
+  }
+  function update(item, status, details = item.details) {
+    return store.updatePersonal({ ...item, status, title: routeTitle(details), details, updatedAt: Math.max(clock(), item.updatedAt + 1) });
+  }
+  function pool(poolId, expectedUrl) {
+    const plugin = poolId && poolPluginFor(poolId);
+    if (!plugin) throw new InputError('请先连接行程所属的共享池。', 503);
+    const url = plugin.listPools().pools.find((entry) => entry.id === poolId)?.url;
+    if (expectedUrl && url !== expectedUrl) throw new InputError('原共享池地址已变更，请先恢复原池配置。', 409);
+    return { plugin, url };
+  }
+  const originalPool = ({ details }) => pool(details.poolId, details.poolUrlSnapshot).plugin;
+
+  function saveDraft(input, id) {
+    requireEnabled();
+    const item = id ? get(id) : null;
+    if (item) requireStatus(item, 'draft');
+    const now = clock();
+    const details = normalizeTrip(input, hangzhouRules(env), now);
+    if (item) return view(update(item, 'draft', details));
+    return view(store.insertPersonal({
+      id: randomUUID(), kind, category: 'travel.carpool', title: routeTitle(details), description: '',
+      details, status: 'draft', createdAt: now, updatedAt: now,
+    }));
+  }
+
+  function prepare(item) {
+    requireStatus(item, 'draft');
+    const rules = hangzhouRules(env);
+    const now = clock();
+    const trip = normalizeTrip(item.details, rules, now);
+    const daily = checkDailyLimit(store.personalItems(kind).map((row) => view(row)), trip.startsAt, rules);
+    const details = { ...trip, rules, ruleVersion: rules.version, travelRef: randomUUID() };
+    return { details, daily, summary: rideSummary(details, rules, now) };
+  }
+
+  function bind(item, publicationId) {
+    const published = store.finishPersonalPublication(item, 'published', clock(), publicationId, item.details.poolId);
+    if (!published) throw new InputError('行程已变动，请重新核对池中发布。', 409);
+    return published;
+  }
+
+  // 响应丢失或进程中断时，按原池随机引用找回发布，避免直接重发。
+  async function recover(item) {
+    const mine = await originalPool(item).myPublications();
+    const found = mine.items.find((pub) => pub.summary.extensions?.travelRef === item.details.travelRef);
+    if (found) return bind(item, found.id);
+    const { rules, ruleVersion, poolId, poolUrlSnapshot, travelRef, ...draft } = item.details;
+    return update(item, 'draft', draft);
+  }
+
+  async function publish(id, confirmation = {}) {
+    requireEnabled();
+    let item = get(id);
+    if (item.status === 'publishing') item = await recover(item);
+    if (item.status === 'published') return view(item);
+    const poolId = currentPoolId();
+    const { plugin, url } = pool(poolId);
+    // 单个 SQLite 事务预占当日名额。网络调用期间不持有数据库写锁。
+    const { pending, summary } = store.transaction(() => {
+      const current = get(id);
+      const { details, summary } = prepare(current);
+      if ((confirmation.updatedAt != null && confirmation.updatedAt !== current.updatedAt)
+        || (confirmation.ruleVersion && confirmation.ruleVersion !== details.ruleVersion)
+        || (confirmation.poolId && confirmation.poolId !== poolId)) {
+        throw new InputError('行程、规则或当前池已变化，请重新预览。', 409);
+      }
+      return { pending: update(current, 'publishing', { ...details, poolId, poolUrlSnapshot: url }), summary };
+    });
+    let result;
+    try {
+      result = await plugin.publish({ summary, trackDesired: false,
+        ttlSeconds: Math.min(30 * 86400, Math.ceil((summary.timeWindow.endsAt - clock()) / 1000)) });
+      if (!uuidPattern.test(result.publicationId)) throw new InputError('未收到有效发布编号，请核对原池。', 502);
+    } catch (error) {
+      // 明确拒绝则释放预占。连接中断不能确定是否已发布，保留引用供重试核对。
+      if (error.status >= 400 && error.status < 500) update(pending, 'draft', item.details);
+      throw error;
+    }
+    return view(bind(pending, result.publicationId));
+  }
+
+  async function close(item, status) {
+    if (item.status === 'publishing') item = await recover(item);
+    if (item.status === status) return view(item);
+    if (item.status === 'draft' && status === 'cancelled') return view(update(item, status));
+    requireStatus(item, 'published');
+    if (item.publicationTaskId) {
+      const publicationId = item.publicationTaskId;
+      await originalPool(item).myPublications({ action: status === 'completed' ? 'complete' : 'withdraw', publicationId });
+      store.closePersonalPublication({ localItemId: item.id, poolId: item.details.poolId, publicationId,
+        statusAfterClose: status, now: clock() });
+    }
+    const { locationRoomId, roomSource, ...details } = item.details;
+    return view(update(get(item.id), status, details));
+  }
+
+  async function saveSettings({ enabled }) {
+    if (typeof enabled !== 'boolean') throw new InputError('请选择是否开启出行服务。');
+    store.saveAppSetting('rides.enabled', enabled ? '1' : '0');
+    if (enabled) return settings();
+    // 关闭不会删除历史，也不会把已选定的约定静默取消。原池离线可再次请求关闭重试。
+    let selected = 0;
+    let pending = 0;
+    const snapshots = new Map();
+    for (let item of store.personalItems(kind)) {
+      try {
+        if (item.status === 'publishing') item = await recover(item);
+        if (item.status !== 'published' || !item.publicationTaskId) continue;
+        const { poolId } = item.details;
+        if (!snapshots.has(poolId)) snapshots.set(poolId, await originalPool(item).myPublications());
+        const pub = snapshots.get(poolId).items.find((entry) => entry.id === item.publicationTaskId);
+        if (pub?.status === 'locked') selected++;
+        else if (pub?.status === 'open') await close(item, 'cancelled');
+      } catch { pending++; }
+    }
+    return { enabled, selected, pending };
+  }
+
+  async function search(filters) {
+    requireEnabled();
+    const poolId = currentPoolId();
+    const result = await searchRides(pool(poolId).plugin, filters, clock());
+    return { ...result, poolId };
+  }
+
+  async function invite({ publicationId, poolId, seatCount, cursor, origin, destination, from, to, amountCents }) {
+    requireEnabled();
+    if (poolId !== currentPoolId()) throw new InputError('当前池已切换，请重新搜索。', 409);
+    const { plugin } = pool(poolId);
+    const result = await searchRides(plugin, { seatCount, cursor, origin, destination, from, to }, clock());
+    const ride = result.items.find((entry) => entry.publicationId === publicationId);
+    if (!ride || ride.amountCents !== amountCents) throw new InputError('行程、座位或一口价已变化，请重新搜索。', 409);
+    // v2 联系卡必须有联系渠道。网站会提前公开，故只用选定后可见的邮箱或智能体。
+    const contact = contacts().find((entry) => ['email', 'agent'].includes(entry.type));
+    if (!contact) throw new InputError('请先在「我的」填写联系邮箱或启用智能体地址。');
+    const { invite, created } = await plugin.invite({ publicationId, replyChannel: null,
+      card: { name: '顺风车乘客（' + (seatCount ?? 1) + ' 人）', profileUrl: null, contacts: [contact] } });
+    return { created, inviteId: invite.id, status: invite.status };
+  }
+
+  async function room(id, { locationRoomId }) {
+    requireEnabled();
+    const item = get(id);
+    requireStatus(item, 'published');
+    if (locationRoomId !== undefined && (typeof locationRoomId !== 'string' || !/^\d{6}$/.test(locationRoomId))) {
+      throw new InputError('请输入 6 位数字加入码。');
+    }
+    const inbox = await originalPool(item).inbox();
+    const selected = inbox.receivedInvites.find((entry) => entry.publicationId === item.publicationTaskId && entry.status === 'selected');
+    const locked = inbox.myPublications.find((pub) => pub.id === item.publicationTaskId && pub.status === 'locked');
+    if (!selected || !locked) throw new InputError('请先在行程所属池的消息中选定乘客。', 409);
+    // 4188 rides-app 的 POST /api/rooms/join 使用 {code}。这里只预留或绑定加入码，
+    // 不向 App 建房，不获取身份会话，也不采集或订阅位置。
+    if (locationRoomId === undefined && item.details.locationRoomId) return view(item, true);
+    return view(update(item, item.status, { ...item.details, inviteId: selected.id,
+      locationRoomId: locationRoomId ?? String(randomInt(100000, 1000000)), roomSource: locationRoomId ? 'bound' : 'local',
+    }), true);
+  }
+
+  // 同一工作站串行化异步写操作，防止切换开关、取消和发布回执相互覆盖。
+  let tail = Promise.resolve();
+  function serial(action) {
+    return (...args) => {
+      const result = tail.then(() => action(...args));
+      tail = result.catch(() => {});
+      return result;
+    };
+  }
+  return {
+    settings, saveSettings: serial(saveSettings),
+    ownsPublication(id) { return store.findPersonalPublication(id, currentPoolId())?.kind === kind; },
+    rules() { requireEnabled(); return { ...hangzhouRules(env), areas }; },
+    list() { requireEnabled(); return store.personalItems(kind).map((item) => view(item)); },
+    detail(id) { requireEnabled(); return view(get(id), true); },
+    saveDraft,
+    remove(id) {
+      requireEnabled();
+      requireStatus(get(id), 'draft', 'cancelled');
+      store.deletePersonal(kind, id);
+      return { ok: true };
+    },
+    preview(id) {
+      requireEnabled();
+      const item = get(id);
+      const { daily, summary, details } = prepare(item);
+      return { daily, summary, rules: details.rules, maxAmountCents: details.maxAmountCents,
+        confirmation: { updatedAt: item.updatedAt, ruleVersion: details.ruleVersion, poolId: currentPoolId() } };
+    },
+    publish: serial(publish), search, invite: serial(invite), room: serial(room),
+    transition: serial((id, status) => {
+      requireEnabled();
+      if (!['cancelled', 'completed'].includes(status)) throw new InputError('请选择取消或完成行程。');
+      return close(get(id), status);
+    }),
+  };
+}

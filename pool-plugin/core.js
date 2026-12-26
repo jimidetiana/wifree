@@ -527,6 +527,7 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
         drafts.delete(args.preparedId);
         return this.publish({
           poolId: draft.poolId, summary: draft.summary, ttlSeconds: draft.ttlSeconds,
+          trackDesired: draft.trackDesired,
           confirmed: true, confirmedPreparedId: args.preparedId, reconcile: Boolean(draft.reconcile),
         });
       }
@@ -536,7 +537,8 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       if (failed.length) throw new InputError('发布自检未通过：' + failed.map((f) => f.detail).join('；'));
       if (options.requireConfirm && args.confirmed !== true) {
         const preparedId = randomUUID();
-        drafts.set(preparedId, { poolId: entry.id, summary, ttlSeconds: args.ttlSeconds, reconcile: Boolean(args.reconcile) });
+        drafts.set(preparedId, { poolId: entry.id, summary, ttlSeconds: args.ttlSeconds,
+          trackDesired: args.trackDesired, reconcile: Boolean(args.reconcile) });
         return { needsConfirmation: true, preparedId, summary, note: '确认模式已开启：给人确认后带 preparedId 与 confirmed: true 再调 pool_publish。' };
       }
       guardWrite('publish');
@@ -551,7 +553,8 @@ export function createPoolPlugin({ pools = [], defaultPoolId, credentials = {}, 
       countWrite('publish');
       // 期望状态登记：守护对账据此判断消失重发/已解决取消。登记失败不挡发布。
       let desiredRegistered = false;
-      if (options.desiredStatePath) {
+      // 有固定出发时间的单次行程由宿主管理生命周期，不登记为守护重发目标。
+      if (options.desiredStatePath && args.trackDesired !== false) {
         try {
           const state = loadDesiredState(options.desiredStatePath);
           registerPublication(state, {

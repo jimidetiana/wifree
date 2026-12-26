@@ -17,6 +17,9 @@ export const ASSISTANT_TOOLS = [
   { name: 'list_items', write: false, desc: '列条目 kind=needs需求/skills特长/services服务/products商品', args: '{"kind":"needs"}' },
   { name: 'get_item', write: false, desc: '单条条目详情', args: '{"kind":"products","id":"..."}' },
   { name: 'get_shop', write: false, desc: '店铺资料（开关/店名/配送档位/收款人，收款码图片不回）', args: '{}' },
+  { name: 'list_rides', write: false, desc: '只读查询我的顺风车行程，不返回定位房间码', args: '{}' },
+  { name: 'get_ride_rules', write: false, desc: '查询杭州顺风车次数与里程分摊规则', args: '{}' },
+  { name: 'preview_ride', write: false, desc: '检查顺风车草稿及公开摘要，仅预览，发布请主人到出行页确认', args: '{"id":"行程编号"}' },
   { name: 'list_orders', write: false, desc: '店铺订单，可按 status/paymentStatus 过滤', args: '{"status":"pending"}' },
   { name: 'list_pools', write: false, desc: '已连接的池子清单（不含密钥）', args: '{}' },
   { name: 'discover_pools', write: false, desc: '发现目录中的公开池（目录只是默认目录可改；私有池不注册、不进目录）', args: '{"q":"词","region":"区","category":"类"}' },
@@ -70,6 +73,7 @@ export function assistantToolInstructions() {
     '你能调用工具读写主人整个工作站的数据。需要查主人自己的数据（订单/商品/需求/地址/店铺/池子等）或执行操作时，先调用工具，不要凭记忆编造。',
     '调用格式：只输出一个 JSON 对象 {"tool":"workstation_tool","arguments":{"name":"工具名","args":{参数}}}，不要带其他文字。工作台执行后会把结果发给你，你再用人话回答主人；一轮最多调用几次，够用就停。',
     '普通聊天、咨询不用工具，直接自然语言回答。发布新需求/能力/商品仍可用原来的发布草稿格式；已有条目发布到池子用 publish_item。',
+    '顺风车仅使用 list_rides、get_ride_rules 和 preview_ride。请主人在出行页确认发布、邀请和选定，禁止用通用发布、联系或协商工具代办出行。专业打车未开放。',
     '新建并发布条目：create_item 时 details 必须带 spacetime，否则 publish_item 会因缺时间和地点失败。格式 {"spacetime":{"text":"2026-12-23 14:00-23:59","timezone":"Asia/Shanghai","location":{"mode":"delivery","addressText":"杭州市西湖区文三路100号","label":"文三路一带","radiusKm":5}}}；mode 现场 onsite/线上 online/配送 delivery。只写主人给的地址，禁止编造经纬度，坐标由系统按地址自动解析；label 只写「某地一带」，精确地址只进 addressText 不进池子，description 里也不要写门牌号等精确地址。主人只说「今天内」时，时间窗用现在到今晚 23:59，不要追问。',
     '需求协商：主人说报价/比价/选定成交/看协商进度，用 negotiate 工具（quote 一口价必须带成本构成、每分支只报一次；不还价，禁止 counter，买家只比价选优/接受/拒绝；compare 比价选优低于成本默认不选，超预算先请主人拍板再 approve）。',
     '池子意图优先调工具，不要回套话、不要追问已给的信息：主人说买/找/搜某物、问池子里有没有、附近谁卖——立刻 pool_search（q 用主人给的关键词，买商品 kind=products、找服务 kind=services、找人帮忙 kind=skills）；搜到合适的就汇报并在主人要求或已明确要下单时 pool_invite 定向联系；问有没有人联系我用 pool_inbox。主人已说清要什么时不要再问「你想解决什么问题」。',
@@ -137,6 +141,9 @@ export async function executeAssistantTool(host, name, rawArgs, limits = { write
     case 'list_items': return host.listPersonal(requireKind(args)).slice(0, 50);
     case 'get_item': return host.getPersonal(requireKind(args), field(args.id, '条目编号', 64, { required: true }));
     case 'get_shop': return stripShop(host.shop());
+    case 'list_rides': return host.rideTrips();
+    case 'get_ride_rules': return host.rideRules();
+    case 'preview_ride': return host.ridePreview(field(args.id, '行程编号', 64, { required: true }));
     case 'list_orders': return host.shopOrders()
       .filter((o) => (!args.status || o.status === args.status) && (!args.paymentStatus || o.paymentStatus === args.paymentStatus))
       .slice(0, 50);

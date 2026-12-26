@@ -1,0 +1,41 @@
+.rides-page, .rides-settings { overflow-wrap: anywhere; }
+.rides-page h2, .rides-settings h2, .rides-page h3, .rides-link, .rides-pool {
+  display: flex; align-items: center; gap: 8px; font-size: 17px; letter-spacing: -.02em;
+}
+.rides-page h3 { font-size: 14px; }
+.rides-link, .rides-pool, .rides-page p a { font-size: 13px; font-weight: 650; color: var(--green); }
+.rides-page p a { text-decoration: underline; text-underline-offset: 3px; margin: 0 3px; }
+.rides-pool { max-width: 100%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 20px; background: white; }
+.rides-layout { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(255px, 1fr); gap: 20px; align-items: start; }
+.rides-stack, .rides-card, .rides-inset { display: grid; min-width: 0; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.rides-card { padding: 21px 23px; gap: 11px; }
+.rides-card p, .rides-stack > p { font-size: 13px; line-height: 1.7; color: var(--muted); }
+.rides-card small { color: var(--muted); font-size: 12px; }
+.rides-card p svg { vertical-align: -2px; margin-right: 3px; }
+.rides-row, .rides-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rides-row { justify-content: space-between; }
+.rides-actions:empty { display: none; }
+.rides-route { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 10px; }
+.rides-swap { border: 0; background: #edf4eb; color: var(--green); border-radius: 50%; display: grid; place-items: center; width: 34px; height: 34px; margin-bottom: 3px; }
+.rides-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr)); gap: 16px; }
+.rides-form { gap: 18px; }
+.rides-form > p { margin-top: -10px; }
+.rides-form .field { align-content: start; grid-template-columns: minmax(0, 1fr); }
+.rides-form .field input { max-width: 100%; }
+.rides-total, .rides-inset, .rides-limits { background: #eff5ec; padding: 13px 15px; border-radius: 12px; color: var(--green-dark); font-size: 13px; }
+.rides-total strong, .rides-limits strong, .rides-price { font-size: 20px; color: var(--green-dark); font-variant-numeric: tabular-nums; }
+.rides-total strong { display: block; }
+.rides-limits { display: flex; justify-content: space-around; flex-wrap: wrap; gap: 10px; }
+.rides-limits p { font-size: 12px; }
+.rides-settings { max-width: 720px; }
+@media (max-width: 1050px) {
+  .rides-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  .rides-card { padding: 16px; }
+  .rides-route { gap: 5px; }
+  .rides-page .rides-route select { padding-inline: 5px; font-size: 13px; }
+  .rides-page .personal-submenu a { padding-inline: 8px; font-size: 12px; }
+  .rides-page .page-heading { flex-wrap: wrap; }
+  .rides-page .page-actions { min-width: 0; max-width: 100%; }
+}

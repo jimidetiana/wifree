@@ -17,6 +17,7 @@ import { field, InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { buildShowcaseHtml, showcaseFilename } from './modules/showcase/index.js';
 import { buildReconcileView, defaultDesiredStatePath, loadDesiredState } from './modules/reconcile/index.js';
 import { createShopOrderService, normalizeShop, parseShop } from './modules/shop/index.js';
+import { createRidesService } from './modules/rides/index.js';
 import { geocodeAddressText, parseGeocodeCache, withGeocodeCache } from './modules/delivery/index.js';
 import { createAssistantHost } from './modules/assistant/index.js';
 import { createDevPagesService } from './modules/dev-pages/index.js';
@@ -83,6 +84,10 @@ export class Desk {
     this.poolsService = createPoolsService({
       store, clock, request, env,
       invalidatePoolPlugin: (id) => this.#invalidatePoolPlugin(id),
+    });
+    this.rides = createRidesService({
+      store, clock, env, currentPoolId: () => this.currentPoolId(),
+      poolPluginFor: (id) => this.poolPluginFor(id), contacts: () => this.poolContacts(),
     });
     this.shopOrderService = createShopOrderService({
       store, clock,
@@ -329,6 +334,7 @@ export class Desk {
       unread: this.store.unread(),
       settings: visibleSettings(this.store.settings()),
       personalCounts: this.store.personalCounts(),
+      ridesEnabled: this.rides.settings().enabled,
       exchangeEnabled: Boolean(this.exchange),
       pools: pools.pools,
       currentPoolId: pools.currentPoolId,
@@ -446,6 +452,7 @@ export class Desk {
   assistantHost(publish) {
     const desk = this;
     return createAssistantHost({
+      rides: desk.rides,
       profile: () => desk.profile(),
       saveProfile: (input) => desk.saveProfile(input),
       searchMemory: (query, options) => desk.searchMemory(query, options),
@@ -865,6 +872,7 @@ export class Desk {
   async withdrawPoolPublication(id, poolId = null) {
     const publicationId = field(id, '发布编号', 64, { required: true });
     const assoc = this.store.findPersonalPublication(publicationId, poolId);
+    if (assoc?.kind === 'rides') return this.rides.transition(assoc.localItemId, 'cancelled');
     const targetPoolId = poolId ?? assoc?.poolId ?? this.currentPoolId();
     const plugin = targetPoolId ? this.poolPluginFor(targetPoolId) : this.#requirePoolPlugin();
     if (!plugin) throw new InputError('还没有连接池子，请先在「池子」里添加并选中。', 503);
