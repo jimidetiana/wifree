@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#cef0e8"/><stop offset=".61" stop-color="#fff7dc"/>
+    </linearGradient>
+    <linearGradient id="water" x2=".06" y2="1">
+      <stop stop-color="#addaCD"/><stop offset=".22" stop-color="#d3eee0"/><stop offset="1" stop-color="#72c6ba"/>
+    </linearGradient>
+    <linearGradient id="sail" x2="1" y2=".3">
+      <stop stop-color="#ffe29d"/><stop offset=".65" stop-color="#ffa756"/><stop offset="1" stop-color="#eb7041"/>
+    </linearGradient>
+    <linearGradient id="mist">
+      <stop offset=".18" stop-color="#e0f4ed"/><stop offset=".44" stop-color="#e0f4ed" stop-opacity=".9"/>
+      <stop offset=".7" stop-color="#e0f4ed" stop-opacity="0"/>
+    </linearGradient>
+    <path id="bird" d="M-12-5Q-4-5 0 2 3-4 11-4" fill="none" stroke="#377d74" stroke-width="2.3" stroke-linecap="round"/>
+    <path id="trees" d="M0 2 3-3 6-2 10-11 13-5 16-8 19-5 21-12 23-8 27-17 31-9 33-11 36-4 40-10 43-5 46-6 51 2Z"/>
+    <g id="boat">
+      <path d="M0-94V0" stroke="#30564f" stroke-width="2"/>
+      <path d="M1-94 17-89 1-86Z" fill="#e5703f"/>
+      <path d="M-3-87Q-12-47-52-11Q-31-18-3-15Z" fill="url(#sail)"/>
+      <path d="M4-76Q25-59 32-13L4-15Z" fill="#fff9db"/>
+      <path d="M-3-87Q-5-52-32-15M4-76Q11-50 9-15" fill="none" stroke="#fff5d6" stroke-width="1.3"/>
+      <path d="M-55-7Q-28-2 41-6L31 2H-40Z" fill="#175654"/>
+      <path d="M-10-5V-10H18L22-5Z" fill="#b86d3f"/>
+      <path d="M-36 6H26M-48 11H-6M11 12H37" stroke="#68afa5" stroke-width="2" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h880v300H0z"/>
+  <circle cx="701" cy="90" r="45" fill="#fff3be" opacity=".65"/>
+  <circle cx="701" cy="90" r="34" fill="#ffbd71"/>
+  <path fill="#ffffef" opacity=".88" d="M643 105q13 0 25-4 13-4 24 0 18-1 31 4Zm77-25q18-3 32-13 14-6 32 3 17-3 36 10ZM411 60q10-5 30-5 20-19 42-3 10-3 32 8Z"/>
+  <use href="#bird" transform="translate(596 89) rotate(-9)"/>
+  <use href="#bird" transform="translate(625 71) scale(.68) rotate(9)"/>
+  <use href="#bird" transform="translate(646 83) scale(.44)"/>
+  <path fill="#b3dfd0" d="M0 125Q115 44 240 134T452 142Q520 107 589 149T723 134Q795 77 880 103V201H0Z"/>
+  <path fill="#89c9ba" d="M0 147Q120 87 242 154T486 169Q509 146 586 162T693 163C785 136 816 60 880 88V198H0Z"/>
+  <path fill="#62afa0" d="M309 180C457 147 531 229 643 167S718 178 773 151Q816 120 880 145V192H309Z"/>
+  <path fill="url(#water)" d="M0 188H880V300H0Z"/>
+  <path fill="#479789" d="M699 189Q738 174 771 156T880 107V195Z"/>
+  <g fill="#23796f">
+    <use href="#trees" x="767" y="181"/><use href="#trees" x="803" y="168"/><use href="#trees" x="826" y="160"/>
+    <path d="M730 197Q770 191 795 172T880 126V203Z"/>
+  </g>
+  <path fill="#2e8a7d" d="M0 140Q189 92 346 163C461 219 508 174 585 203L0 223Z"/>
+  <path fill="none" stroke="#fffbea" stroke-width="2.6" stroke-linecap="round" opacity=".85" d="M491 213h106m9-15h41m-22 9h33m-92 70h117m-245-45h74m194-17h103m-76 6h48m-268 17h84m160 25h56m-96-24h27m-121 11h36m-66 7h21"/>
+  <use href="#boat" transform="translate(564 226) scale(.38)"/>
+  <use href="#boat" transform="translate(693 237) scale(1.08)"/>
+  <g fill="#196f66">
+    <path d="M694 300Q779 280 812 244T880 203V300Z"/>
+    <use href="#trees" transform="translate(780 273) rotate(-29)"/><use href="#trees" transform="translate(814 248) scale(1.4) rotate(-25)"/>
+  </g>
+  <path fill="url(#mist)" d="M0 0H880V300H0Z"/>
+</svg>

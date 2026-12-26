@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#f5f8f7">
+  <meta name="description" content="WiFree 工作站 · 对话、池子、店铺、出行与个人空间">
+  <title>WiFree 工作站</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/styles.css?v=7">
+  <link rel="stylesheet" href="/workstation.css?v=7">
+  <script type="module" src="/workstation.js?v=7"></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="pin" viewBox="0 0 24 24"><path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.8"/></symbol>
+    <symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 4.1 1.9c-1 .8-1.6 1-1.6 2M12 16.5v.1"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M4 5l8-3 8 3v6q0 7-8 11-8-4-8-11zM8.5 11.5l2.5 2.6 4.5-4.6"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="hash" viewBox="0 0 24 24"><path d="M10 4 6 20M18 4l-4 16M4 9h17M3 15h17"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-6-6 6 6-6 6"/></symbol>
+    <symbol id="gps" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="2.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/></symbol>
+    <symbol id="route" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2.5"/><path d="M8 18h9a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h2" stroke-dasharray="3 3"/><path d="M20 5.8c0 2.4-3.5 5.5-3.5 5.5S13 8.2 13 5.8a3.5 3.5 0 1 1 7 0Z"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4q0-1-2-1H5Q3 3 3 5v9q0 2 2 2"/></symbol>
+    <symbol id="locate" viewBox="0 0 24 24"><path d="M3 10 21 3l-7 18-3-8Z"/></symbol>
+    <symbol id="chatIcon" viewBox="0 0 24 24"><path d="M20.8 11.4c0 5-3.9 8.5-9 8.5a11 11 0 0 1-4.4-.9l-4.7 1.4 1.4-4.6A8.6 8.6 0 0 1 3 11.4C3 6.7 6.8 3 12 3s8.8 3.7 8.8 8.4Z"/><path d="M8 11.6h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></symbol>
+    <symbol id="store" viewBox="0 0 24 24"><path d="M4 12v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8M2 9l2-6h16l2 6a3.33 3.33 0 0 1-6.67 0 3.33 3.33 0 0 1-6.66 0A3.33 3.33 0 0 1 2 9Zm6.67 0 .73-6m5.93 6-.73-6M10 21v-5h4v5"/></symbol>
+    <symbol id="car" viewBox="0 0 24 24"><path d="M3 17v-5l1-2 2-5.5q.2-.7 1.4-.7h9.2q1.2 0 1.4.7l2 5.5 1 2v5q0 1-1 1H4q-1 0-1-1ZM4 10h16M2 9h2m16 0h2M5 18v2m14-2v2M6.5 14h1m9 0h1"/></symbol>
+    <symbol id="user" viewBox="0 0 24 24"><circle cx="12" cy="7.6" r="4.4"/><path d="M3.7 21c.4-5 3.7-7 8.3-7s7.9 2 8.3 7"/></symbol>
+    <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8.2 8.2 0 0 0-14-4L4 8m0-5v5h5m-5 6a8.2 8.2 0 0 0 14 4l2-2m0 5v-5h-5"/></symbol>
+    <symbol id="upLeft" viewBox="0 0 24 24"><path d="M18 18 6 6m0 10V6h10"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="m21 3-7 18-3.3-7.7L3 10Z"/><path d="M10.7 13.3 20.5 3.5"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M7 3h13v18H7a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM4 18a3 3 0 0 1 3-3h13M9 7h6"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M9 3h6v3H9zm-1 8h8m-8 5h5"/></symbol>
+    <symbol id="stars" viewBox="0 0 24 24"><path d="M10 4Q9 12 2 13q7 1 8 9 1-8 8-9-7-1-8-9ZM18 2v6m-3-3h6"/></symbol>
+    <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M10 9v11"/></symbol>
+    <symbol id="dev" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="cartIcon" viewBox="0 0 24 24"><path d="M2 3h3l2.4 12h11l2-8H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></symbol>
+    <symbol id="minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+    <symbol id="tea" viewBox="0 0 24 24"><path d="M3 9h14v4a7 7 0 0 1-14 0Zm14 1h2a3 3 0 0 1 0 6h-2M3 21h16M7 6c-2-2 2-2 0-4m5 4c-2-2 2-2 0-4"/></symbol>
+    <symbol id="cake" viewBox="0 0 24 24"><path d="M3 11 16 4q5 3 5 7v9H3Zm0 0h18M3 15q3-3 6 0t6 0q3-3 6 0"/></symbol>
+    <symbol id="bag" viewBox="0 0 24 24"><path d="M5 7h14l2 14H3Zm4 3V6a3 3 0 0 1 6 0v4M9 16q3 3 6 0"/></symbol>
+    <symbol id="video" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3z"/></symbol>
+  </svg>
+  <main>
+    <section class="page" id="chat" aria-label="对话">
+      <header>
+        <div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>工作站</span></div>
+        <button class="plain configLink" data-settings="station"><svg><use href="#tune"/></svg>工作站地址</button>
+      </header>
+      <div id="conversation">
+        <div id="welcome">
+          <div class="greeting">
+            <img src="/lake.svg" alt="">
+            <h1>你好，<br>今天想聊点什么？</h1>
+          </div>
+          <div class="sectionHead">
+            <h2>试试这样问</h2>
+            <button class="plain" id="shuffle"><svg><use href="#refresh"/></svg>换一换</button>
+          </div>
+          <div id="prompts"></div>
+        </div>
+        <div id="messages" role="log" aria-label="消息列表" aria-live="polite"></div>
+      </div>
+      <form id="composer">
+        <div class="modeLine"><span class="badge demo" id="chatMode">演示模式</span><span id="chatInfo">消息仅在本机处理</span></div>
+        <div class="writeBox">
+          <textarea id="message" rows="1" placeholder="输入消息…" aria-label="消息" enterkeyhint="send" required></textarea>
+          <button id="sendMessage" class="primary" aria-label="发送" title="发送" disabled><svg><use href="#send"/></svg></button>
+        </div>
+      </form>
+    </section>
+
+    <section class="page" id="pools" aria-label="池子" hidden>
+      <header>
+        <div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>池子</span></div>
+        <button class="plain configLink" data-settings="directory"><svg><use href="#tune"/></svg>目录地址</button>
+      </header>
+      <section class="card block" id="directoryPanel">
+        <div class="sectionHead">
+          <h2><svg><use href="#globe"/></svg>公开池目录</h2>
+          <button class="plain" id="refreshDirectory"><svg><use href="#refresh"/></svg><span>刷新</span></button>
+        </div>
+        <label id="filter" hidden><svg><use href="#search"/></svg><input id="poolSearch" type="search" placeholder="按名称、区域或分类查找" aria-label="查找公开池"></label>
+        <p id="directoryStatus" role="status"></p>
+        <div id="poolList"></div>
+      </section>
+      <section class="block">
+        <h2>我的池子<span class="badge demo">演示</span></h2>
+        <div id="myPools" role="group" aria-label="选择演示池子">
+          <button aria-pressed="true">西湖邻里互助池</button>
+          <button aria-pressed="false">滨江创客池</button>
+        </div>
+      </section>
+      <section class="block">
+        <h2>共享条目<span class="badge demo">演示</span></h2>
+        <div id="sharedItems" class="card"></div>
+      </section>
+    </section>
+
+    <section class="page" id="shop" aria-label="店铺" hidden>
+      <header>
+        <div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>店铺</span></div>
+        <button class="plain configLink" data-settings="station"><svg><use href="#tune"/></svg>工作站地址</button>
+      </header>
+      <div class="sectionHead" id="shopToolbar"><span class="badge demo" id="shopMode">演示店铺</span>
+        <button id="viewCart" class="plain" hidden><svg><use href="#cartIcon"/></svg>购物车 <span id="cartCount">0</span></button>
+      </div>
+      <p id="shopStatus" role="status"></p>
+      <button class="secondary" id="retryShop" hidden>重试</button>
+      <div id="storefront" hidden>
+        <section class="card block storeHead">
+          <h2><svg><use href="#store"/></svg><span id="shopName"></span><span class="badge" id="openStatus"></span></h2>
+          <p id="shopIntro"></p>
+        </section>
+        <section class="block">
+          <h2>店内商品</h2>
+          <div class="card" id="products"></div>
+        </section>
+        <section class="card block" id="cart" tabindex="-1">
+          <h2>购物车<span class="badge demo">演示</span></h2>
+          <p id="emptyCart">购物车还是空的</p>
+          <div id="cartLines"></div>
+          <p id="delivery"></p>
+          <div class="sectionHead"><strong aria-live="polite">合计 <span id="total"></span></strong>
+            <button class="primary" id="checkout" disabled>演示下单</button>
+          </div>
+          <small id="checkoutHint">仅在本机演示，不会提交订单或扣款。</small>
+          <p class="notice good" id="orderMessage" role="status" hidden></p>
+        </section>
+      </div>
+    </section>
+
+    <section class="page" id="rides" aria-label="出行" hidden>
+    <header>
+      <div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>出行</span></div>
+      <span class="city"><svg><use href="#pin"/></svg>杭州试点</span>
+      <button id="helpButton" class="plain"><svg><use href="#help"/></svg>帮助</button>
+    </header>
+    <p id="offline" class="notice" hidden>网络已断开，实时位置不可用。请联网后重新开始共享。</p>
+    <p id="notice" role="status" class="notice" hidden></p>
+    <section class="card block" id="carpool">
+      <div class="sectionHead"><h2><svg><use href="#car"/></svg>顺风车</h2><span class="badge demo" id="ridesMode">演示</span></div>
+      <form id="rideSearch" class="rideForm"><label>出发地<input name="from" required placeholder="例如：西湖区"></label><label>到达地<input name="to" required placeholder="例如：滨江区"></label><label>日期<input name="date" type="date" required></label><button class="secondary">搜索行程</button></form>
+      <p id="ridesStatus" role="status"></p><button class="secondary" id="retryRides" hidden>重试</button><div id="rideResults"></div>
+      <details class="ridePublish"><summary>发布行程</summary><form id="ridePublishForm" class="rideForm">
+        <label>出发地<input name="from" required></label><label>到达地<input name="to" required></label><label>出发时间<input name="departureAt" type="datetime-local" required></label>
+        <label>座位数<input name="seats" type="number" min="1" max="7" value="1" required></label><label>分摊金额（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>预计里程（公里）<input name="distanceKm" type="number" min="0.1" step="0.1" required></label>
+        <p class="hint">杭州规则：每日合乘不超过 4 次；分摊不超过出租车运价 50%，仅计程约 ¥1.25/公里上限。</p><p id="ridePublishStatus" role="status"></p><button class="primary">提交行程</button>
+      </form></details><section class="entry"><strong>专业打车</strong><p>需营运资质，暂未开放。</p></section>
+    </section>
+    <section id="lobby" class="card">
+      <div class="hero">
+        <img src="/hangzhou.svg" alt="" loading="lazy">
+        <div class="intro">
+          <h1>实时位置共享</h1>
+          <p>两人同行，随时了解彼此的位置。</p>
+          <div class="privacy"><svg><use href="#shield"/></svg>双方同意后共享，行程结束即清除</div>
+        </div>
+      </div>
+      <form id="enter">
+        <button type="button" id="create" class="primary"><svg><use href="#plus"/></svg>创建房间</button>
+        <span class="or">或</span>
+        <div class="join">
+          <label><svg><use href="#hash"/></svg><input id="code" aria-label="6 位加入码" placeholder="输入 6 位加入码" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="off" required></label>
+          <button id="join" class="secondary">加入房间<svg><use href="#arrow"/></svg></button>
+        </div>
+      </form>
+    </section>
+    <section class="card" id="room" hidden>
+      <div class="roomHead">
+        <div>
+          <div id="role"></div>
+          <button id="copyCode" class="plain" aria-label="复制加入码"><b id="roomCode"></b><svg><use href="#copy"/></svg></button>
+        </div>
+        <button class="end" id="end">结束行程</button>
+      </div>
+      <p id="roomStatus" role="status"></p>
+    </section>
+    <section id="settings">
+      <h2>定位方式</h2>
+      <div class="modes" role="radiogroup" aria-label="定位方式">
+        <label><input type="radio" name="source" value="phone" checked>
+          <span class="tile"><svg><use href="#gps"/></svg><span>手机定位<small>使用设备的真实位置</small></span></span>
+        </label>
+        <label><input type="radio" name="source" value="simulation">
+          <span class="tile"><svg><use href="#route"/></svg><span>模拟位置<small>生成杭州附近的轨迹</small></span></span>
+        </label>
+      </div>
+      <p id="geoHint" class="hint" hidden></p>
+      <button id="share" class="primary" hidden><svg><use href="#locate"/></svg><span>开始共享</span></button>
+    </section>
+    <section id="locations" class="card" hidden>
+      <div class="sectionHead"><h2>实时位置</h2><span id="distance"></span></div>
+      <div id="map" hidden></div>
+      <div class="people">
+        <article id="me"><h3>我<span></span></h3><b></b><small></small></article>
+        <article id="peer"><h3>对方<span></span></h3><b></b><small></small></article>
+      </div>
+      <details><summary>近期轨迹 <span>WGS84 · 纬度，经度</span></summary><ol id="track"></ol></details>
+    </section>
+    <div class="mapHint"><svg><use href="#layers"/></svg><span id="mapNote">正在读取地图配置…</span></div>
+    </section>
+
+    <section class="page" id="mine" aria-label="我的" hidden>
+      <div id="profile">
+        <header><div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>我的</span></div></header>
+        <section class="card block identity">
+          <div class="avatar"><svg><use href="#user"/></svg></div>
+          <div><h2>小禾<span class="badge demo">演示</span></h2><p>杭州 · 社区志愿者</p></div>
+        </section>
+        <div class="card block" id="profileLinks">
+          <button data-detail="记忆"><svg><use href="#book"/></svg>记忆<svg><use href="#chevron"/></svg></button>
+          <button data-detail="我的需求"><svg><use href="#list"/></svg>我的需求<svg><use href="#chevron"/></svg></button>
+          <button data-detail="我的能力"><svg><use href="#stars"/></svg>我的能力<svg><use href="#chevron"/></svg></button>
+          <button data-detail="店铺管理"><svg><use href="#store"/></svg>店铺管理<svg><use href="#chevron"/></svg></button>
+          <button data-detail="展示页"><svg><use href="#panel"/></svg>展示页<svg><use href="#chevron"/></svg></button>
+          <button data-detail="视频"><svg><use href="#video"/></svg>视频<svg><use href="#chevron"/></svg></button>
+          <button data-detail="对外主页"><svg><use href="#globe"/></svg>对外主页<svg><use href="#chevron"/></svg></button>
+          <button data-detail="开发"><svg><use href="#dev"/></svg>开发<svg><use href="#chevron"/></svg></button>
+          <button data-detail="设置"><svg><use href="#tune"/></svg>设置<svg><use href="#chevron"/></svg></button>
+        </div>
+      </div>
+      <div id="detail" hidden>
+        <header><button class="plain" id="back"><svg><use href="#chevron"/></svg>返回</button><h2 id="detailTitle"></h2></header>
+        <div class="card block" id="placeholder">
+          <svg><use href="#panel"/></svg>
+          <h2>移动端建设中</h2>
+          <p>此页仅作演示，请在工作站网页使用完整功能。</p>
+        </div>
+        <form id="preferences" class="card block" hidden novalidate>
+          <button type="button" class="primary" id="scanPair">扫码配对工作站</button>
+          <div id="scanBox" hidden>
+            <video id="scanVideo" playsinline muted style="width:100%;border-radius:12px"></video>
+            <button type="button" class="secondary" id="scanStop">取消扫码</button>
+          </div>
+          <p class="notice" id="pairStatus" role="status" hidden></p>
+          <label>工作站网址<input type="url" id="station" placeholder="https://你的工作站地址" spellcheck="false" autocomplete="off"></label>
+          <label>配对码（扫不了时手动输入）<input type="text" id="pairCode" placeholder="工作站「设置 → App 配对」生成的 10 位配对码" spellcheck="false" autocomplete="off"></label>
+          <button type="button" class="secondary" id="redeemPair">用配对码连接</button>
+          <label>工作站密钥<input type="password" id="stationKey" placeholder="配对令牌或预览口令" spellcheck="false" autocomplete="off"></label>
+          <small>每个人对应自己的工作站：在工作站网页「设置 → App 配对」生成二维码，用 App 扫码即可；也可以手动填任意工作站网址+密钥。密钥/令牌只存这台手机本地，经 App 服务端转发注入，不回显。清空密钥回到演示模式。</small>
+          <label>目录地址<input type="url" id="directory" spellcheck="false" autocomplete="off"></label>
+          <small>填写目录服务地址或完整公开池列表地址，留空恢复默认。自定义目录需要支持浏览器跨域访问。</small>
+          <p class="notice" id="saveError" role="alert" hidden></p>
+          <button class="primary">保存设置</button>
+        </form>
+        <section class="card block" id="featureDetail" hidden><span class="badge demo" id="featureMode">演示</span><p id="featureStatus" role="status"></p><button class="secondary" id="retryFeature" hidden>重试</button><div id="featureContent"></div></section>
+      </div>
+    </section>
+  </main>
+  <template id="suggestion">
+    <button><svg><use/></svg><span></span><svg><use href="#upLeft"/></svg></button>
+  </template>
+  <template id="poolRow">
+    <div class="entry"><div class="sectionHead"><strong></strong><span class="badge"></span></div><small></small><p></p></div>
+  </template>
+  <template id="itemRow">
+    <div class="entry"><div class="itemTitle"><span class="badge"></span><strong></strong></div><p></p>
+      <small><svg><use href="#pin"/></svg><span></span></small>
+    </div>
+  </template>
+  <template id="rideRow"><article class="entry rideRow"><div class="sectionHead"><strong></strong><span class="badge"></span></div><p></p><small></small><button class="secondary">选定后共享位置</button></article></template>
+  <template id="productRow">
+    <div class="entry product">
+      <div class="productIcon"><svg><use/></svg></div>
+      <div><strong></strong><p class="price"></p><small class="cost"></small><small class="invoice"></small></div>
+      <button class="secondary"><svg><use href="#plus"/></svg><span>加购</span></button>
+    </div>
+  </template>
+  <template id="cartRow">
+    <div class="entry cartRow">
+      <div><strong></strong><small></small></div>
+      <div class="stepper">
+        <button class="secondary"><svg><use href="#minus"/></svg></button>
+        <span></span>
+        <button class="secondary"><svg><use href="#plus"/></svg></button>
+      </div>
+    </div>
+  </template>
+  <nav aria-label="底部导航">
+    <div class="tabs">
+      <button id="navChat" aria-controls="chat" aria-current="page"><svg><use href="#chatIcon"/></svg>对话</button>
+      <div id="navViewport" aria-label="可滑动的模块导航，长按可排序或删除">
+        <div id="navTrack">
+          <button class="navItem" data-nav-id="pools" style="transform:translate3d(0,0,0)"><svg><use href="#layers"/></svg>池子</button>
+          <button class="navItem" data-nav-id="shop" style="transform:translate3d(64px,0,0)"><svg><use href="#store"/></svg>店铺</button>
+          <button class="navItem" data-nav-id="rides" style="transform:translate3d(128px,0,0)"><svg><use href="#car"/></svg>出行</button>
+        </div>
+        <div class="navFade left" aria-hidden="true"></div>
+        <div class="navFade right" aria-hidden="true"></div>
+      </div>
+      <button id="navMine" aria-controls="mine"><svg><use href="#user"/></svg>我的</button>
+    </div>
+  </nav>
+  <dialog id="navMenu" class="sheet" aria-labelledby="navMenuTitle">
+    <h2 id="navMenuTitle"></h2>
+    <div class="sheetActions">
+      <button data-nav-action="pin">置顶到最前</button>
+      <button data-nav-action="delete" class="danger">从导航移除</button>
+      <button data-nav-action="cancel">取消</button>
+    </div>
+  </dialog>
+  <dialog id="navLibrary" class="sheet" aria-labelledby="navLibraryTitle">
+    <h2 id="navLibraryTitle">添加模块到导航</h2>
+    <div id="navLibraryList"></div>
+    <div class="sheetActions"><button data-nav-close>取消</button></div>
+  </dialog>
+  <div id="toast" role="status" hidden><span id="toastText"></span><button id="toastAction" hidden></button></div>
+  <dialog id="guide" aria-labelledby="guideTitle">
+    <h2 id="guideTitle">使用帮助</h2>
+    <p>一人创建房间，把 6 位加入码私下告诉同行人。另一人在同一站点输入加入码，点「加入房间」。每个房间限两人。</p>
+    <p>双方各自选择定位方式，点「开始共享」。手机定位需 HTTPS 或 localhost 并授予权限，也可用杭州模拟轨迹体验。</p>
+    <p>请保持页面在前台。切换底部页签时会继续定位。切到后台会暂停共享，30 秒未上报需重新开启。停止共享会清空位置，任一方结束行程都会关闭房间。</p>
+    <p>在支持的浏览器中，可从菜单或分享面板选择「添加到主屏幕」。</p>
+    <form method="dialog"><button class="primary">知道了</button></form>
+  </dialog>
+  <dialog id="confirmEnd" aria-labelledby="endTitle">
+    <h2 id="endTitle">结束本次行程？</h2>
+    <p>双方将立即停止共享，房间和位置数据会被清除。</p>
+    <form method="dialog"><button class="secondary">取消</button><button class="end" value="end">确认结束</button></form>
+  </dialog>
+</body>
+</html>

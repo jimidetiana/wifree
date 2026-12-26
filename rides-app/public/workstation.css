@@ -1,0 +1,253 @@
+:root {
+  --bar: 66px;
+  --nav-height: calc(var(--bar) + env(safe-area-inset-bottom));
+  --gutter: max(4%, (100% - 880px) / 2, env(safe-area-inset-left), env(safe-area-inset-right));
+  --space: clamp(16px, 3vw, 24px);
+}
+/* 每页保留自己的滚动位置。视口变短时对话记录可独立滚动。 */
+body { height: 100vh; height: 100dvh; padding: env(safe-area-inset-top) 0 var(--nav-height); }
+main, .page { height: 100%; }
+.page { overflow: auto; padding: 0 var(--gutter) 24px; overflow-wrap: anywhere; }
+nav {
+  position: fixed; inset: auto 0 0; z-index: 10; background: white;
+  box-shadow: 0 -1px 0 var(--line), 0 -5px 24px #15363206;
+  padding: 0 var(--gutter) env(safe-area-inset-bottom);
+}
+.tabs { display: flex; align-items: stretch; }
+.tabs > button, .navItem {
+  position: relative; height: var(--bar); padding: 0; flex-direction: column; gap: 2px;
+  font-size: 12px; color: var(--muted); font-weight: 500; min-height: 0;
+  -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
+}
+.tabs > button { flex: 0 0 64px; }
+.tabs svg { width: 48px; height: 30px; padding: 3px; stroke-width: 1.8; border-radius: 16px; pointer-events: none; }
+.tabs [aria-current] { color: var(--green); font-weight: 700; }
+.tabs [aria-current] svg { background: #daf2e9; stroke-width: 2.1; }
+/* 中间模块条：横向滑动（transform 跟手），两端固定对话/我的 */
+#navViewport {
+  position: relative; flex: 1 1 auto; min-width: 0; height: var(--bar);
+  overflow: hidden; touch-action: pan-y; cursor: grab;
+}
+#navViewport.dragging { cursor: grabbing; }
+#navTrack { position: absolute; inset: 0 auto 0 0; height: 100%; will-change: transform; }
+.navItem {
+  position: absolute; top: 0; left: 0; width: 64px;
+  transition: transform .22s cubic-bezier(.2,.8,.25,1);
+}
+#navViewport.dragging .navItem { transition: transform .18s cubic-bezier(.2,.8,.25,1); }
+.navItem.lifted { z-index: 3; transition: none; filter: drop-shadow(0 8px 14px #15363233); }
+.navItem.lifted svg { background: #daf2e9; }
+.navPlus { color: var(--green); }
+.navFade { position: absolute; top: 0; bottom: 0; width: 22px; z-index: 2; pointer-events: none; }
+.navFade.left { left: 0; background: linear-gradient(90deg, white, transparent); }
+.navFade.right { right: 0; background: linear-gradient(270deg, white, transparent); }
+dialog.sheet {
+  margin: auto auto 0; width: min(520px, 100%); max-width: 100%;
+  border-radius: 22px 22px 0 0; padding: 20px var(--space) calc(16px + env(safe-area-inset-bottom));
+}
+dialog.sheet h2 { font-size: 17px; margin-bottom: 8px; }
+.sheetActions { display: flex; flex-direction: column; }
+.sheetActions button {
+  justify-content: flex-start; padding: 0 6px; min-height: 52px; border-radius: 0;
+  border-top: 1px solid var(--line); font-weight: 500;
+}
+.sheetActions button.danger { color: #b3261e; }
+.sheetActions button:disabled { color: var(--muted); }
+.navLibraryItem {
+  width: 100%; justify-content: flex-start; gap: 12px; padding: 0 6px;
+  min-height: 54px; border-radius: 0; border-top: 1px solid var(--line); font-weight: 500;
+}
+.navLibraryItem svg { width: 26px; height: 26px; stroke-width: 1.8; color: var(--green); }
+.navLibraryItem small { margin-left: auto; color: var(--green); font-weight: 700; }
+@media (prefers-reduced-motion: reduce) {
+  .navItem, #navViewport.dragging .navItem { transition: none; }
+}
+#rideIndicator {
+  position: absolute; top: -7px; left: 56%; border-radius: 12px; border: 2px solid white;
+  background: var(--green); color: white; font-size: 10px; white-space: nowrap; padding: 1px 6px;
+}
+#toast {
+  position: fixed; z-index: 12; bottom: calc(var(--nav-height) + 14px); left: 50%; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 14px;
+  background: var(--ink); color: white; padding: 10px 20px; border-radius: 20px;
+  width: max-content; max-width: 92%; font-size: 14px;
+}
+#toast[hidden] { display: none; }
+#toastAction { color: #7be3c3; font-weight: 700; padding: 0; min-height: 0; flex: none; }
+.configLink { margin-left: auto; }
+.configLink svg, #viewCart, #refreshDirectory { color: var(--green); }
+.block + .block { margin-top: 22px; }
+.card.block { padding: var(--space); }
+.block h2, .itemTitle, .modeLine, #sharedItems small { display: flex; align-items: center; gap: 8px; }
+.block h2 svg, #sharedItems svg { color: var(--green); }
+.block > h2 + :is(.card, #myPools) { margin-top: 12px; }
+.badge {
+  display: inline-flex; align-items: center; flex: none; font-size: 12px; font-weight: 550;
+  padding: 3px 9px; line-height: 1.5; border-radius: 8px; color: #006c5e; background: var(--pale);
+}
+.demo { color: #93511c; background: #fff0dc; }
+.inactive { color: var(--muted); background: #edf1f0; }
+.entry { padding: 16px 0; }
+.entry + .entry { border-top: 1px solid var(--line); }
+.entry strong { font-size: 16px; }
+.entry p:not(:empty), .block > p:not(.notice, :empty) { color: var(--muted); font-size: 14px; margin-top: 6px; }
+.sectionHead { gap: 8px; }
+
+/* 对话 */
+#chat { display: flex; flex-direction: column; padding-bottom: 0; }
+#chat header, #composer { flex: none; }
+#conversation { flex: 1; overflow: auto; margin: 0 -5px; padding: 0 5px; }
+.greeting {
+  position: relative; display: flex; align-items: center; min-height: clamp(180px, 27vh, 268px);
+  isolation: isolate; border-radius: 24px; overflow: hidden; background: #e4f4ee;
+}
+.greeting img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: right center; z-index: -1; }
+.greeting h1 { padding: 16px 0 16px 5%; line-height: 1.45; letter-spacing: .02em; }
+.greeting h1::first-line { color: var(--green); }
+#welcome .sectionHead { margin: clamp(14px, 3vh, 30px) 3px 8px; }
+#prompts { display: grid; gap: 10px; padding-bottom: 12px; }
+#prompts button {
+  background: white; justify-content: flex-start; font-size: 16px; font-weight: 500;
+  gap: 12px; border: 1px solid var(--line); padding: 13px 16px; text-align: left;
+  border-radius: 17px; box-shadow: 0 3px 6px #15363203;
+}
+#prompts svg:first-child, .productIcon, .avatar, #profileLinks svg:first-child {
+  width: 36px; height: 36px; border-radius: 12px; padding: 8px; background: var(--pale); color: var(--green);
+}
+#prompts button:nth-child(2) svg:first-child, .product:nth-child(2) .productIcon {
+  background: #fff2e5; color: #b96125;
+}
+#prompts button:nth-child(3) svg:first-child, .product:nth-child(3) .productIcon {
+  background: #eaf2fd; color: #3e6ca7;
+}
+#prompts svg:last-child, #profileLinks svg:last-child { margin-left: auto; color: #78918b; width: 18px; }
+#messages { display: flex; flex-direction: column; gap: 14px; padding-bottom: 10px; }
+.bubble { max-width: min(88%, 640px); align-self: start; }
+.bubble small { margin: 0 4px 5px; overflow-wrap: anywhere; }
+.bubble p { white-space: pre-wrap; padding: 11px 16px; background: white; border: 1px solid var(--line); border-radius: 4px 18px 18px; }
+.outgoing { align-self: end; }
+.outgoing small { text-align: right; }
+.outgoing p { color: white; background: var(--green); border-radius: 18px 4px 18px 18px; border: none; }
+.local small { color: #93511c; }
+.failed p { color: #943820; background: #fff0e9; border-color: #f5d0bc; }
+#composer { padding: 8px 0 14px; }
+.modeLine { justify-content: center; font-size: 12px; color: var(--muted); margin-bottom: 9px; }
+#chatInfo { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.writeBox {
+  display: flex; align-items: flex-end; gap: 8px; background: white; padding: 7px 7px 7px 16px;
+  border: 1px solid #cbdfd9; border-radius: 21px; box-shadow: 0 4px 18px #15363209;
+}
+.writeBox:focus-within { border-color: var(--green); box-shadow: 0 0 0 3px #00786914; }
+#message {
+  flex: 1; min-width: 0; margin: 10px 0; padding: 0; font: inherit; color: inherit; resize: none;
+  border: 0; outline: 0; min-height: 24px; max-height: min(120px, 20vh); background: none;
+}
+#sendMessage { flex: none; min-height: 44px; width: 44px; padding: 0; border-radius: 15px; }
+
+/* 目录与演示条目 */
+#directoryPanel { padding-top: 10px; }
+#filter, #preferences input { border-radius: 12px; border: 1px solid var(--line); background: #f7faf9; }
+#filter { margin: 8px 0; display: flex; align-items: center; gap: 8px; color: var(--muted); padding: 0 12px; }
+#filter input { flex: 1; height: 44px; outline: none; color: var(--ink); }
+#filter:focus-within { border-color: var(--green); }
+#directoryStatus:not(.notice), #shopStatus:not(.notice) { font-size: 13px; color: var(--muted); }
+#directoryStatus.notice { margin: 8px 0 0; }
+#poolList { max-height: 45vh; overflow: auto; }
+#poolList .entry:last-child { padding-bottom: 0; }
+#myPools { display: flex; gap: 8px; }
+#myPools button { border-radius: 23px; border: 1px solid var(--line); font-size: 14px; background: white; padding: 0 14px; min-height: 44px; }
+#myPools [aria-pressed=true] { border-color: var(--green); background: var(--pale); color: var(--green); }
+#sharedItems, #products, #profileLinks { padding: 0 var(--space); }
+#sharedItems .entry:first-child .badge { color: #3e6ca7; background: #eaf2fd; }
+#sharedItems .entry:last-child .badge { color: #a54d1c; background: #fff2e5; }
+#sharedItems small { gap: 4px; margin-top: 8px; }
+
+/* 顾客店铺 */
+#shopToolbar { margin: -6px 0 12px; }
+#cartCount { border-radius: 20px; padding: 0 7px; color: white; background: var(--green); }
+.storeHead, .identity { background: linear-gradient(110deg, #e4f5ee, #fbfdf9); }
+.storeHead .badge { margin-left: auto; background: white; }
+#products.empty { padding-block: var(--space); color: var(--muted); }
+.product { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: start; }
+.productIcon { display: grid; place-items: center; width: 58px; height: 58px; font-size: 24px; border-radius: 16px; }
+.product .price:not(:empty), #total { color: var(--green); font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.product button { min-height: 44px; align-self: center; padding: 0 12px; gap: 4px; font-size: 14px; }
+#cart { scroll-margin-top: 10px; }
+#cartLines { margin-top: 12px; }
+#emptyCart { padding-top: 10px; }
+.cartRow, .stepper { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cartRow { border-block: 1px solid var(--line); margin-top: -1px; }
+.stepper { flex: none; gap: 4px; }
+.stepper button { min-height: 40px; width: 40px; padding: 0; }
+.stepper span { min-width: 24px; text-align: center; font-variant-numeric: tabular-nums; }
+#cart #delivery { margin: 10px 0 16px; font-size: 13px; }
+#checkout { flex: none; min-height: 44px; font-size: 15px; }
+#cart > small { margin-top: 12px; }
+#orderMessage { margin: 12px 0 0; }
+
+/* 我的与设置 */
+.identity { display: flex; align-items: center; gap: 16px; }
+.identity p, #placeholder p { color: var(--muted); font-size: 14px; margin-top: 5px; }
+.avatar { display: grid; place-items: center; width: 60px; height: 60px; font-size: 25px; border-radius: 50%; background: white; }
+#profileLinks button { width: 100%; padding: 12px 0; gap: 12px; font-weight: 500; border-radius: 0; }
+#profileLinks button + button { border-top: 1px solid var(--line); }
+#back svg { transform: rotate(180deg); }
+#placeholder { text-align: center; padding: 48px 18px; }
+#placeholder svg { width: 44px; height: 44px; color: var(--green); margin-bottom: 8px; }
+#placeholder h2 { justify-content: center; }
+#preferences label { font-weight: 600; display: block; margin-bottom: 8px; }
+#preferences input { margin-top: 8px; display: block; width: 100%; height: 48px; font-weight: 400; padding: 0 12px; }
+#preferences small { margin-bottom: 24px; }
+#preferences button { width: 100%; }
+.rideForm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.rideForm label { min-width: 0; color: var(--muted); font-size: 13px; }
+.rideForm input { display: block; width: 100%; min-width: 0; height: 44px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 11px; background: #f7faf9; color: var(--ink); font: inherit; }
+.rideForm > button, .rideForm > .hint, .rideForm > [role=status] { grid-column: 1 / -1; }
+.ridePublish { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 14px; }
+.ridePublish summary { color: var(--green); font-weight: 650; cursor: pointer; }
+.rideRow .secondary { margin-top: 10px; min-height: 42px; }
+#featureContent .entry p { margin: 5px 0; }
+#featureContent .entry p:first-of-type { color: var(--muted); font-size: 14px; }
+@media (max-width: 420px) { .rideForm { grid-template-columns: minmax(0, 1fr); } .rideForm > button, .rideForm > .hint, .rideForm > [role=status] { grid-column: auto; } }
+@media (hover: hover) {
+  .tabs button:hover, #profileLinks button:hover { color: var(--green); }
+  #prompts button:hover, #myPools button:hover { border-color: var(--green); }
+}
+@media (max-width: 660px) {
+  .greeting { align-items: flex-start; min-height: clamp(170px, 48vw, 225px); border-radius: 20px; }
+  .greeting h1 { font-size: clamp(22px, 6.6vw, 30px); padding-top: 6%; }
+  .greeting img { object-position: 78% center; }
+  #prompts button { font-size: 15px; gap: 10px; padding: 10px 12px; }
+  #composer { padding-bottom: 10px; }
+  .product { gap: 10px; }
+  .productIcon { width: 42px; height: 42px; font-size: 18px; border-radius: 12px; }
+  .product button { padding: 0 9px; }
+  .product .price:not(:empty) { font-size: 16px; }
+}
+@media (max-width: 365px) {
+  :root { --space: 12px; }
+  #prompts button { font-size: 14px; padding: 9px; gap: 6px; }
+  #prompts svg:first-child { width: 30px; height: 30px; padding: 6px; }
+  .product { grid-template-columns: 1fr auto; }
+  .productIcon { display: none; }
+  #myPools button { padding: 0 10px; }
+  #checkout { padding: 0 12px; }
+}
+@media (max-height: 700px) {
+  :root { --bar: 58px; }
+  header { padding: 6px 0; }
+  .greeting { min-height: 135px; }
+  .greeting h1 { font-size: 22px; }
+  #welcome .sectionHead { margin: 4px 0; }
+  #prompts { gap: 6px; }
+  #prompts button { min-height: 46px; padding-block: 5px; }
+}
+@media (max-height: 420px) {
+  #chat header { padding: 0; }
+  #chat:has(#composer:focus-within) header { display: none; }
+  #composer { padding: 2px 0 5px; }
+  .modeLine { margin-bottom: 3px; }
+}
+.presetRow{display:flex;gap:8px;margin-bottom:10px}
+.presetRow button{flex:1;padding:10px;border:1px solid var(--line,#ddd);border-radius:10px;background:transparent;font:inherit}
+.presetRow button[aria-pressed="true"]{border-color:var(--accent,#2563eb);color:var(--accent,#2563eb);font-weight:600}

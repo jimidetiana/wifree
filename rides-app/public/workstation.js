@@ -1,0 +1,455 @@
+import { setRidesVisible } from './app.js?v=7';
+import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=7';
+import { createShop } from './shop.js?v=7';
+import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=7';
+import { createNav } from './nav.js?v=7';
+
+const $ = id => document.getElementById(id);
+const row = id => $(id).content.firstElementChild.cloneNode(true);
+const settingsKey = 'wifree.settings';
+let settings = settingsFor();
+let toastTimer;
+function toast(text, actionLabel, action) {
+  clearTimeout(toastTimer);
+  $('toastText').textContent = text;
+  const button = $('toastAction');
+  button.hidden = !action;
+  button.textContent = actionLabel || '';
+  button.onclick = action ? () => { $('toast').hidden = true; action(); } : null;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, action ? 5000 : 2800);
+}
+try {
+  const saved = JSON.parse(localStorage.getItem(settingsKey));
+  if (saved) settings = settingsFor(saved.station, saved.directory, saved.key);
+} catch { toast('无法读取设置，已使用默认配置。'); }
+
+const shop = createShop(toast);
+let current = 'chat';
+let activeNavId = 'chat';
+let nav;
+function syncNav() {
+  $('navChat').toggleAttribute('aria-current', activeNavId === 'chat');
+  if (activeNavId === 'chat') $('navChat').setAttribute('aria-current', 'page');
+  $('navMine').toggleAttribute('aria-current', activeNavId === 'mine');
+  if (activeNavId === 'mine') $('navMine').setAttribute('aria-current', 'page');
+  nav?.setActive(activeNavId);
+}
+function showPage(id) {
+  activeNavId = id;
+  if (id === current) { syncNav(); return; }
+  if (current === 'rides') setRidesVisible(false);
+  $(current).hidden = true;
+  current = id;
+  $(id).hidden = false;
+  syncNav();
+  if (id === 'rides') setRidesVisible(true);
+  if (id === 'pools' && !directoryRequest) refreshDirectory();
+  if (id === 'shop') shop.open(settings);
+  if (id === 'chat' && unread) scrollMessages();
+}
+nav = createNav({
+  viewport: $('navViewport'), track: $('navTrack'),
+  menu: $('navMenu'), library: $('navLibrary'), toast,
+  onSelect: mod => {
+    if (mod.kind === 'page') showPage(mod.id);
+    else openDetail(mod.title, undefined, mod.id);
+  },
+  onActiveRemoved: () => showPage('chat'),
+});
+$('navChat').onclick = () => showPage('chat');
+$('navMine').onclick = () => {
+  showPage('mine');
+  showProfile();
+  activeNavId = 'mine';
+  syncNav();
+};
+
+// 消息来源随各次请求记录，修改地址只影响下一条消息。
+function chatMode() {
+  const demo = !stationConnected(settings);
+  $('chatMode').classList.toggle('demo', demo);
+  $('chatMode').textContent = demo ? '演示模式' : '工作站';
+  $('chatInfo').textContent = demo ? '消息仅在本机处理' : new URL(settings.station).host;
+}
+chatMode();
+const suggestions = [
+  [['layers', '怎么找到附近的共享池？'], ['store', '店铺里的商品能看成本价吗？'], ['car', '怎样和同行人共享位置？']],
+  [['tune', '如何连接我的工作站？'], ['cartIcon', '在哪里查看商品的发票说明？'], ['route', '没有手机定位，能体验出行吗？']],
+];
+function showSuggestions(index) {
+  $('prompts').replaceChildren(...suggestions[index].map(([icon, text]) => {
+    const button = row('suggestion');
+    button.querySelector('use').setAttribute('href', '#' + icon);
+    button.querySelector('span').textContent = text;
+    button.onclick = () => {
+      $('message').value = text;
+      resizeMessage();
+      $('message').focus();
+    };
+    return button;
+  }));
+  $('shuffle').onclick = () => showSuggestions((index + 1) % suggestions.length);
+}
+showSuggestions(0);
+let sending = false, unread = false;
+function resizeMessage() {
+  const input = $('message');
+  input.style.height = 'auto';
+  input.style.height = input.scrollHeight + 'px';
+  $('sendMessage').disabled = sending || !input.value.trim();
+}
+function scrollMessages() {
+  unread = current !== 'chat';
+  if (!unread) $('conversation').scrollTop = $('conversation').scrollHeight;
+}
+function bubble(label, text, type) {
+  const box = document.createElement('div');
+  box.className = 'bubble ' + type;
+  const source = document.createElement('small');
+  source.textContent = label;
+  const content = document.createElement('p');
+  content.textContent = text;
+  box.append(source, content);
+  $('messages').append(box);
+}
+$('message').oninput = resizeMessage;
+$('message').onkeydown = event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+  event.preventDefault();
+  if (!$('sendMessage').disabled) $('composer').requestSubmit();
+};
+$('composer').onsubmit = async event => {
+  event.preventDefault();
+  const message = $('message').value.trim();
+  if (sending || !message) return;
+  const stationSettings = settings; const station = stationConnected(settings) ? settings.station : '';
+  sending = true;
+  $('welcome').hidden = true;
+  $('message').value = '';
+  resizeMessage();
+  bubble('我', message, 'outgoing');
+  const pending = document.createElement('small');
+  if (station) {
+    pending.textContent = '正在等待工作站回复…';
+    $('messages').append(pending);
+  }
+  scrollMessages();
+  try {
+    const { demo, reply } = await sendChat(stationSettings, message);
+    bubble(demo ? '演示回复 · 本机' : '工作站 · ' + new URL(station).host, reply, demo ? 'local' : 'remote');
+  } catch (error) {
+    bubble('工作站请求失败', error.message, 'failed');
+  } finally {
+    pending.remove();
+    sending = false;
+    $('sendMessage').disabled = !$('message').value.trim();
+    scrollMessages();
+  }
+};
+
+// 只有公开目录发起请求。下方两个演示池与目录搜索、加载结果互相独立。
+let directoryRequest, pools = [];
+function filterPools() {
+  const query = $('poolSearch').value.trim().toLowerCase();
+  const matches = pools.filter(pool => [pool.name, pool.region, pool.category]
+    .some(field => typeof field === 'string' && field.toLowerCase().includes(query)));
+  $('directoryStatus').textContent = !pools.length ? '目录暂无公开池。' : query
+    ? '找到 ' + matches.length + ' 个公开池' : '已加载 ' + pools.length + ' 个公开池';
+  $('poolList').replaceChildren(...matches.map(pool => {
+    const entry = row('poolRow');
+    entry.querySelector('strong').textContent = pool.name;
+    const badge = entry.querySelector('.badge');
+    badge.textContent = pool.alive === true ? '在线' : pool.alive === false ? '离线' : '状态未知';
+    badge.classList.toggle('inactive', pool.alive !== true);
+    entry.querySelector('small').textContent = [pool.region || '区域未提供', pool.category].filter(Boolean).join(' · ');
+    entry.querySelector('p').textContent = pool.description || '';
+    return entry;
+  }));
+}
+async function refreshDirectory() {
+  if (!directoryRequest) $('poolSearch').value = '';
+  const request = loadPools(settings.directory);
+  directoryRequest = request;
+  const status = $('directoryStatus');
+  const button = $('refreshDirectory');
+  button.disabled = true;
+  button.querySelector('span').textContent = '刷新';
+  status.className = '';
+  status.textContent = '正在读取公开池目录…';
+  $('poolList').replaceChildren();
+  $('filter').hidden = true;
+  try {
+    const result = await request;
+    if (directoryRequest !== request) return;
+    pools = result;
+    $('filter').hidden = !pools.length;
+    filterPools();
+  } catch (error) {
+    if (directoryRequest !== request) return;
+    status.className = 'notice';
+    status.textContent = '目录加载失败。' + error.message;
+    button.querySelector('span').textContent = '重试';
+  } finally {
+    if (directoryRequest === request) button.disabled = false;
+  }
+}
+$('poolSearch').oninput = filterPools;
+$('refreshDirectory').onclick = refreshDirectory;
+
+const shared = [
+  [
+    ['需求', '周末借一顶双人帐篷', '计划去露营，周日傍晚清洁后归还。', '西湖区 · 转塘附近'],
+    ['能力', '帮邻居修理自行车', '可以补胎、调座椅和检查刹车，周六上午有空。', '西湖区 · 文三路一带'],
+    ['商品', '手作桂花米糕', '当天蒸制，六块一盒，可约时间自提。', '西湖区 · 古荡附近'],
+  ],
+  [
+    ['需求', '找人一起做社区地图', '想记录附近的无障碍通道，欢迎一起走访。', '滨江区 · 长河一带'],
+    ['能力', '小批量 3D 打印', '可以帮忙检查模型，打印简单的原型零件。', '滨江区 · 浦沿附近'],
+    ['商品', '榉木手机支架', '用工作室的余料打磨，适合放在书桌上。', '滨江区 · 西兴附近'],
+  ],
+];
+const poolButtons = document.querySelectorAll('#myPools button');
+function selectPool(index) {
+  poolButtons.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+  $('sharedItems').replaceChildren(...shared[index].map(([type, title, summary, area]) => {
+    const entry = row('itemRow');
+    entry.querySelector('.badge').textContent = type;
+    entry.querySelector('strong').textContent = title;
+    entry.querySelector('p').textContent = summary;
+    entry.querySelector('small span').textContent = area;
+    return entry;
+  }));
+}
+poolButtons.forEach((button, index) => { button.onclick = () => selectPool(index); });
+selectPool(0);
+async function refreshMyPools() {
+  if (!stationConnected(settings)) return;
+  try {
+    const data = await stationRequest(settings, 'GET', '/api/pools');
+    const mine = Array.isArray(data?.pools) ? data.pools : [];
+    if (!mine.length) return;
+    $('myPools').replaceChildren(...mine.map(pool => {
+      const button = document.createElement('button');
+      button.textContent = (pool.name || pool.url || '池子') + (pool.id === data.currentPoolId ? ' · 当前' : '');
+      button.setAttribute('aria-pressed', String(pool.id === data.currentPoolId));
+      button.onclick = () => toast(pool.health?.ok === false ? '该池探活未通过' : '已加入该池');
+      return button;
+    }));
+    const badge = document.querySelector('#pools .badge.demo');
+    if (badge) { badge.textContent = '工作站'; badge.classList.remove('demo'); }
+  } catch { /* 保持演示池，不打扰 */ }
+}
+refreshMyPools();
+
+let returnPage = 'mine';
+function showProfile() {
+  $('profile').hidden = false;
+  $('detail').hidden = true;
+}
+function openDetail(title, field, navId) {
+  if (!(navId && current === 'mine')) returnPage = current;
+  showPage('mine');
+  activeNavId = navId || 'mine';
+  syncNav();
+  $('profile').hidden = true;
+  $('detail').hidden = false;
+  $('detailTitle').textContent = title;
+  $('preferences').hidden = title !== '设置';
+  const feature = ['视频', '对外主页'].includes(title);
+  $('placeholder').hidden = title === '设置' || feature;
+  $('featureDetail').hidden = !feature;
+  $('mine').scrollTop = 0;
+  if (title === '设置') {
+    $('station').value = settings.station || '';
+    $('stationKey').value = settings.key || '';
+    $('pairCode').value = '';
+    $('pairStatus').hidden = true;
+    $('directory').placeholder = defaultDirectory;
+    $('directory').value = settings.directory;
+    $('saveError').hidden = true;
+    if (field) $(field).focus();
+  }
+  if (title === '视频' || title === '对外主页') loadFeature(title);
+}
+for (const button of document.querySelectorAll('[data-detail]')) {
+  button.onclick = () => openDetail(button.dataset.detail);
+}
+for (const button of document.querySelectorAll('[data-settings]')) {
+  button.onclick = () => openDetail('设置', button.dataset.settings);
+}
+function back() {
+  showProfile();
+  showPage(returnPage);
+  if (returnPage === 'mine') { activeNavId = 'mine'; syncNav(); }
+}
+$('back').onclick = back;
+async function stationJson(path, options = {}) {
+  return stationRequest(settings, options.method || 'GET', path, options.body ? JSON.parse(options.body) : undefined);
+}
+function featureLine(label, value) {
+  const p = document.createElement('p'); p.textContent = `${label}：${value}`; return p;
+}
+async function loadFeature(title) {
+  const demo = !stationConnected(settings);
+  $('featureMode').hidden = !demo;
+  $('featureMode').textContent = demo ? '演示' : '工作站';
+  $('featureStatus').className = ''; $('featureStatus').textContent = demo ? '以下为本机演示数据' : '正在读取工作站…';
+  $('retryFeature').hidden = true; $('featureContent').replaceChildren();
+  try {
+    if (title === '视频') {
+      let videos, platforms;
+      if (demo) { videos = demoVideos(); platforms = [{ name: '抖音', installed: true, connected: false }]; }
+      else [videos, platforms] = await Promise.all([stationJson('/api/videos'), stationJson('/api/videos/platforms')]);
+      const rows = normalizeVideos(videos);
+      $('featureStatus').textContent = demo ? '以下为本机演示数据' : platformConnection(platforms);
+      const content = document.createDocumentFragment();
+      if (!rows.length) content.append(featureLine('视频', '暂无视频'));
+      for (const video of rows) {
+        const card = document.createElement('article'); card.className = 'entry';
+        const heading = document.createElement('strong'); heading.textContent = video.title;
+        card.append(heading, featureLine('状态', video.status), featureLine('平台发布状态', video.platformStatus)); content.append(card);
+      }
+      content.append(featureLine('抖音连接', demo ? '演示 · 未连接（可去工作站网页扫码连接）' : platformConnection(platforms)));
+      const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = '暂不支持在 App 内发布视频。请前往工作站网页管理视频或扫码连接抖音。'; content.append(hint);
+      $('featureContent').replaceChildren(content);
+    } else {
+      const home = demo ? demoPublicHome() : normalizePublicHome(await stationJson('/api/public-page/settings'));
+      $('featureStatus').textContent = demo ? '以下为本机演示数据' : '';
+      const content = document.createDocumentFragment();
+      content.append(featureLine('开启状态', home.enabled ? '已开启' : '默认关闭'));
+      content.append(featureLine('Slug', home.slug), featureLine('可见性', home.visibility), featureLine('Agent 档位', home.agentTier));
+      const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = '公开主页默认关闭。如需开启，请前往工作站网页设置。展示地区只到区级。'; content.append(hint);
+      $('featureContent').replaceChildren(content);
+    }
+  } catch (error) {
+    $('featureStatus').className = 'notice'; $('featureStatus').textContent = '读取失败。' + error.message;
+    $('retryFeature').hidden = false;
+  }
+}
+$('retryFeature').onclick = () => loadFeature($('detailTitle').textContent);
+
+function renderRideResults(rides, demo) {
+  $('ridesMode').hidden = !demo; $('ridesMode').textContent = '演示'; $('ridesStatus').textContent = demo ? '以下行程为演示数据' : `找到 ${rides.length} 条行程`;
+  $('rideResults').replaceChildren(...rides.map(ride => {
+    const card = $('rideRow').content.firstElementChild.cloneNode(true);
+    card.querySelector('strong').textContent = `${ride.from} → ${ride.to}`;
+    const badge = card.querySelector('.badge'); badge.textContent = demo ? '演示' : '工作站'; badge.classList.toggle('demo', demo);
+    card.querySelector('p').textContent = `${ride.departureAt} · ${ride.seats} 个座位 · 分摊 ¥${ride.amount}`;
+    card.querySelector('small').textContent = demo ? '演示行程，不可报名' : '';
+    card.querySelector('button').onclick = () => { $('code').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('code').focus({ preventScroll: true }); $('ridesStatus').textContent = '选定行程后，可创建房间并把 6 位加入码发给同行人共享位置。精确上下车点请选定后交换，不进入池摘要。'; };
+    return card;
+  }));
+}
+async function searchRides(values = {}) {
+  $('retryRides').hidden = true;
+  if (!stationConnected(settings)) { renderRideResults(demoRides(), true); return; }
+  $('ridesStatus').className = ''; $('ridesStatus').textContent = '正在搜索工作站行程…'; $('rideResults').replaceChildren();
+  try {
+    const rides = normalizeRides(await stationJson('/api/rides/search', { method: 'POST', body: JSON.stringify({ from: values.from || undefined, to: values.to || undefined }) }));
+    renderRideResults(rides, false);
+  } catch (error) { $('ridesStatus').className = 'notice'; $('ridesStatus').textContent = '行程搜索失败。' + error.message; $('retryRides').hidden = false; }
+}
+$('rideSearch').onsubmit = event => { event.preventDefault(); searchRides(Object.fromEntries(new FormData(event.currentTarget))); };
+$('retryRides').onclick = () => searchRides(Object.fromEntries(new FormData($('rideSearch'))));
+searchRides();
+$('ridePublishForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = Object.fromEntries(new FormData(event.currentTarget));
+  const dailyKey = 'wifree.ride-count.' + (form.departureAt || new Date().toISOString()).slice(0, 10);
+  let dailyCount = 0;
+  try { dailyCount = Number(localStorage.getItem(dailyKey) || 0); } catch { /* local-only counter is optional */ }
+  const error = validateHangzhouRide({ ...form, dailyCount });
+  if (error) { $('ridePublishStatus').className = 'notice'; $('ridePublishStatus').textContent = error; return; }
+  const payload = { from: form.from, to: form.to, departureAt: form.departureAt, seats: Number(form.seats), amount: Number(form.amount), distanceKm: Number(form.distanceKm) };
+  if (!stationConnected(settings)) { try { localStorage.setItem(dailyKey, String(dailyCount + 1)); } catch { /* local-only counter is optional */ } $('ridePublishStatus').className = 'notice good'; $('ridePublishStatus').textContent = '演示模式：仅本地提示，行程未发布。'; return; }
+  $('ridePublishStatus').className = ''; $('ridePublishStatus').textContent = '正在提交行程…';
+  try { await stationJson('/api/rides/trips', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); try { localStorage.setItem(dailyKey, String(dailyCount + 1)); } catch { /* local-only counter is optional */ } $('ridePublishStatus').className = 'notice good'; $('ridePublishStatus').textContent = '行程已提交。'; }
+  catch (error) { $('ridePublishStatus').className = 'notice'; $('ridePublishStatus').textContent = '提交失败。' + error.message; }
+};
+// 扫码配对：BarcodeDetector + getUserMedia；不支持/失败时手动输配对码。
+let scanStream = null;
+function pairStatus(text, ok = false) {
+  const el = $('pairStatus');
+  el.textContent = text; el.hidden = !text;
+  el.className = 'notice' + (ok ? ' good' : '');
+}
+function stopScan() {
+  scanStream?.getTracks().forEach((track) => track.stop());
+  scanStream = null;
+  $('scanBox').hidden = true;
+}
+async function applyPairing(station, code) {
+  pairStatus('正在配对…', true);
+  const { station: pairedStation, token } = await redeemPairing(station, code);
+  const next = settingsFor(pairedStation, $('directory').value, token);
+  localStorage.setItem(settingsKey, JSON.stringify(next));
+  if (settings.station !== next.station || settings.key !== next.key) shop.reset();
+  settings = next;
+  $('station').value = next.station;
+  $('stationKey').value = token;
+  $('pairCode').value = '';
+  chatMode(); refreshMyPools(); searchRides();
+  pairStatus('配对成功，已对应你的工作站。', true);
+  toast('配对成功');
+}
+$('redeemPair').onclick = async () => {
+  try { await applyPairing($('station').value, $('pairCode').value); }
+  catch (error) { pairStatus(error.message); }
+};
+$('scanStop').onclick = stopScan;
+$('scanPair').onclick = async () => {
+  if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
+    pairStatus('这台设备不支持扫码，请手动输入工作站网址和配对码。');
+    $('pairCode').focus();
+    return;
+  }
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+    $('scanBox').hidden = false;
+    const video = $('scanVideo');
+    video.srcObject = scanStream;
+    await video.play();
+    const detector = new BarcodeDetector({ formats: ['qr_code'] });
+    const deadline = Date.now() + 60_000;
+    while (scanStream && Date.now() < deadline) {
+      const codes = await detector.detect(video).catch(() => []);
+      if (codes.length) {
+        const { station, code } = parsePairingPayload(codes[0].rawValue);
+        stopScan();
+        await applyPairing(station, code);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    stopScan();
+    pairStatus('没有扫到二维码，请重试或手动输入配对码。');
+  } catch (error) {
+    stopScan();
+    pairStatus(error.message || '无法打开相机，请手动输入配对码。');
+  }
+};
+$('preferences').onsubmit = event => {
+  event.preventDefault();
+  let next;
+  try {
+    next = settingsFor($('station').value, $('directory').value, $('stationKey').value);
+    localStorage.setItem(settingsKey, JSON.stringify(next));
+  } catch (error) {
+    $('saveError').textContent = next ? '浏览器无法保存设置，请检查本地存储权限。' : error.message;
+    $('saveError').hidden = false;
+    return;
+  }
+  if (settings.station !== next.station || settings.key !== next.key) shop.reset();
+  if (settings.directory !== next.directory) directoryRequest = undefined;
+  settings = next;
+  chatMode();
+  refreshMyPools();
+  searchRides();
+  back();
+  toast('设置已保存');
+};
+
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js?v=7', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
+}

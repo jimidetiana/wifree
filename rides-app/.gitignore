@@ -1,0 +1,4 @@
+certs/
+.env
+*.pem
+*.key
