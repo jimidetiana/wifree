@@ -68,17 +68,24 @@ export function PublicPagePanel({ flash }) {
         <div className="panel-heading">
           <div>
             <h2>对外主页</h2>
-            <p>访客看到的是脱敏公开层：联系方式原文、精确地址和私有数据不会出现在公开页。</p>
+            <p>默认关闭，手动开启后才公开。访客看到的是脱敏公开层：联系方式原文不会出现，地区只公布到区/县级。</p>
           </div>
           <Globe size={20} />
         </div>
         <div className="public-page-form">
-          <Field label="主页地址（slug）" hint="小写字母、数字或连字符；改名后旧链接失效">
+          <span className="public-page-switch">
+            <Switch label="开启对外主页" checked={Boolean(settings.enabled)}
+              onChange={(checked) => setSettings({ ...settings, enabled: checked })} />
+            开启对外主页{settings.enabled ? '' : '（当前关闭，公开页不可访问）'}
+          </span>
+          <Field label="主页地址（slug）" hint="小写字母、数字或连字符；开启前须设置，改名后旧链接失效">
             <div className="public-page-slug">
               <span>/public/</span>
-              <input value={settings.slug} maxLength={32}
+              <input value={settings.slug} maxLength={32} placeholder="例如 lao-zhang"
                 onChange={(event) => setSettings({ ...settings, slug: event.target.value })} />
-              <a href={'/public/' + settings.slug} target="_blank" rel="noreferrer">打开公开页</a>
+              {settings.enabled && settings.slug
+                ? <a href={'/public/' + settings.slug} target="_blank" rel="noreferrer">打开公开页</a>
+                : null}
             </div>
           </Field>
           <div className="public-page-switches">

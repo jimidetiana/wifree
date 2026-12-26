@@ -27,8 +27,8 @@ async function app(t, { withModel = true, previewKey = '' } = {}) {
   }
   desk.saveProfile({
     name: '张三', displayName: '老张', phone: '13800138000', email: 'secret@example.com',
-    website: 'https://example.com/me', bio: '做家庭网络调试，电话 13800138000 邮箱 secret@example.com',
-    region: '杭州',
+    website: 'https://example.com/me', bio: '做家庭网络调试，住在杭州市临平区星桥街道秘密路 88 号幸福小区 3 栋 502 室，电话 13800138000 邮箱 secret@example.com',
+    region: '杭州市临平区星桥街道秘密路 88 号幸福小区 3 栋 502 室',
   });
   await desk.saveShop({
     enabled: true, name: '老张小店', category: '家居', intro: '卖路由器配件',
@@ -80,21 +80,23 @@ async function app(t, { withModel = true, previewKey = '' } = {}) {
     assert.equal(result.status, status, `${options.method ?? 'GET'} ${path}: ${result.text.slice(0, 200)}`);
     return result.payload;
   }
-  const settings = await call('/api/public-page/settings', {}, previewKey ? 401 : 200)
-    .catch(() => null);
-  return { url, raw, call, desk, product, slug: settings?.slug };
+  // 对外主页默认关闭，测试里由主人手动开启并设置 slug。
+  const settings = desk.savePublicPageSettings({ enabled: true, slug: 'lao-zhang-home' });
+  return { url, raw, call, desk, product, slug: settings.slug };
 }
 
 test('公开 DTO 脱敏、可见性开关与 slug 校验', async (t) => {
   const { call, raw, product, slug } = await app(t);
-  assert.ok(slug, '默认生成 slug');
+  assert.equal(slug, 'lao-zhang-home');
   const dto = await call('/public/api/' + slug);
   const serialized = JSON.stringify(dto);
   for (const secret of [
     '13800138000', 'secret@example.com', 'shop-secret@example.com', '秘密路', '502',
     'INV-SECRET-1', '18000', 'qr.png', '未上架商品', 'https://example.com/me',
+    '星桥街道', '秘密路', '幸福小区', '88 号',
   ]) assert.ok(!serialized.includes(secret), '公开 DTO 不应含 ' + secret);
   assert.equal(dto.profile.displayName, '老张');
+  assert.equal(dto.profile.region, '杭州市临平区', '地区只公布到区级');
   assert.deepEqual(dto.profile.contactTypes, ['email', 'phone', 'website']);
   assert.equal(dto.shop.name, '老张小店');
   assert.equal(dto.shop.href, '/shop');
@@ -105,6 +107,10 @@ test('公开 DTO 脱敏、可见性开关与 slug 校验', async (t) => {
   assert.equal(page.status, 200);
   assert.ok(page.text.includes('老张') && page.text.includes('联系'));
   assert.ok(!page.text.includes('13800138000') && !page.text.includes('secret@example.com'));
+  for (const secret of ['星桥街道', '秘密路', '幸福小区', '502']) {
+    assert.ok(!page.text.includes(secret), '公开 HTML 不应含 ' + secret);
+  }
+  assert.ok(page.text.includes('杭州市临平区'));
   assert.equal((await raw('/public/not-exist')).status, 404);
   assert.equal((await raw('/public/api/not-exist')).status, 404);
 
@@ -315,4 +321,31 @@ test('限流、拉黑、关闭拒收、令牌撤销与过期、首条长度', as
   assert.equal((await blocked.raw('/public/api/' + blocked.slug + '/conversations', {
     method: 'POST', body: { nickname: '换个马甲', message: '又来了' },
   })).status, 403);
+});
+
+test('对外主页默认关闭：旧版自动 slug 迁移为关闭，手动开启才公开', async (t) => {
+  const { call, raw, desk, slug } = await app(t);
+  // 关闭后公开页与 DTO 均 404。
+  const current = await call('/api/public-page/settings');
+  await call('/api/public-page/settings', { method: 'PUT', body: { ...current, enabled: false } });
+  assert.equal((await raw('/public/' + slug)).status, 404);
+  assert.equal((await raw('/public/api/' + slug)).status, 404);
+  assert.equal((await raw('/public/api/' + slug + '/conversations', {
+    method: 'POST', body: { nickname: '访客', message: '你好' },
+  })).status, 404);
+  // 旧版存量设置（自动生成 slug、无 enabled 字段）迁移为关闭。
+  desk.store.saveAppSetting('publicPage', JSON.stringify({ slug: 'me-deadbeef' }));
+  assert.equal(desk.publicPageSettings().enabled, false);
+  assert.equal(desk.publicPageSettings().slug, 'me-deadbeef', 'slug 保留供主人确认');
+  assert.equal((await raw('/public/me-deadbeef')).status, 404);
+  // 无 slug 不能开启；主人手动开启后才公开。
+  desk.store.saveAppSetting('publicPage', JSON.stringify({}));
+  assert.equal(desk.publicPageSettings().slug, '', '不再自动生成 slug');
+  assert.equal((await raw('/api/public-page/settings', {
+    method: 'PUT', body: { enabled: true },
+  })).status, 400);
+  await call('/api/public-page/settings', {
+    method: 'PUT', body: { enabled: true, slug: 'manual-home' },
+  });
+  assert.equal((await raw('/public/manual-home')).status, 200);
 });
