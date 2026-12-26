@@ -60,7 +60,38 @@ export function normalizeTrip(input, rules, now) {
 }
 
 export function routeTitle(trip) {
-  return trip.origin.label + ' → ' + trip.destination.label + ' 顺风车';
+  return trip.origin.label + ' → ' + trip.destination.label + (trip.role === 'passenger' ? ' 顺风车需求' : ' 顺风车');
+}
+
+export function normalizeRequest(input, rules, now) {
+  if ([input.service, input.serviceType, input.travelService, input.extensions?.travelService]
+    .some((type) => type != null && type !== 'carpool') || (input.role ?? 'passenger') !== 'passenger'
+    || (input.category ?? category) !== category) {
+    throw new InputError('目前仅支持乘客发布顺风车需求。专业打车即将推出，需营运资质。');
+  }
+  const { startsAt, endsAt } = input;
+  if (!isUnixMillis(startsAt) || !isUnixMillis(endsAt) || startsAt < now || endsAt <= startsAt) {
+    throw new InputError('请设置未来的出发时间窗，最晚出发应晚于最早出发。');
+  }
+  if (endsAt - startsAt >= 86400000) throw new InputError('请填写具体出行需求，不能全天待命。');
+  return {
+    service: 'carpool', role: 'passenger', origin: area(input.origin, 'origin'),
+    destination: area(input.destination, 'destination'), startsAt, endsAt, seatCount: seats(input.seatCount),
+  };
+}
+
+export function requestSummary(trip, rules, now) {
+  return normalizeSummary({
+    kind: 'needs', category, title: routeTitle(trip),
+    summary: trip.seatCount + ' 人同行寻找顺路车辆，整组一口价，精确上下车点选定后交换。',
+    timeWindow: { startsAt: trip.startsAt, endsAt: trip.endsAt, timezone: rules.timezone },
+    locations: [trip.origin, trip.destination], publisherLocation: null,
+    publisher: { name: '顺风车乘客', contacts: [] }, capacity: { mode: 'single' },
+    extensions: {
+      travelVersion: 1, travelService: 'carpool', travelRole: 'passenger', seatCount: trip.seatCount,
+      pricingUnit: 'group', regionPolicy: 'hangzhou-' + rules.version, travelRef: trip.travelRef,
+    },
+  }, { now });
 }
 
 export function rideSummary(trip, rules, now) {
@@ -80,20 +111,21 @@ export function rideSummary(trip, rules, now) {
 }
 
 // 只投影出行卡片需要的字段。通用 services 的自定义分类不能充当出行服务。
-function candidate({ id, status, summary, isMine }, now) {
+function candidate({ id, status, summary, isMine }, now, role = 'driver') {
   const ext = summary?.extensions;
   const origin = summary?.locations?.find((point) => point.role === 'origin');
   const destination = summary?.locations?.find((point) => point.role === 'destination');
   const { startsAt, endsAt } = summary?.timeWindow ?? {};
   const amountCents = summary?.price?.amountCents;
-  if (isMine || status !== 'open' || !uuidPattern.test(id) || summary?.category !== category || summary.kind !== 'services'
-    || ext?.travelVersion !== 1 || ext.travelService !== 'carpool' || ext.travelRole !== 'driver'
+  if (isMine || status !== 'open' || !uuidPattern.test(id) || summary?.category !== category
+    || summary.kind !== (role === 'driver' ? 'services' : 'needs')
+    || ext?.travelVersion !== 1 || ext.travelService !== 'carpool' || ext.travelRole !== role
     || !Number.isInteger(ext.seatCount) || ext.seatCount < 1 || ext.seatCount > 6
     || !Object.hasOwn(districts, origin?.regionCode) || !Object.hasOwn(districts, destination?.regionCode)
     || !isUnixMillis(startsAt) || !isUnixMillis(endsAt) || endsAt <= now || endsAt <= startsAt
-    || summary.capacity?.mode !== 'single' || !Number.isSafeInteger(amountCents) || amountCents < 0 || summary.price.unit !== '组') return null;
+    || summary.capacity?.mode !== 'single' || (role === 'driver' && (!Number.isSafeInteger(amountCents) || amountCents < 0 || summary.price.unit !== '组'))) return null;
   return {
-    publicationId: id, startsAt, endsAt, amountCents, seatCount: ext.seatCount,
+    publicationId: id, startsAt, endsAt, amountCents: role === 'driver' ? amountCents : null, seatCount: ext.seatCount, role,
     origin: district(origin.regionCode)[0], destination: district(destination.regionCode)[0],
   };
 }
@@ -110,6 +142,22 @@ export async function searchRides(plugin, filters, now) {
   const result = await plugin.search({ kind: 'services', category, region: origin || destination,
     from: from ?? now, to, cursor, limit: 20 });
   const items = result.items.map((pub) => candidate(pub, now)).filter((item) => item && item.seatCount >= count
+    && (!start || item.origin === start) && (!end || item.destination === end));
+  return { items, nextCursor: result.nextCursor ?? null };
+}
+
+export async function searchRequests(plugin, filters, now) {
+  const { origin, destination, from, to, cursor } = filters;
+  const count = seats(filters.seatCount ?? 1);
+  const start = origin ? district(origin)[0] : null;
+  const end = destination ? district(destination)[0] : null;
+  if ((from != null && !isUnixMillis(from)) || (to != null && !isUnixMillis(to)) || (from != null && to != null && to < from)) {
+    throw new InputError('请检查搜索时间范围。');
+  }
+  if (cursor && !uuidPattern.test(cursor)) throw new InputError('无效的翻页位置。');
+  const result = await plugin.search({ kind: 'needs', category, region: origin || destination,
+    from: from ?? now, to, cursor, limit: 20 });
+  const items = result.items.map((pub) => candidate(pub, now, 'passenger')).filter((item) => item && item.seatCount <= count
     && (!start || item.origin === start) && (!end || item.destination === end));
   return { items, nextCursor: result.nextCursor ?? null };
 }

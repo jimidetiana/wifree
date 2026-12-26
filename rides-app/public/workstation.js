@@ -1,8 +1,9 @@
-import { setRidesVisible } from './app.js?v=7';
-import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=7';
-import { createShop } from './shop.js?v=7';
-import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=7';
-import { createNav } from './nav.js?v=7';
+import { setRidesVisible } from './app.js?v=11';
+import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=11';
+import { createShop } from './shop.js?v=11';
+import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=11';
+import { createNav } from './nav.js?v=11';
+import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=11';
 
 const $ = id => document.getElementById(id);
 const row = id => $(id).content.firstElementChild.cloneNode(true);
@@ -45,7 +46,7 @@ function showPage(id) {
   syncNav();
   if (id === 'rides') setRidesVisible(true);
   if (id === 'pools' && !directoryRequest) refreshDirectory();
-  if (id === 'shop') shop.open(settings);
+  if (id === 'shop') shop.open(settings, shopCache());
   if (id === 'chat' && unread) scrollMessages();
 }
 nav = createNav({
@@ -73,6 +74,59 @@ function chatMode() {
   $('chatInfo').textContent = demo ? '消息仅在本机处理' : new URL(settings.station).host;
 }
 chatMode();
+
+// 全量同步：链接后自动拉全部数据到本地缓存，离线可看；逐源增量刷新。
+let syncCache = loadSyncCache(localStorage, settings.station);
+let syncing = false;
+function renderSync() {
+  const connected = stationConnected(settings);
+  const summary = syncSummary(syncCache);
+  const profile = cachedData(syncCache, 'profile');
+  if (connected && profile) {
+    $('identityName').textContent = profile.displayName || profile.name || '我的工作站';
+    $('identityBadge').textContent = '工作站'; $('identityBadge').classList.remove('demo');
+    $('identitySub').textContent = [profile.region, profile.bio].filter(Boolean).join(' · ') || new URL(settings.station).host;
+  } else if (!connected) {
+    $('identityName').textContent = '小禾';
+    $('identityBadge').textContent = '演示'; $('identityBadge').classList.add('demo');
+    $('identitySub').textContent = '杭州 · 社区志愿者';
+  }
+  $('syncNow').disabled = !connected || syncing;
+  $('syncNow').querySelector('span').textContent = syncing ? '同步中…' : '立即同步';
+  $('syncStatus').textContent = !connected
+    ? '尚未链接工作站，链接后自动同步全部数据到本机。'
+    : syncing ? '正在同步工作站数据…'
+    : summary.syncedAt
+      ? `${formatSyncTime(summary.syncedAt)} · 已缓存 ${summary.withData}/${summary.total} 类数据${summary.errors.length ? ` · ${summary.errors.length} 类失败（保留旧缓存）` : ''}${navigator.onLine ? '' : ' · 当前离线，看的是缓存'}`
+      : '已链接，等待首次同步…';
+}
+async function runSync(keys) {
+  if (!stationConnected(settings) || syncing) { renderSync(); return; }
+  syncing = true; renderSync();
+  try {
+    const { cache, ok, failed, changed } = await syncAll(settings, { storage: localStorage, keys });
+    syncCache = cache;
+    if (ok) toast(failed ? `同步完成 ${ok} 类，${failed} 类失败保留旧缓存` : `同步完成，${changed} 类有更新`);
+    else toast('同步失败，离线可看已有缓存');
+    refreshMyPools();
+    if (current === 'shop') { shop.reset(); shop.open(settings, shopCache()); }
+  } catch (error) {
+    toast('同步失败：' + error.message);
+  } finally { syncing = false; renderSync(); }
+}
+function shopCache() {
+  return { shop: cachedData(syncCache, 'shop'), products: cachedData(syncCache, 'products') };
+}
+$('syncNow').onclick = () => runSync();
+window.addEventListener('online', () => { renderSync(); runSync(); });
+window.addEventListener('offline', renderSync);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && stationConnected(settings)
+      && Date.now() - (syncCache.syncedAt || 0) > 5 * 60_000) runSync();
+});
+setInterval(() => { if (!document.hidden) runSync(); }, 5 * 60_000);
+renderSync();
+if (stationConnected(settings)) runSync();
 const suggestions = [
   [['layers', '怎么找到附近的共享池？'], ['store', '店铺里的商品能看成本价吗？'], ['car', '怎样和同行人共享位置？']],
   [['tune', '如何连接我的工作站？'], ['cartIcon', '在哪里查看商品的发票说明？'], ['route', '没有手机定位，能体验出行吗？']],
@@ -226,7 +280,7 @@ selectPool(0);
 async function refreshMyPools() {
   if (!stationConnected(settings)) return;
   try {
-    const data = await stationRequest(settings, 'GET', '/api/pools');
+    const data = cachedData(syncCache, 'pools') || await stationRequest(settings, 'GET', '/api/pools');
     const mine = Array.isArray(data?.pools) ? data.pools : [];
     if (!mine.length) return;
     $('myPools').replaceChildren(...mine.map(pool => {
@@ -256,7 +310,7 @@ function openDetail(title, field, navId) {
   $('detail').hidden = false;
   $('detailTitle').textContent = title;
   $('preferences').hidden = title !== '设置';
-  const feature = ['视频', '对外主页'].includes(title);
+  const feature = ['视频', '对外主页', '记忆', '我的需求', '我的能力', '店铺管理', '展示页', '开发'].includes(title);
   $('placeholder').hidden = title === '设置' || feature;
   $('featureDetail').hidden = !feature;
   $('mine').scrollTop = 0;
@@ -270,7 +324,7 @@ function openDetail(title, field, navId) {
     $('saveError').hidden = true;
     if (field) $(field).focus();
   }
-  if (title === '视频' || title === '对外主页') loadFeature(title);
+  if (feature) loadFeature(title);
 }
 for (const button of document.querySelectorAll('[data-detail]')) {
   button.onclick = () => openDetail(button.dataset.detail);
@@ -300,6 +354,7 @@ async function loadFeature(title) {
     if (title === '视频') {
       let videos, platforms;
       if (demo) { videos = demoVideos(); platforms = [{ name: '抖音', installed: true, connected: false }]; }
+      else if (cachedData(syncCache, 'videos')) { videos = cachedData(syncCache, 'videos'); platforms = cachedData(syncCache, 'videoPlatforms') || []; }
       else [videos, platforms] = await Promise.all([stationJson('/api/videos'), stationJson('/api/videos/platforms')]);
       const rows = normalizeVideos(videos);
       $('featureStatus').textContent = demo ? '以下为本机演示数据' : platformConnection(platforms);
@@ -313,8 +368,10 @@ async function loadFeature(title) {
       content.append(featureLine('抖音连接', demo ? '演示 · 未连接（可去工作站网页扫码连接）' : platformConnection(platforms)));
       const hint = document.createElement('p'); hint.className = 'hint'; hint.textContent = '暂不支持在 App 内发布视频。请前往工作站网页管理视频或扫码连接抖音。'; content.append(hint);
       $('featureContent').replaceChildren(content);
+    } else if (title !== '对外主页') {
+      renderCachedDetail(title, demo);
     } else {
-      const home = demo ? demoPublicHome() : normalizePublicHome(await stationJson('/api/public-page/settings'));
+      const home = demo ? demoPublicHome() : normalizePublicHome(cachedData(syncCache, 'publicPage') || await stationJson('/api/public-page/settings'));
       $('featureStatus').textContent = demo ? '以下为本机演示数据' : '';
       const content = document.createDocumentFragment();
       content.append(featureLine('开启状态', home.enabled ? '已开启' : '默认关闭'));
@@ -327,7 +384,85 @@ async function loadFeature(title) {
     $('retryFeature').hidden = false;
   }
 }
+const detailSources = {
+  '记忆': ['memories', d => (d?.results || []).map(m => [m.content, [m.category, m.status].filter(Boolean).join(' · '), m.id])],
+  '我的需求': ['needs', d => (Array.isArray(d) ? d : []).map(i => [i.title, i.details?.summary || i.status || ''])],
+  '我的能力': ['skills', d => (Array.isArray(d) ? d : []).map(i => [i.title, i.details?.summary || i.status || ''])],
+  '店铺管理': ['shopOrders', d => (Array.isArray(d) ? d : []).map(o => [`订单 ${String(o.id || '').slice(0, 8)}`, `${o.status || ''} · ${o.customer?.name || ''}`])],
+  '展示页': ['showcase', d => d ? [[d.displayName || '展示页', `需求 ${d.counts?.needs ?? 0} · 能力 ${d.counts?.skills ?? 0} · 商品 ${d.counts?.products ?? 0}`]] : []],
+  '开发': ['devPages', d => (Array.isArray(d) ? d : d?.pages || []).map(p => [p.title || p.name || p.id, p.status || ''])],
+};
+function renderCachedDetail(title, demo) {
+  const [key, pick] = detailSources[title] || [];
+  const data = demo ? null : cachedData(syncCache, key);
+  const rows = data ? pick(data) : [];
+  $('featureStatus').textContent = demo ? '链接工作站后同步显示' : rows.length
+    ? `${formatSyncTime(syncCache.sources[key]?.at)}${navigator.onLine ? '' : ' · 离线缓存'}` : '暂无数据，点立即同步拉取';
+  const content = document.createDocumentFragment();
+  if (title === '店铺管理' && !demo) {
+    const shop = cachedData(syncCache, 'shop');
+    if (shop) content.append(featureLine('店铺', `${shop.name || ''} · ${shop.enabled ? '营业中' : '已打烊'} · 商品 ${(cachedData(syncCache, 'products') || []).length} 件`));
+  }
+  for (const [head, sub, id] of rows) {
+    const card = document.createElement('article'); card.className = 'entry';
+    const h = document.createElement('strong'); h.textContent = head || '（无标题）';
+    card.append(h); if (sub) card.append(featureLine('详情', sub));
+    if (title === '记忆' && id && !demo) {
+      const del = document.createElement('button'); del.className = 'secondary'; del.textContent = '删除这条记忆';
+      del.onclick = async () => {
+        if (!confirm('删除这条记忆？将同步回工作站。')) return;
+        try { await stationRequest(settings, 'DELETE', '/api/memories/' + id); await runSync(['memories']); loadFeature('记忆'); }
+        catch (error) { toast('删除失败：' + error.message); }
+      };
+      card.append(del);
+    }
+    content.append(card);
+  }
+  if (title === '记忆' && !demo) {
+    const input = document.createElement('input'); input.placeholder = '新增一条记忆，写回工作站'; input.style.width = '100%';
+    const add = document.createElement('button'); add.className = 'primary'; add.textContent = '添加记忆';
+    add.onclick = async () => {
+      const contentText = input.value.trim(); if (!contentText) return;
+      try { await stationRequest(settings, 'POST', '/api/memories', { content: contentText, source: 'owner' }); await runSync(['memories']); loadFeature('记忆'); }
+      catch (error) { toast('添加失败：' + error.message); }
+    };
+    content.append(input, add);
+  }
+  $('featureContent').replaceChildren(content);
+}
 $('retryFeature').onclick = () => loadFeature($('detailTitle').textContent);
+
+// 出行双角色：乘客找车/发布需求，司机发布行程/接单；角色与服务记忆在本机。
+let rideRole = 'passenger';
+let rideService = 'carpool';
+try {
+  rideRole = localStorage.getItem('wifree.rides.role') === 'driver' ? 'driver' : 'passenger';
+  rideService = localStorage.getItem('wifree.rides.service') === 'pro' ? 'pro' : 'carpool';
+} catch { /* 隐私模式 */ }
+function applyRideRole() {
+  $('rolePassenger').classList.toggle('active', rideRole === 'passenger');
+  $('roleDriver').classList.toggle('active', rideRole === 'driver');
+  $('rolePassenger').setAttribute('aria-selected', rideRole === 'passenger');
+  $('roleDriver').setAttribute('aria-selected', rideRole === 'driver');
+  $('serviceCarpool').classList.toggle('active', rideService === 'carpool');
+  $('servicePro').classList.toggle('active', rideService === 'pro');
+  $('proPanel').hidden = rideService !== 'pro';
+  $('passengerPanel').hidden = rideService !== 'carpool' || rideRole !== 'passenger';
+  $('driverPanel').hidden = rideService !== 'carpool' || rideRole !== 'driver';
+  $('proTitle').textContent = rideRole === 'driver' ? '专业打车 · 司机端' : '专业打车 · 乘客端';
+  $('proText').textContent = rideRole === 'driver'
+    ? '需网约车驾驶员证与车辆运输证，资质审核暂未开放。'
+    : '需营运资质平台运营，暂未开放叫车。';
+  try {
+    localStorage.setItem('wifree.rides.role', rideRole);
+    localStorage.setItem('wifree.rides.service', rideService);
+  } catch { /* 隐私模式 */ }
+}
+$('rolePassenger').onclick = () => { rideRole = 'passenger'; applyRideRole(); };
+$('roleDriver').onclick = () => { rideRole = 'driver'; applyRideRole(); };
+$('serviceCarpool').onclick = () => { rideService = 'carpool'; applyRideRole(); };
+$('servicePro').onclick = () => { rideService = 'pro'; applyRideRole(); };
+applyRideRole();
 
 function renderRideResults(rides, demo) {
   $('ridesMode').hidden = !demo; $('ridesMode').textContent = '演示'; $('ridesStatus').textContent = demo ? '以下行程为演示数据' : `找到 ${rides.length} 条行程`;
@@ -346,13 +481,31 @@ async function searchRides(values = {}) {
   if (!stationConnected(settings)) { renderRideResults(demoRides(), true); return; }
   $('ridesStatus').className = ''; $('ridesStatus').textContent = '正在搜索工作站行程…'; $('rideResults').replaceChildren();
   try {
-    const rides = normalizeRides(await stationJson('/api/rides/search', { method: 'POST', body: JSON.stringify({ from: values.from || undefined, to: values.to || undefined }) }));
+    const rides = normalizeRides(await stationJson('/api/rides/search', { method: 'POST', body: JSON.stringify({ origin: values.from || undefined, destination: values.to || undefined, seatCount: Number(values.seats || 1) }) }));
     renderRideResults(rides, false);
   } catch (error) { $('ridesStatus').className = 'notice'; $('ridesStatus').textContent = '行程搜索失败。' + error.message; $('retryRides').hidden = false; }
 }
 $('rideSearch').onsubmit = event => { event.preventDefault(); searchRides(Object.fromEntries(new FormData(event.currentTarget))); };
 $('retryRides').onclick = () => searchRides(Object.fromEntries(new FormData($('rideSearch'))));
 searchRides();
+
+async function submitRideDraft(payload, statusEl, demoText, okText) {
+  if (!stationConnected(settings)) { statusEl.className = 'notice good'; statusEl.textContent = demoText; return false; }
+  statusEl.className = ''; statusEl.textContent = '正在提交…';
+  try {
+    await stationJson('/api/rides/trips', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    statusEl.className = 'notice good'; statusEl.textContent = okText; return true;
+  } catch (error) { statusEl.className = 'notice'; statusEl.textContent = '提交失败。' + error.message; return false; }
+}
+$('rideRequestForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = Object.fromEntries(new FormData(event.currentTarget));
+  const startsAt = new Date(form.departureAt).getTime();
+  await submitRideDraft({
+    role: 'passenger', origin: { regionCode: form.from }, destination: { regionCode: form.to },
+    startsAt, endsAt: startsAt + 3600000, seatCount: Number(form.seats),
+  }, $('rideRequestStatus'), '演示模式：仅本地提示，需求未发布。', '需求已提交到工作站，去「我的需求」预览发布到池子。');
+};
 $('ridePublishForm').onsubmit = async event => {
   event.preventDefault();
   const form = Object.fromEntries(new FormData(event.currentTarget));
@@ -361,11 +514,41 @@ $('ridePublishForm').onsubmit = async event => {
   try { dailyCount = Number(localStorage.getItem(dailyKey) || 0); } catch { /* local-only counter is optional */ }
   const error = validateHangzhouRide({ ...form, dailyCount });
   if (error) { $('ridePublishStatus').className = 'notice'; $('ridePublishStatus').textContent = error; return; }
-  const payload = { from: form.from, to: form.to, departureAt: form.departureAt, seats: Number(form.seats), amount: Number(form.amount), distanceKm: Number(form.distanceKm) };
-  if (!stationConnected(settings)) { try { localStorage.setItem(dailyKey, String(dailyCount + 1)); } catch { /* local-only counter is optional */ } $('ridePublishStatus').className = 'notice good'; $('ridePublishStatus').textContent = '演示模式：仅本地提示，行程未发布。'; return; }
-  $('ridePublishStatus').className = ''; $('ridePublishStatus').textContent = '正在提交行程…';
-  try { await stationJson('/api/rides/trips', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); try { localStorage.setItem(dailyKey, String(dailyCount + 1)); } catch { /* local-only counter is optional */ } $('ridePublishStatus').className = 'notice good'; $('ridePublishStatus').textContent = '行程已提交。'; }
-  catch (error) { $('ridePublishStatus').className = 'notice'; $('ridePublishStatus').textContent = '提交失败。' + error.message; }
+  const startsAt = new Date(form.departureAt).getTime();
+  const distanceMeters = Math.round(Number(form.distanceKm) * 1000);
+  const ok = await submitRideDraft({
+    role: 'driver', origin: { regionCode: form.from }, destination: { regionCode: form.to },
+    startsAt, endsAt: startsAt + 3600000, seatCount: Number(form.seats), distanceMeters,
+    centsPerKm: distanceMeters ? Math.round(Number(form.amount) * 100 * 1000 / distanceMeters) : 0,
+  }, $('ridePublishStatus'), '演示模式：仅本地提示，行程未发布。', '行程已提交到工作站，去「我的行程」预览发布到池子。');
+  if (ok || !stationConnected(settings)) { try { localStorage.setItem(dailyKey, String(dailyCount + 1)); } catch { /* optional */ } }
+};
+$('requestSearch').onsubmit = async event => {
+  event.preventDefault();
+  const form = Object.fromEntries(new FormData(event.currentTarget));
+  if (!stationConnected(settings)) { $('requestStatus').className = 'notice'; $('requestStatus').textContent = '演示模式：链接工作站后可搜索乘客需求接单。'; return; }
+  $('requestStatus').className = ''; $('requestStatus').textContent = '正在搜索乘客需求…'; $('requestResults').replaceChildren();
+  try {
+    const result = await stationJson('/api/rides/requests/search', { method: 'POST', body: JSON.stringify({ origin: form.from || undefined, destination: form.to || undefined, seatCount: 6 }) });
+    const items = result.items ?? [];
+    $('requestStatus').textContent = `找到 ${items.length} 条乘客需求`;
+    $('requestResults').replaceChildren(...items.map(item => {
+      const card = $('rideRow').content.firstElementChild.cloneNode(true);
+      card.querySelector('strong').textContent = `${item.origin} → ${item.destination}`;
+      const badge = card.querySelector('.badge'); badge.textContent = '乘客需求'; badge.classList.remove('demo');
+      card.querySelector('p').textContent = `${new Date(item.startsAt).toLocaleString('zh-CN')} · ${item.seatCount} 人同行`;
+      card.querySelector('small').textContent = '整组一口价，选定后交换精确上下车点。';
+      const button = card.querySelector('button'); button.textContent = '邀请接单';
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await stationJson('/api/rides/requests/invites', { method: 'POST', body: JSON.stringify({ poolId: result.poolId, publicationId: item.publicationId, seatCount: 6, origin: form.from || undefined, destination: form.to || undefined }) });
+          button.textContent = '已邀请接单';
+        } catch (err) { button.disabled = false; $('requestStatus').className = 'notice'; $('requestStatus').textContent = '邀请失败。' + err.message; }
+      };
+      return card;
+    }));
+  } catch (error) { $('requestStatus').className = 'notice'; $('requestStatus').textContent = '搜索失败。' + error.message; }
 };
 // 扫码配对：BarcodeDetector + getUserMedia；不支持/失败时手动输配对码。
 let scanStream = null;
@@ -389,19 +572,41 @@ async function applyPairing(station, code) {
   $('station').value = next.station;
   $('stationKey').value = token;
   $('pairCode').value = '';
-  chatMode(); refreshMyPools(); searchRides();
+  chatMode(); syncCache = loadSyncCache(localStorage, settings.station); renderSync(); runSync(); refreshMyPools(); searchRides();
   pairStatus('配对成功，已对应你的工作站。', true);
   toast('配对成功');
+}
+function showManualPairing(message) {
+  pairStatus(message + ' 请在下方手动输入工作站网址和 10 位配对码，再点「用配对码连接」。');
+  const code = $('pairCode');
+  code.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  code.focus();
+  $('redeemPair').classList.add('primary');
 }
 $('redeemPair').onclick = async () => {
   try { await applyPairing($('station').value, $('pairCode').value); }
   catch (error) { pairStatus(error.message); }
 };
 $('scanStop').onclick = stopScan;
+
+// APK 壳内点扫码先弹系统相机权限框；浏览器无此桥时直接走 getUserMedia 自带授权。
+function ensureCameraPermission() {
+  if (!window.WiFreeNative?.requestCameraPermission) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => { cleanup(); resolve(true); }, 30000);
+    function cleanup() { clearTimeout(timer); window.removeEventListener('wifree-camera-permission', onResult); }
+    function onResult(event) { cleanup(); resolve(Boolean(event.detail?.granted)); }
+    window.addEventListener('wifree-camera-permission', onResult);
+    window.WiFreeNative.requestCameraPermission();
+  });
+}
 $('scanPair').onclick = async () => {
   if (!('BarcodeDetector' in window) || !navigator.mediaDevices?.getUserMedia) {
-    pairStatus('这台设备不支持扫码，请手动输入工作站网址和配对码。');
-    $('pairCode').focus();
+    showManualPairing('这台设备不支持扫码。');
+    return;
+  }
+  if (!(await ensureCameraPermission())) {
+    showManualPairing('相机权限未授予。已弹出系统权限申请；若被拒绝，请在系统设置里允许 WiFree 使用相机后重试，或不用扫码：');
     return;
   }
   try {
@@ -423,10 +628,13 @@ $('scanPair').onclick = async () => {
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
     stopScan();
-    pairStatus('没有扫到二维码，请重试或手动输入配对码。');
+    showManualPairing('没有扫到二维码，可以重试扫码。');
   } catch (error) {
     stopScan();
-    pairStatus(error.message || '无法打开相机，请手动输入配对码。');
+    const denied = error?.name === 'NotAllowedError' || /permission denied|notallowed/i.test(error?.message || '');
+    showManualPairing(denied
+      ? '相机权限被拒绝（permission denied）。请在系统设置里允许 WiFree 使用相机后重试，或不用扫码：'
+      : '无法打开相机' + (error?.message ? '（' + error.message + '）' : '') + '。');
   }
 };
 $('preferences').onsubmit = event => {
@@ -444,6 +652,7 @@ $('preferences').onsubmit = event => {
   if (settings.directory !== next.directory) directoryRequest = undefined;
   settings = next;
   chatMode();
+  syncCache = loadSyncCache(localStorage, settings.station); renderSync(); runSync();
   refreshMyPools();
   searchRides();
   back();
@@ -451,5 +660,5 @@ $('preferences').onsubmit = event => {
 };
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('/sw.js?v=7', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
+  navigator.serviceWorker.register('/sw.js?v=11', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
 }

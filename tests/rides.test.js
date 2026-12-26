@@ -292,3 +292,30 @@ test('通用发布和助手不能绕过出行入口，池子页撤回同步取�
   assert.equal((await call('rides/trips/' + trip.id)).status, 'cancelled');
   await assert.rejects(executeAssistantTool(host, 'pool_manage', { action: 'reopen', publicationId }), /出行页/);
 });
+
+test('乘客发布需求、司机搜索接单邀请，司机/乘客列表分开', async (t) => {
+  const { app } = fixture(t);
+  const passenger = app(); const driver = app();
+  for (const side of [passenger, driver]) { await side.enable(); await side.join(); }
+  await passenger.call('profile', 'PUT', { email: 'passenger@example.com' });
+  await driver.call('profile', 'PUT', { email: 'driver@example.com' });
+  const req = await passenger.call('rides/trips', 'POST', {
+    role: 'passenger', origin: { regionCode: '330106' }, destination: { regionCode: '330108' },
+    startsAt: start, endsAt: start + hour, seatCount: 2,
+  }, 201);
+  assert.equal(req.role, 'passenger');
+  assert.deepEqual((await passenger.call('rides/trips/role/passenger')).map((x) => x.id), [req.id]);
+  assert.deepEqual(await passenger.call('rides/trips/role/driver'), []);
+  const preview = await passenger.call('rides/trips/' + req.id + '/preview');
+  assert.equal(preview.summary.kind, 'needs');
+  assert.equal(preview.summary.extensions.travelRole, 'passenger');
+  await passenger.publish(req.id);
+  const found = await driver.call('rides/requests/search', 'POST', { seatCount: 3 });
+  assert.equal(found.items.length, 1);
+  assert.equal(found.items[0].role, 'passenger');
+  assert.equal(found.items[0].seatCount, 2);
+  const invite = await driver.call('rides/requests/invites', 'POST', {
+    poolId: found.poolId, publicationId: found.items[0].publicationId, seatCount: 3,
+  });
+  assert.equal(invite.created, true);
+});

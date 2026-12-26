@@ -18,7 +18,7 @@ test('Service Worker 只接管同源静态壳，不缓存 API、SSE、地图和�
   let installed;
   handlers.install({ waitUntil: promise => { installed = promise; } });
   await installed;
-  for (const asset of ['/', '/app.js?v=7', '/workstation.js?v=7', '/services.js?v=7', '/shop.js?v=7', '/features.js?v=7', '/nav.js?v=7', '/lake.svg', '/workstation.css?v=7']) {
+  for (const asset of ['/', '/app.js?v=11', '/workstation.js?v=11', '/services.js?v=11', '/shop.js?v=11', '/features.js?v=11', '/nav.js?v=11', '/sync.js?v=11', '/lake.svg', '/workstation.css?v=11']) {
     assert.ok(shell.includes(asset), asset);
   }
   assert.ok(shell.every(path => path.startsWith('/') && !path.startsWith('/api/')));

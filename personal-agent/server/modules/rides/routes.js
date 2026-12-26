@@ -6,6 +6,7 @@ export function routes(desk) {
     ['PUT', /^\/api\/rides\/settings$/, (_, body) => rides.saveSettings(body)],
     ['GET', /^\/api\/rides\/rules$/, () => rides.rules()],
     ['GET', /^\/api\/rides\/trips$/, () => rides.list()],
+    ['GET', /^\/api\/rides\/trips\/role\/(driver|passenger)$/, (role) => rides.list(role)],
     ['POST', /^\/api\/rides\/trips$/, (_, body) => rides.saveDraft(body), 201],
     ['GET', trip, (id) => rides.detail(id)],
     ['PUT', trip, (id, body) => rides.saveDraft(body, id)],
@@ -16,5 +17,7 @@ export function routes(desk) {
     ['POST', /^\/api\/rides\/trips\/([\w-]+)\/location-room$/, (id, body) => rides.room(id, body)],
     ['POST', /^\/api\/rides\/search$/, (_, body) => rides.search(body)],
     ['POST', /^\/api\/rides\/invites$/, (_, body) => rides.invite(body)],
+    ['POST', /^\/api\/rides\/requests\/search$/, (_, body) => rides.searchRequests(body)],
+    ['POST', /^\/api\/rides\/requests\/invites$/, (_, body) => rides.inviteRequest(body)],
   ];
 }

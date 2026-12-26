@@ -7,7 +7,7 @@ const format = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', mon
   hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 export const timeRange = (trip) => format.formatRange(trip.startsAt, trip.endsAt);
 
-export function RideForm({ rules, driver = false, trip, onSave, onCancel, searching, connected }) {
+export function RideForm({ rules, driver = false, request = false, trip, onSave, onCancel, searching, connected }) {
   const [form, setForm] = useState(() => {
     const times = spacetimeForm({ ...trip, timezone: rules.timezone });
     return {
@@ -23,8 +23,8 @@ export function RideForm({ rules, driver = false, trip, onSave, onCancel, search
   const limit = Math.floor(rules.taxiCentsPerKm * rules.shareBps / 10000);
   const total = Math.floor(distanceMeters * centsPerKm / 1000);
   function area(name, label) {
-    return <Field label={label}><select required={driver} {...bind(name)}>
-      <option value="">{driver ? '选择区域' : '杭州全市'}</option>
+    return <Field label={label}><select required={driver || request} {...bind(name)}>
+      <option value="">{driver || request ? '选择区域' : '杭州全市'}</option>
       {rules.areas.map(({ regionCode, label }) => <option key={regionCode} value={regionCode}>{label}</option>)}
     </select></Field>;
   }
@@ -34,23 +34,26 @@ export function RideForm({ rules, driver = false, trip, onSave, onCancel, search
       const { origin, destination, seatCount } = form;
       const { startsAt, endsAt } = spacetimeFromForm({ ...form, timezone: rules.timezone });
       await onSave(driver ? {
-        origin: { regionCode: origin }, destination: { regionCode: destination }, startsAt, endsAt,
+        role: 'driver', origin: { regionCode: origin }, destination: { regionCode: destination }, startsAt, endsAt,
         seatCount: Number(seatCount), distanceMeters, centsPerKm,
+      } : request ? {
+        role: 'passenger', origin: { regionCode: origin }, destination: { regionCode: destination }, startsAt, endsAt,
+        seatCount: Number(seatCount),
       } : { origin, destination, from: startsAt, to: endsAt, seatCount: Number(seatCount) });
     });
   }
   return (
     <form className="panel rides-card rides-form" onSubmit={submit}>
-      <h2>{driver ? <CarFront size={20} /> : <Route size={20} />}{driver ? (trip ? '编辑行程' : '提供顺路座位') : '找顺风车'}</h2>
-      <p>{driver ? '填写本人原定行程。池中只展示模糊区域，请勿填写门牌或联系方式。' : '选择出发和到达区域，也可以直接查找全市的顺路车辆。'}</p>
+      <h2>{driver ? <CarFront size={20} /> : <Route size={20} />}{driver ? (trip ? '编辑行程' : '我是司机 · 发布行程') : request ? (trip ? '编辑需求' : '我是乘客 · 发布需求') : '我是乘客 · 找车'}</h2>
+      <p>{driver ? '填写本人原定行程。池中只展示模糊区域，请勿填写门牌或联系方式。' : request ? '发布后司机可搜索到你的需求并邀请接单。池中只展示模糊区域，精确上下车点选定后交换。' : '选择出发和到达区域，也可以直接查找全市的顺路车辆。'}</p>
       <div className="rides-route">
         {area('origin', '出发地')}
         <button className="rides-swap" type="button" aria-label="交换起终点" onClick={() => setForm({ ...form, origin: form.destination, destination: form.origin })}><ArrowLeftRight size={16} /></button>
         {area('destination', '目的地')}
       </div>
       <div className="rides-fields">
-        <Field label="最早出发（北京时间）"><input type="datetime-local" required={driver} {...bind('startsAt')} /></Field>
-        <Field label="最晚出发（北京时间）"><input type="datetime-local" required={driver} {...bind('endsAt')} /></Field>
+        <Field label="最早出发（北京时间）"><input type="datetime-local" required={driver || request} {...bind('startsAt')} /></Field>
+        <Field label="最晚出发（北京时间）"><input type="datetime-local" required={driver || request} {...bind('endsAt')} /></Field>
         <Field label={driver ? '空余座位' : '同行人数'}><select {...bind('seatCount')}>
           {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n} {driver ? '座' : '人'}</option>)}
         </select></Field>
@@ -60,11 +63,11 @@ export function RideForm({ rules, driver = false, trip, onSave, onCancel, search
           <div className="rides-total" aria-live="polite">整组一口价<strong>{distanceMeters && form.rate !== '' ? yuan(total) : '待计算'}</strong></div>
         </>}
       </div>
-      {!driver && !connected && <p>请先<a href="#pool">连接共享池</a>，再搜索顺风车。</p>}
+      {!driver && !request && !connected && <p>请先<a href="#pool">连接共享池</a>，再搜索顺风车。</p>}
       <Notice {...feedback} />
       <div className="rides-actions">
-        <Button type="submit" icon={driver ? Save : Search} disabled={!driver && !connected} busy={busy || searching}>
-          {driver ? '保存草稿' : '查找顺风车'}
+        <Button type="submit" icon={driver || request ? Save : Search} disabled={!driver && !request && !connected} busy={busy || searching}>
+          {driver || request ? '保存草稿' : '查找顺风车'}
         </Button>
         {onCancel && <Button variant="quiet" onClick={onCancel}>取消编辑</Button>}
       </div>

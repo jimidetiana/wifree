@@ -1,10 +1,10 @@
 // Shell 缓存 v6：网络优先，离线回退缓存。
 // 注意：Cloudflare 会给 JS/CSS 加数小时浏览器缓存，资产 URL 带 ?v= 版本号绕开旧缓存；
 // 发新版时同步提升 index.html / import / 本文件的版本号。
-const cacheName = 'wifree-rides-shell-v6';
-const shell = ['/', '/index.html', '/styles.css?v=7', '/app.js?v=7', '/geo.js?v=7', '/location.js?v=7',
-  '/map.js?v=7', '/workstation.js?v=7', '/services.js?v=7', '/shop.js?v=7', '/features.js?v=7',
-  '/nav.js?v=7', '/workstation.css?v=7', '/lake.svg', '/manifest.webmanifest', '/icon-192.png',
+const cacheName = 'wifree-rides-shell-v11';
+const shell = ['/', '/index.html', '/styles.css?v=11', '/app.js?v=11', '/geo.js?v=11', '/location.js?v=11',
+  '/map.js?v=11', '/workstation.js?v=11', '/services.js?v=11', '/shop.js?v=11', '/features.js?v=11',
+  '/nav.js?v=11', '/sync.js?v=11', '/workstation.css?v=11', '/lake.svg', '/manifest.webmanifest', '/icon-192.png',
   '/icon-512.png', '/hangzhou.svg'];
 const shellPaths = new Set(shell.map(path => path.split('?')[0]));
 

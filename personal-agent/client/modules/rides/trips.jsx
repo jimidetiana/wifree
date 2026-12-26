@@ -34,7 +34,7 @@ function LocationRoom({ path }) {
   );
 }
 
-function TripCard({ trip, rules, reload, flash, connected, inbox, pool }) {
+function TripCard({ trip, rules, reload, flash, connected, inbox, pool, role = 'driver' }) {
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState(null);
   const { busy, perform, feedback } = useAction();
@@ -70,7 +70,7 @@ function TripCard({ trip, rules, reload, flash, connected, inbox, pool }) {
       inbox.markRead(result, 0);
     });
   }
-  if (editing) return <RideForm driver {...{ rules, trip }} onSave={save} onCancel={() => setEditing(false)} />;
+  if (editing) return <RideForm driver={role === 'driver'} request={role === 'passenger'} {...{ rules, trip }} onSave={save} onCancel={() => setEditing(false)} />;
   return (
     <article className="panel rides-card">
       <div className="rides-row">
@@ -78,26 +78,26 @@ function TripCard({ trip, rules, reload, flash, connected, inbox, pool }) {
         <Badge label={labels[trip.status]} tone={active ? 'green' : 'neutral'} />
       </div>
       <p><Clock3 size={15} /> {timeRange(trip)}</p>
-      <p><Users size={15} /> {trip.seatCount} 座 · {trip.distanceMeters / 1000} 公里 · {yuan(trip.centsPerKm)}/公里</p>
+      <p><Users size={15} /> {role === 'passenger' ? trip.seatCount + ' 人同行' : trip.seatCount + ' 座 · ' + (trip.distanceMeters / 1000) + ' 公里 · ' + yuan(trip.centsPerKm) + '/公里'}</p>
       <div className="rides-row">
-        <strong className="rides-price">{yuan(trip.amountCents)} / 组</strong>
+        <strong className="rides-price">{role === 'passenger' ? '等待司机接单' : yuan(trip.amountCents) + ' / 组'}</strong>
         {trip.rules && <small>杭州 {trip.ruleVersion} · 分摊上限 {yuan(trip.maxAmountCents)}</small>}
       </div>
       {draft && preview && <div className="rides-inset">
         <h3>池中将看到的内容</h3>
-        <strong>{preview.summary.title} · {yuan(preview.summary.price.amountCents)}/组</strong>
+        <strong>{preview.summary.title}{preview.summary.price ? ' · ' + yuan(preview.summary.price.amountCents) + '/组' : ''}</strong>
         <p>{timeRange(preview.summary.timeWindow)} · {preview.summary.summary}</p>
-        <p>地点按 1 公里网格模糊。当天已占用 {preview.daily.count}/{preview.rules.maxTripsPerDay} 次，分摊上限 {yuan(preview.maxAmountCents)}。发布后不可改价。</p>
+        <p>地点按 1 公里网格模糊。{preview.daily ? '当天已占用 ' + preview.daily.count + '/' + preview.rules.maxTripsPerDay + ' 次，分摊上限 ' + yuan(preview.maxAmountCents) + '。发布后不可改价。' : '精确上下车点选定后交换。'}</p>
         {!connected && <p>请先<a href="#pool">连接共享池</a>。</p>}
         <div className="rides-actions"><Button icon={Send} disabled={!connected || Boolean(busy)} onClick={() => mutate('POST', preview.confirmation)}>确认发布</Button></div>
       </div>}
       {active && !trip.poolActive && <p>池中摘要已关闭，请核对行程后完成或取消。</p>}
       {active && trip.poolActive && <>
         {!current && <p>请切回<a href="#pool">原发布池</a>查看邀请。</p>}
-        {current && !invites.length && <p>等待乘客邀请，选定后可绑定定位房间。</p>}
+        {current && !invites.length && <p>{role === 'passenger' ? '等待司机接单邀请，选定后可绑定定位房间。' : '等待乘客邀请，选定后可绑定定位房间。'}</p>}
         {!selected && invites.map((invite) => <div key={invite.id} className="rides-row">
           {invite.requester.name}
-          <Button variant="secondary" icon={Check} disabled={Boolean(busy)} onClick={() => accept(invite)}>选定乘客</Button>
+          <Button variant="secondary" icon={Check} disabled={Boolean(busy)} onClick={() => accept(invite)}>{role === 'passenger' ? '选定司机' : '选定乘客'}</Button>
         </div>)}
         {selected && <>
           <p>已选定 {selected.requester.name} · {selected.card?.contacts?.map((c) => c.value).join('、')}</p>
@@ -120,16 +120,17 @@ function TripCard({ trip, rules, reload, flash, connected, inbox, pool }) {
 }
 
 export function MyTrips(props) {
+  const role = props.role ?? 'driver';
   const [trips, setTrips] = useState(null);
   const { busy, perform, feedback } = useAction();
-  async function reload() { setTrips(await api('rides/trips')); }
+  async function reload() { setTrips(await api('rides/trips/role/' + role)); }
   useEffect(() => { void perform('load', reload); }, []);
   return (
     <section className="rides-stack">
-      <div className="rides-row"><h2>我的行程</h2><a className="rides-link" href="#rides/driver"><Plus size={16} /> 新建行程</a></div>
+      <div className="rides-row"><h2>{role === 'passenger' ? '我的需求' : '我的行程'}</h2><a className="rides-link" href={role === 'passenger' ? '#rides/request' : '#rides/driver'}><Plus size={16} /> {role === 'passenger' ? '发布需求' : '新建行程'}</a></div>
       <Notice {...feedback} />
       {busy && <p>正在读取行程…</p>}
-      {trips?.length === 0 && <p className="panel rides-card">暂无行程。新建行程后，可以在这里预览摘要并发布。</p>}
+      {trips?.length === 0 && <p className="panel rides-card">{role === 'passenger' ? '暂无需求。发布需求后，可以在这里预览摘要并发布，等待司机接单。' : '暂无行程。新建行程后，可以在这里预览摘要并发布。'}</p>}
       {trips?.map((trip) => <TripCard key={trip.id} trip={trip} reload={reload} {...props} />)}
     </section>
   );

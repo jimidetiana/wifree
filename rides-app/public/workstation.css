@@ -201,7 +201,7 @@ dialog.sheet h2 { font-size: 17px; margin-bottom: 8px; }
 #preferences button { width: 100%; }
 .rideForm { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
 .rideForm label { min-width: 0; color: var(--muted); font-size: 13px; }
-.rideForm input { display: block; width: 100%; min-width: 0; height: 44px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 11px; background: #f7faf9; color: var(--ink); font: inherit; }
+.rideForm input, .rideForm select { display: block; width: 100%; min-width: 0; height: 44px; margin-top: 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 11px; background: #f7faf9; color: var(--ink); font: inherit; }
 .rideForm > button, .rideForm > .hint, .rideForm > [role=status] { grid-column: 1 / -1; }
 .ridePublish { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 14px; }
 .ridePublish summary { color: var(--green); font-weight: 650; cursor: pointer; }
@@ -251,3 +251,8 @@ dialog.sheet h2 { font-size: 17px; margin-bottom: 8px; }
 .presetRow{display:flex;gap:8px;margin-bottom:10px}
 .presetRow button{flex:1;padding:10px;border:1px solid var(--line,#ddd);border-radius:10px;background:transparent;font:inherit}
 .presetRow button[aria-pressed="true"]{border-color:var(--accent,#2563eb);color:var(--accent,#2563eb);font-weight:600}
+
+.roleSwitch { display: flex; gap: 6px; padding: 4px; margin-bottom: 10px; background: #edf4eb; border-radius: 14px; }
+.roleSwitch button { flex: 1; border: 0; background: transparent; padding: 12px; border-radius: 10px; font-weight: 700; color: var(--muted); font: inherit; cursor: pointer; }
+.roleSwitch button.active { background: #fff; color: var(--green-dark, #14532d); box-shadow: 0 1px 4px rgb(0 0 0 / 12%); }
+.serviceSwitch { background: #eef2f7; }

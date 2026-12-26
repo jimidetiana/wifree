@@ -1,4 +1,4 @@
-import { stationConnected, stationRequest } from './services.js?v=7';
+import { stationConnected, stationRequest } from './services.js?v=11';
 
 const demoShop = {
   name: '湖畔小铺', enabled: true, intro: '杭州风味茶点和日常小物，欢迎到店自提。',
@@ -13,14 +13,28 @@ const demoShop = {
 const cents = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const money = value => value == null ? '未提供' : '¥' + (value / 100).toFixed(2);
 
-export async function loadShop(settings) {
+export function shopFromCache(cached) {
+  const shop = cached?.shop;
+  if (!shop || typeof shop.enabled !== 'boolean') return null;
+  const items = Array.isArray(cached.products) ? cached.products : [];
+  return { shop, items };
+}
+
+export async function loadShop(settings, cached) {
   if (!stationConnected(settings)) return demoShop;
-  const shop = await stationRequest(settings, 'GET', '/api/shop');
+  let shop, items;
+  try {
+    shop = await stationRequest(settings, 'GET', '/api/shop');
+    if (shop?.enabled) items = await stationRequest(settings, 'GET', '/api/personal/products');
+  } catch (error) {
+    const fallback = shopFromCache(cached); // 离线/工作站不可达时用同步缓存
+    if (!fallback) throw error;
+    ({ shop, items } = fallback);
+  }
   if (typeof shop?.enabled !== 'boolean' || (shop.enabled && typeof shop.name !== 'string')) {
     throw new Error('店铺资料格式不正确。');
   }
   if (!shop.enabled) return { ...shop, products: [] };
-  const items = await stationRequest(settings, 'GET', '/api/personal/products');
   if (!Array.isArray(items) || items.some(item => typeof item?.title !== 'string')) {
     throw new Error('商品列表格式不正确。');
   }
@@ -167,7 +181,7 @@ export function createShop(toast) {
     $('cartLines').replaceChildren();
     $('checkout').onclick = null;
   }
-  async function open(settings) {
+  async function open(settings, cached) {
     const station = stationConnected(settings) ? settings.station : '';
     if (source?.station === station) return;
     reset();
@@ -178,7 +192,7 @@ export function createShop(toast) {
     $('shopStatus').className = '';
     $('shopStatus').textContent = '正在读取店铺…';
     try {
-      const shop = await loadShop(settings);
+      const shop = await loadShop(settings, cached);
       if (source !== request) return;
       renderShop(shop, toast, settings);
       $('shopStatus').textContent = '';
@@ -188,7 +202,7 @@ export function createShop(toast) {
       $('shopStatus').className = 'notice';
       $('shopStatus').textContent = '店铺加载失败。' + error.message;
       $('retryShop').hidden = false;
-      $('retryShop').onclick = () => { source = undefined; open(settings); };
+      $('retryShop').onclick = () => { source = undefined; open(settings, cached); };
     }
   }
   return { open, reset };
