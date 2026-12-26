@@ -9,6 +9,7 @@ export const moduleTests = {
   'agent-inbox': ['tests/agent-contact.test.js'],
   assistant: ['tests/assistant-tools.test.js', 'tests/assistant-pool-intent.test.js'],
   shop: ['tests/shop.test.js', 'tests/geo-delivery.test.js'],
+  rides: ['tests/rides.test.js'],
   delivery: ['tests/geo-delivery.test.js', 'tests/geocode.test.js'],
   directory: ['tests/directory.test.js', 'tests/directory-workstation.test.js'],
   'dev-pages': ['tests/dev-pages.test.js'],

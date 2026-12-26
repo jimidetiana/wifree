@@ -33,6 +33,9 @@ export function createAssistantHost(deps, publish) {
     deletePersonal: (kind, id) => deps.deletePersonal(kind, id),
     setPersonalSolved: (kind, id, solved) => deps.setPersonalSolved(kind, id, solved),
     shop: () => deps.shop(),
+    rideTrips: () => deps.rides.list().slice(0, 50),
+    rideRules: () => deps.rides.rules(),
+    ridePreview: (id) => deps.rides.preview(id),
     saveShop: (input) => deps.saveShop(input),
     shopOrders: () => deps.shopOrders(),
     updateShopOrder: (id, input) => deps.updateShopOrder(id, input),
@@ -86,12 +89,14 @@ export function createAssistantHost(deps, publish) {
     }),
     poolManage: (args) => {
       const action = field(args.action, '操作', 20, { required: true });
+      const publicationId = field(args.publicationId, '发布编号', 64, { required: true });
+      if (deps.rides?.ownsPublication(publicationId)) throw new InputError('顺风车仅支持助手查询和预览，请在出行页操作。', 403);
       if (!['withdraw', 'complete', 'reopen', 'select', 'decline'].includes(action)) {
         throw new InputError('action 应为 withdraw、complete、reopen、select 或 decline。');
       }
       return deps.requirePoolPlugin().myPublications({
         action,
-        publicationId: field(args.publicationId, '发布编号', 64, { required: true }),
+        publicationId,
         ...(action === 'select' || action === 'decline'
           ? { inviteId: field(args.inviteId, '邀请编号', 64, { required: true }) } : {}),
       });

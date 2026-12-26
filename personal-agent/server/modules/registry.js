@@ -9,6 +9,7 @@ import { routes as agent_inbox } from './agent-inbox/routes.js';
 import { routes as reconcile } from './reconcile/routes.js';
 import { routes as pools } from './pools/routes.js';
 import { routes as shop } from './shop/routes.js';
+import { routes as rides } from './rides/routes.js';
 import { routes as delivery } from './delivery/routes.js';
 import { routes as dev_pages } from './dev-pages/routes.js';
 import { routes as profile } from './profile/routes.js';
@@ -29,6 +30,7 @@ export const moduleRoutes = [
   { name: 'reconcile', routes: reconcile },
   { name: 'pools', routes: pools },
   { name: 'shop', routes: shop },
+  { name: 'rides', routes: rides },
   { name: 'delivery', routes: delivery },
   { name: 'dev-pages', routes: dev_pages },
   { name: 'profile', routes: profile },

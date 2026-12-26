@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell, CircleAlert, CircleCheck, Clapperboard, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, Store, UserRound,
+  Bell, CarFront, CircleAlert, CircleCheck, Clapperboard, Database, Handshake, MessageCircle, Orbit, RefreshCw, Settings2, Store, UserRound,
 } from 'lucide-react';
 import { api } from './modules/core/index.js';
 import { AgentInboxPage } from './modules/agent-inbox/index.js';
@@ -15,12 +15,14 @@ import { ChatPage, RunDialog } from './modules/workspace/index.js';
 import { ShopStorefront } from './modules/shop/index.js';
 import { VideosPage } from './modules/videos/index.js';
 import { PairingPage } from './modules/pairing/index.js';
+import { RidesPage, RidesSettings, ridesTabs } from './modules/rides/index.js';
 
 const sections = [
   { id: 'chat', label: '对话', icon: MessageCircle },
   { id: 'personal', label: '我的', icon: UserRound },
   { id: 'shop', label: '店铺', icon: Store },
   { id: 'videos', label: '视频', icon: Clapperboard },
+  { id: 'rides', label: '出行', icon: CarFront },
   { id: 'pool', label: '池子', icon: Handshake },
   { id: 'settings', label: '设置', icon: Settings2 },
 ];
@@ -31,8 +33,9 @@ const settingsTabs = [
   { id: 'agent', label: '智能体收件箱' },
   { id: 'map', label: '地图服务' },
   { id: 'pairing', label: 'App 配对' },
+  { id: 'rides', label: '出行服务' },
 ];
-const sectionTabs = { personal: personalTabs, shop: shopTabs, pool: poolTabs, settings: settingsTabs };
+const sectionTabs = { personal: personalTabs, shop: shopTabs, rides: ridesTabs, pool: poolTabs, settings: settingsTabs };
 const legacyRoutes = {
   overview: 'chat', needs: 'personal/needs', skills: 'personal/abilities', services: 'personal/abilities',
   products: 'shop/products', exchange: 'pool', inbox: 'pool/messages',
@@ -64,7 +67,7 @@ function readHash() {
   return { section: 'chat', id: section === 'chat' && detail ? detail : null };
 }
 
-function Sidebar({ section, tab, unread }) {
+function Sidebar({ section, tab, unread, ridesEnabled }) {
   return (
     <aside className="sidebar">
       <a className="brand" href="#chat" aria-label="Agent Desk 对话">
@@ -72,7 +75,7 @@ function Sidebar({ section, tab, unread }) {
         <span>Agent Desk</span>
       </a>
       <nav className="side-navigation" aria-label="工作区">
-        {sections.map(({ id, label, icon: Icon }) => (
+        {sections.filter(({ id }) => id !== 'rides' || ridesEnabled).map(({ id, label, icon: Icon }) => (
           <div key={id} className="nav-entry">
             <a className={'nav-item' + (section === id ? ' active' : '')} href={'#' + id}
               aria-current={section === id ? 'page' : undefined}>
@@ -236,7 +239,7 @@ function WorkstationApp() {
     localStorage.setItem(desktopKey, String(enabled));
   }
 
-  const { section, tab, id } = route;
+  const { section, tab, id } = route.section === 'rides' && !state.ridesEnabled ? { section: 'chat' } : route;
   const agent = section === 'chat' ? state.agents.find((item) => item.id === id)
     ?? state.agents.find((item) => state.providers.some((provider) => provider.id === item.providerId))
     ?? state.agents[0] : undefined;
@@ -247,7 +250,7 @@ function WorkstationApp() {
 
   return (
     <div className="shell">
-      <Sidebar section={section} tab={tab} unread={unread} />
+      <Sidebar section={section} tab={tab} unread={unread} ridesEnabled={state.ridesEnabled} />
       <div className="main-shell">
         <Topbar section={section} connection={connection} />
         <main className="content">
@@ -261,6 +264,7 @@ function WorkstationApp() {
           {section === 'personal' && <PersonalPage key={tab} tab={tab} providers={state.providers} {...common} />}
           {section === 'shop' && <PersonalPage key={tab} tab={tab} section="shop" tabs={shopTabs} providers={state.providers} {...common} />}
           {section === 'videos' && <VideosPage flash={flash} />}
+          {section === 'rides' && <RidesPage tab={tab} pool={currentPool} connected={state.exchangeEnabled} inbox={inbox} {...common} />}
           {section === 'pool' && <ExchangePage tab={tab} inbox={inbox} unread={unread}
             state={state} refresh={refresh} flash={flash}>
             <InboxPage state={state} openRun={openRun} {...common} />
@@ -276,6 +280,7 @@ function WorkstationApp() {
             {tab === 'agent' && <AgentInboxPage {...common} />}
             {tab === 'map' && <GeocodeSettingsPage {...common} />}
             {tab === 'pairing' && <PairingPage flash={flash} />}
+            {tab === 'rides' && <RidesSettings enabled={Boolean(state.ridesEnabled)} {...common} />}
           </>}
         </main>
       </div>
