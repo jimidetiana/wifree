@@ -61,8 +61,9 @@ test('本地对话、我的池子、共享条目、店铺、下单和个人资�
   for (const text of ['演示模式', '消息仅在本机处理', '演示店铺', '演示下单', '不会提交订单或扣款', '移动端建设中']) {
     assert.ok(html.includes(text), text);
   }
-  for (const title of ['我的池子', '共享条目', '购物车', '小禾']) {
+  for (const title of ['我的池子', '共享条目', '购物车']) {
     assert.ok(html.includes(title + '<span class="badge demo">演示</span>'), title);
+  assert.ok(html.includes('id="identityName">小禾</span>'));
   }
 });
 
@@ -157,4 +158,14 @@ test('店铺读取网页同款接口，商品按分合计，打烊不读商品�
   assert.deepEqual((await loadShop({ station, key: 'secret-key-123' })).products, []);
   assert.equal(requests.length, 3);
   await assert.rejects(loadShop({ station, key: 'secret-key-123' }), /商品列表/);
+});
+
+test('出行区分司机乘客双角色入口与专业打车分开', () => {
+  for (const text of ['我是乘客', '我是司机', '乘客 · 找车', '发布需求，等司机接单', '司机 · 发布行程', '接单：搜索乘客需求', '专业打车']) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.match(client, /wifree\.rides\.role/);
+  assert.match(client, /\/api\/rides\/requests\/search/);
+  assert.match(client, /role: 'passenger'/);
+  assert.match(client, /role: 'driver'/);
 });

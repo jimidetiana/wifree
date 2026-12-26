@@ -9,9 +9,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css?v=7">
-  <link rel="stylesheet" href="/workstation.css?v=7">
-  <script type="module" src="/workstation.js?v=7"></script>
+  <link rel="stylesheet" href="/styles.css?v=11">
+  <link rel="stylesheet" href="/workstation.css?v=11">
+  <script type="module" src="/workstation.js?v=11"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -147,14 +147,37 @@
     <p id="offline" class="notice" hidden>网络已断开，实时位置不可用。请联网后重新开始共享。</p>
     <p id="notice" role="status" class="notice" hidden></p>
     <section class="card block" id="carpool">
-      <div class="sectionHead"><h2><svg><use href="#car"/></svg>顺风车</h2><span class="badge demo" id="ridesMode">演示</span></div>
-      <form id="rideSearch" class="rideForm"><label>出发地<input name="from" required placeholder="例如：西湖区"></label><label>到达地<input name="to" required placeholder="例如：滨江区"></label><label>日期<input name="date" type="date" required></label><button class="secondary">搜索行程</button></form>
-      <p id="ridesStatus" role="status"></p><button class="secondary" id="retryRides" hidden>重试</button><div id="rideResults"></div>
-      <details class="ridePublish"><summary>发布行程</summary><form id="ridePublishForm" class="rideForm">
-        <label>出发地<input name="from" required></label><label>到达地<input name="to" required></label><label>出发时间<input name="departureAt" type="datetime-local" required></label>
-        <label>座位数<input name="seats" type="number" min="1" max="7" value="1" required></label><label>分摊金额（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>预计里程（公里）<input name="distanceKm" type="number" min="0.1" step="0.1" required></label>
-        <p class="hint">杭州规则：每日合乘不超过 4 次；分摊不超过出租车运价 50%，仅计程约 ¥1.25/公里上限。</p><p id="ridePublishStatus" role="status"></p><button class="primary">提交行程</button>
-      </form></details><section class="entry"><strong>专业打车</strong><p>需营运资质，暂未开放。</p></section>
+      <div class="roleSwitch" role="tablist" aria-label="出行角色">
+        <button type="button" id="rolePassenger" role="tab">我是乘客</button>
+        <button type="button" id="roleDriver" role="tab">我是司机</button>
+      </div>
+      <div class="roleSwitch serviceSwitch" role="tablist" aria-label="出行服务">
+        <button type="button" id="serviceCarpool" role="tab">顺风车</button>
+        <button type="button" id="servicePro" role="tab">专业打车</button>
+      </div>
+      <div id="proPanel" hidden><section class="entry"><strong id="proTitle">专业打车</strong><p id="proText">需营运资质，暂未开放。</p></section></div>
+      <div id="passengerPanel">
+        <div class="sectionHead"><h2><svg><use href="#car"/></svg>乘客 · 找车</h2><span class="badge demo" id="ridesMode">演示</span></div>
+        <form id="rideSearch" class="rideForm"><label>出发地<select name="from"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>同行人数<input name="seats" type="number" min="1" max="6" value="1"></label><button class="secondary">搜索行程</button></form>
+        <p id="ridesStatus" role="status"></p><button class="secondary" id="retryRides" hidden>重试</button><div id="rideResults"></div>
+        <details class="ridePublish"><summary>发布需求，等司机接单</summary><form id="rideRequestForm" class="rideForm">
+          <label>出发地<select name="from" required><option value="">选择区域</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to" required><option value="">选择区域</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>出发时间<input name="departureAt" type="datetime-local" required></label>
+          <label>同行人数<input name="seats" type="number" min="1" max="6" value="1" required></label>
+          <p class="hint">发布到工作站后，在工作站「我的需求」预览并发布到池子，司机即可搜索接单。精确上下车点选定后交换。</p><p id="rideRequestStatus" role="status"></p><button class="primary">提交需求</button>
+        </form></details>
+      </div>
+      <div id="driverPanel" hidden>
+        <div class="sectionHead"><h2><svg><use href="#car"/></svg>司机 · 发布行程</h2></div>
+        <form id="ridePublishForm" class="rideForm">
+          <label>出发地<select name="from" required><option value="">选择区域</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to" required><option value="">选择区域</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>出发时间<input name="departureAt" type="datetime-local" required></label>
+          <label>空余座位<input name="seats" type="number" min="1" max="6" value="1" required></label><label>分摊金额（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>预计里程（公里）<input name="distanceKm" type="number" min="0.1" step="0.1" required></label>
+          <p class="hint">杭州规则：每日合乘不超过 4 次；分摊不超过出租车运价 50%，仅计程约 ¥1.25/公里上限。</p><p id="ridePublishStatus" role="status"></p><button class="primary">提交行程</button>
+        </form>
+        <details class="ridePublish" open><summary>接单：搜索乘客需求</summary>
+          <form id="requestSearch" class="rideForm"><label>出发地<select name="from"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><button class="secondary">搜索乘客需求</button></form>
+          <p id="requestStatus" role="status"></p><div id="requestResults"></div>
+        </details>
+      </div>
     </section>
     <section id="lobby" class="card">
       <div class="hero">
@@ -214,7 +237,12 @@
         <header><div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>我的</span></div></header>
         <section class="card block identity">
           <div class="avatar"><svg><use href="#user"/></svg></div>
-          <div><h2>小禾<span class="badge demo">演示</span></h2><p>杭州 · 社区志愿者</p></div>
+          <div><h2><span id="identityName">小禾</span><span class="badge demo" id="identityBadge">演示</span></h2><p id="identitySub">杭州 · 社区志愿者</p></div>
+        </section>
+        <section class="card block" id="syncCard">
+          <div class="sectionHead"><h2>数据同步</h2><button class="plain" id="syncNow" type="button"><svg><use href="#refresh"/></svg><span>立即同步</span></button></div>
+          <p id="syncStatus" role="status">尚未链接工作站，链接后自动同步全部数据到本机。</p>
+          <small class="hint" id="syncDetail">个人信息、记忆、需求、能力、店铺、视频、池子、对外主页等同步到手机缓存，离线可看；写操作回工作站执行。</small>
         </section>
         <div class="card block" id="profileLinks">
           <button data-detail="记忆"><svg><use href="#book"/></svg>记忆<svg><use href="#chevron"/></svg></button>

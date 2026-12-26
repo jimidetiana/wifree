@@ -3,3 +3,4 @@ import './rides.test.js';
 import './pwa.test.js';
 import './workstation.test.js';
 import './station-proxy.test.js';
+import './sync.test.js';

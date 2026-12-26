@@ -14,6 +14,7 @@ const files = {
   'shop.js': 'text/javascript; charset=utf-8',
   'features.js': 'text/javascript; charset=utf-8',
   'nav.js': 'text/javascript; charset=utf-8',
+  'sync.js': 'text/javascript; charset=utf-8',
   'geo.js': 'text/javascript; charset=utf-8',
   'location.js': 'text/javascript; charset=utf-8',
   'map.js': 'text/javascript; charset=utf-8',
@@ -95,10 +96,22 @@ async function proxyMap(url, res, key, securityCode) {
 // 密钥只在单次请求中透传，不落盘、不进日志、不回显。
 // 防滥用：必须带密钥、同源 POST、路径白名单、限流、封云元数据地址。
 const stationAllow = [
-  ['GET', /^\/api\/(state|shop|personal\/products|videos|videos\/platforms|public-page\/settings|pools|rides\/trips|rides\/rules|rides\/settings)$/],
+  // 全量同步读接口
+  ['GET', /^\/api\/(state|profile|memories|addresses|showcase|dev-pages|agent-inbox|shop|shop\/orders|videos|videos\/platforms|public-page\/settings|public-page\/conversations|pools|rides\/trips|rides\/trips\/role\/(driver|passenger)|rides\/rules|rides\/settings)$/],
+  ['GET', /^\/api\/personal\/(needs|skills|services|products)$/],
   ['GET', /^\/api\/runs\/[\w-]+$/],
-  ['POST', /^\/api\/(shop\/orders|rides\/search|rides\/trips|pairing\/redeem)$/],
+  // 写操作回工作站
+  ['POST', /^\/api\/(shop\/orders|rides\/search|rides\/trips|rides\/requests\/search|rides\/requests\/invites|rides\/invites|pairing\/redeem|memories)$/],
   ['POST', /^\/api\/agents\/[\w-]+\/run$/],
+  ['POST', /^\/api\/personal\/(needs|skills|services|products)$/],
+  ['POST', /^\/api\/public-page\/conversations\/[0-9a-f-]{36}\/(messages|takeover|mode|draft\/send|draft\/discard|close)$/],
+  ['PUT', /^\/api\/(profile|public-page\/settings)$/],
+  ['PUT', /^\/api\/memories\/[\w-]+$/],
+  ['PUT', /^\/api\/personal\/(needs|skills|services|products)\/[\w-]+$/],
+  ['PATCH', /^\/api\/shop\/orders\/[^/]+$/],
+  ['PATCH', /^\/api\/personal\/(needs|skills|services|products)\/[\w-]+\/solved$/],
+  ['DELETE', /^\/api\/memories\/[\w-]+$/],
+  ['DELETE', /^\/api\/personal\/(needs|skills|services|products)\/[\w-]+$/],
 ];
 const blockedHosts = /^(169\.254\.|100\.100\.100\.200$|metadata\.google\.internal$)/i;
 
@@ -125,8 +138,8 @@ async function proxyStation(body, res) {
   try {
     upstream = await fetch(base + pathname + (query ? '?' + query : ''), {
       method, redirect: 'error', signal: AbortSignal.timeout(20000),
-      headers: { ...(key ? { Authorization: 'Bearer ' + key } : {}), ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
-      body: method === 'POST' ? JSON.stringify(payload ?? {}) : undefined,
+      headers: { ...(key ? { Authorization: 'Bearer ' + key } : {}), ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}) },
+      body: method !== 'GET' ? JSON.stringify(payload ?? {}) : undefined,
     });
   } catch { fail(502, '无法连接工作站，请检查网址和网络'); }
   let data;

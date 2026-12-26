@@ -1,7 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { checkDailyLimit, hangzhouRules } from './rules.js';
-import { areas, normalizeTrip, rideSummary, routeTitle, searchRides } from './publications.js';
+import { areas, normalizeRequest, normalizeTrip, requestSummary, rideSummary, routeTitle, searchRequests, searchRides } from './publications.js';
 
 // 本地独立 kind，通用个人条目接口不接受它。对外只使用 v2 services。
 const kind = 'rides';
@@ -46,7 +46,10 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     const item = id ? get(id) : null;
     if (item) requireStatus(item, 'draft');
     const now = clock();
-    const details = normalizeTrip(input, hangzhouRules(env), now);
+    if (item && input.role == null) input = { ...input, role: item.details.role ?? 'driver' };
+    const details = input.role === 'passenger'
+      ? normalizeRequest(input, hangzhouRules(env), now)
+      : normalizeTrip(input, hangzhouRules(env), now);
     if (item) return view(update(item, 'draft', details));
     return view(store.insertPersonal({
       id: randomUUID(), kind, category: 'travel.carpool', title: routeTitle(details), description: '',
@@ -58,8 +61,14 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     requireStatus(item, 'draft');
     const rules = hangzhouRules(env);
     const now = clock();
+    if (item.details.role === 'passenger') {
+      const trip = normalizeRequest(item.details, rules, now);
+      const details = { ...trip, rules, ruleVersion: rules.version, travelRef: randomUUID() };
+      return { details, daily: null, summary: requestSummary(details, rules, now) };
+    }
     const trip = normalizeTrip(item.details, rules, now);
-    const daily = checkDailyLimit(store.personalItems(kind).map((row) => view(row)), trip.startsAt, rules);
+    const daily = checkDailyLimit(store.personalItems(kind).filter((row) => row.details.role !== 'passenger')
+      .map((row) => view(row)), trip.startsAt, rules);
     const details = { ...trip, rules, ruleVersion: rules.version, travelRef: randomUUID() };
     return { details, daily, summary: rideSummary(details, rules, now) };
   }
@@ -169,6 +178,27 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     return { created, inviteId: invite.id, status: invite.status };
   }
 
+  async function searchPassengerRequests(filters) {
+    requireEnabled();
+    const poolId = currentPoolId();
+    const result = await searchRequests(pool(poolId).plugin, filters, clock());
+    return { ...result, poolId };
+  }
+
+  async function inviteRequest({ publicationId, poolId, seatCount, cursor, origin, destination, from, to }) {
+    requireEnabled();
+    if (poolId !== currentPoolId()) throw new InputError('当前池已切换，请重新搜索。', 409);
+    const { plugin } = pool(poolId);
+    const result = await searchRequests(plugin, { seatCount: seatCount ?? 6, cursor, origin, destination, from, to }, clock());
+    const request = result.items.find((entry) => entry.publicationId === publicationId);
+    if (!request) throw new InputError('乘客需求已变化，请重新搜索。', 409);
+    const contact = contacts().find((entry) => ['email', 'agent'].includes(entry.type));
+    if (!contact) throw new InputError('请先在「我的」填写联系邮箱或启用智能体地址。');
+    const { invite, created } = await plugin.invite({ publicationId, replyChannel: null,
+      card: { name: '顺风车司机（可载 ' + (seatCount ?? request.seatCount) + ' 人）', profileUrl: null, contacts: [contact] } });
+    return { created, inviteId: invite.id, status: invite.status };
+  }
+
   async function room(id, { locationRoomId }) {
     requireEnabled();
     const item = get(id);
@@ -201,7 +231,12 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     settings, saveSettings: serial(saveSettings),
     ownsPublication(id) { return store.findPersonalPublication(id, currentPoolId())?.kind === kind; },
     rules() { requireEnabled(); return { ...hangzhouRules(env), areas }; },
-    list() { requireEnabled(); return store.personalItems(kind).map((item) => view(item)); },
+    list(role) {
+      requireEnabled();
+      return store.personalItems(kind)
+        .filter((item) => !role || (item.details.role ?? 'driver') === role)
+        .map((item) => view(item));
+    },
     detail(id) { requireEnabled(); return view(get(id), true); },
     saveDraft,
     remove(id) {
@@ -214,10 +249,10 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
       requireEnabled();
       const item = get(id);
       const { daily, summary, details } = prepare(item);
-      return { daily, summary, rules: details.rules, maxAmountCents: details.maxAmountCents,
+      return { daily, summary, rules: details.rules, maxAmountCents: details.maxAmountCents ?? null,
         confirmation: { updatedAt: item.updatedAt, ruleVersion: details.ruleVersion, poolId: currentPoolId() } };
     },
-    publish: serial(publish), search, invite: serial(invite), room: serial(room),
+    publish: serial(publish), search, invite: serial(invite), searchRequests: searchPassengerRequests, inviteRequest: serial(inviteRequest), room: serial(room),
     transition: serial((id, status) => {
       requireEnabled();
       if (!['cancelled', 'completed'].includes(status)) throw new InputError('请选择取消或完成行程。');
