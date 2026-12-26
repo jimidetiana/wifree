@@ -4,3 +4,5 @@ import './pwa.test.js';
 import './workstation.test.js';
 import './station-proxy.test.js';
 import './sync.test.js';
+import './nav.test.js';
+import './origin.test.js';

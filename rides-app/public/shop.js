@@ -1,4 +1,4 @@
-import { stationConnected, stationRequest } from './services.js?v=11';
+import { stationConnected, stationRequest } from './services.js?v=12';
 
 const demoShop = {
   name: '湖畔小铺', enabled: true, intro: '杭州风味茶点和日常小物，欢迎到店自提。',

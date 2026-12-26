@@ -67,7 +67,45 @@ function readHash() {
   return { section: 'chat', id: section === 'chat' && detail ? detail : null };
 }
 
-function Sidebar({ section, tab, unread, ridesEnabled }) {
+const entryRoleKey = 'wifree.rides.role';
+const entryChosenKey = 'wifree.entry.roleChosen';
+function savedEntryRole() {
+  try { return localStorage.getItem(entryRoleKey) === 'driver' ? 'driver' : 'passenger'; } catch { return 'passenger'; }
+}
+function entryRoleChosen() {
+  try { return localStorage.getItem(entryChosenKey) === '1'; } catch { return true; }
+}
+
+function EntryRoleDialog({ open, onChoose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+  }, [open ]);
+  if (!open) return null;
+  return (
+    <dialog ref={ref} className="dialog entry-role-dialog" aria-labelledby="entry-role-title"
+      onCancel={(event) => { event.preventDefault(); onChoose('passenger'); }}>
+      <div className="dialog-heading"><div>
+        <h2 id="entry-role-title">你主要以什么身份出行？</h2>
+        <p>选好后出行页与导航会按这个角色呈现，之后在「设置 → 出行服务」随时能切换。</p>
+      </div></div>
+      <div className="dialog-body entry-role-body">
+        <button type="button" className="entry-role-card" onClick={() => onChoose('passenger')}>
+          <UserRound size={26} /><strong>我是乘客</strong><span>找顺风车、发布出行需求，等司机接单</span>
+        </button>
+        <button type="button" className="entry-role-card" onClick={() => onChoose('driver')}>
+          <CarFront size={26} /><strong>我是司机</strong><span>发布顺路行程、搜索乘客需求接单</span>
+        </button>
+        <button type="button" className="entry-role-skip" onClick={() => onChoose('passenger')}>先跳过，默认乘客</button>
+      </div>
+    </dialog>
+  );
+}
+
+function Sidebar({ section, tab, unread, ridesEnabled, rideRole }) {
   return (
     <aside className="sidebar">
       <a className="brand" href="#chat" aria-label="Agent Desk 对话">
@@ -79,7 +117,7 @@ function Sidebar({ section, tab, unread, ridesEnabled }) {
           <div key={id} className="nav-entry">
             <a className={'nav-item' + (section === id ? ' active' : '')} href={'#' + id}
               aria-current={section === id ? 'page' : undefined}>
-              <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
+              <Icon size={19} strokeWidth={1.8} /><span>{id === 'rides' ? label + ' · ' + (rideRole === 'driver' ? '司机' : '乘客') : label}</span>
               {id === 'pool' && <UnreadCount count={unread} />}
             </a>
             {sectionTabs[id] && id !== 'pool' && id !== 'settings' && section === id && (
@@ -121,6 +159,16 @@ function WorkstationApp() {
   const inbox = useExchangeInbox(state.exchangeEnabled, state.currentPoolId, currentPool?.updatedAt ?? null);
   const [connection, setConnection] = useState('connecting');
   const [modal, setModal] = useState(null);
+  const [rideRole, setRideRole] = useState(savedEntryRole);
+  const [entryOpen, setEntryOpen] = useState(() => !entryRoleChosen());
+  function chooseEntryRole(role) {
+    setRideRole(role);
+    setEntryOpen(false);
+    try {
+      localStorage.setItem(entryRoleKey, role);
+      localStorage.setItem(entryChosenKey, '1');
+    } catch { /* 隐私模式 */ }
+  }
   const [toast, setToast] = useState(null);
   const [desktop, setDesktop] = useState(() => 'Notification' in window
     && Notification.permission === 'granted' && localStorage.getItem(desktopKey) === 'true');
@@ -250,7 +298,7 @@ function WorkstationApp() {
 
   return (
     <div className="shell">
-      <Sidebar section={section} tab={tab} unread={unread} ridesEnabled={state.ridesEnabled} />
+      <Sidebar section={section} tab={tab} unread={unread} ridesEnabled={state.ridesEnabled} rideRole={rideRole} />
       <div className="main-shell">
         <Topbar section={section} connection={connection} />
         <main className="content">
@@ -280,7 +328,7 @@ function WorkstationApp() {
             {tab === 'agent' && <AgentInboxPage {...common} />}
             {tab === 'map' && <GeocodeSettingsPage {...common} />}
             {tab === 'pairing' && <PairingPage flash={flash} />}
-            {tab === 'rides' && <RidesSettings enabled={Boolean(state.ridesEnabled)} {...common} />}
+            {tab === 'rides' && <RidesSettings enabled={Boolean(state.ridesEnabled)} role={rideRole} onRole={chooseEntryRole} {...common} />}
           </>}
         </main>
       </div>
@@ -291,6 +339,7 @@ function WorkstationApp() {
       {modal?.kind === 'delete' && <DeleteEditor {...editorProps} kind={modal.resource} />}
       {modal?.kind === 'run' && <RunDialog id={modal.id} onClose={onClose} />}
       {modal?.kind === 'publication' && <PublicationStatusDialog publicationId={modal.id} onClose={onClose} />}
+      <EntryRoleDialog open={entryOpen} onChoose={chooseEntryRole} />
       {toast && <div className={'toast' + (toast.error ? ' toast-error' : '')} role="status"><ToastIcon size={19} /><span>{toast.message}</span></div>}
     </div>
   );

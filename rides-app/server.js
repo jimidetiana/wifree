@@ -15,6 +15,7 @@ const files = {
   'features.js': 'text/javascript; charset=utf-8',
   'nav.js': 'text/javascript; charset=utf-8',
   'sync.js': 'text/javascript; charset=utf-8',
+  'origin.js': 'text/javascript; charset=utf-8',
   'geo.js': 'text/javascript; charset=utf-8',
   'location.js': 'text/javascript; charset=utf-8',
   'map.js': 'text/javascript; charset=utf-8',

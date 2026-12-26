@@ -169,3 +169,14 @@ test('出行区分司机乘客双角色入口与专业打车分开', () => {
   assert.match(client, /role: 'passenger'/);
   assert.match(client, /role: 'driver'/);
 });
+
+test('入口先区分乘客司机，可跳过默认乘客，我的可切换', () => {
+  for (const text of ['你主要以什么身份出行？', 'entryPassenger', 'entryDriver', '先跳过，默认乘客', 'mineRolePassenger', 'mineRoleDriver', '出行角色']) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.match(client, /wifree\.entry\.roleChosen/);
+  assert.match(client, /entryRole.*showModal/);
+  assert.match(client, /chooseEntryRole\('passenger'\)/);
+  assert.match(client, /司机模式/);
+  assert.match(client, /乘客模式/);
+});

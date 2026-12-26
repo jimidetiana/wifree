@@ -256,3 +256,24 @@ dialog.sheet h2 { font-size: 17px; margin-bottom: 8px; }
 .roleSwitch button { flex: 1; border: 0; background: transparent; padding: 12px; border-radius: 10px; font-weight: 700; color: var(--muted); font: inherit; cursor: pointer; }
 .roleSwitch button.active { background: #fff; color: var(--green-dark, #14532d); box-shadow: 0 1px 4px rgb(0 0 0 / 12%); }
 .serviceSwitch { background: #eef2f7; }
+
+#entryRole { width: min(430px, 92%); }
+#entryRole h2 { font-size: 20px; margin: 14px 0 6px; }
+.entryRoles { display: grid; gap: 10px; margin-top: 16px; }
+.entryRoleCard { display: grid; justify-items: start; gap: 4px; text-align: left; padding: 16px; border: 1.5px solid var(--line, #d8e2dc); border-radius: 16px; background: #fff; font: inherit; cursor: pointer; }
+.entryRoleCard svg { width: 28px; height: 28px; }
+.entryRoleCard strong { font-size: 17px; }
+.entryRoleCard span { color: var(--muted); font-size: 13px; }
+.entryRoleCard:active { border-color: var(--green-dark, #14532d); background: #edf4eb; }
+.entrySkip { display: block; margin: 14px auto 0; }
+#roleCard .roleSwitch { margin: 10px 0 0; }
+
+.originBar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 8px; background: #edf4eb; border-radius: 12px; font-size: 14px; }
+.originBar svg { width: 18px; height: 18px; flex: none; }
+.originBar span { flex: 1; }
+.endpointPicker { display: grid; gap: 6px; margin-top: 6px; }
+.endpointPicker .row { display: flex; gap: 6px; }
+.endpointPicker input { flex: 1; min-width: 0; }
+.poiResults { display: grid; gap: 4px; }
+.poiResults button { text-align: left; padding: 9px 11px; border: 1px solid var(--line, #d8e2dc); border-radius: 10px; background: #fff; font: inherit; cursor: pointer; }
+.poiResults small { display: block; color: var(--muted); }

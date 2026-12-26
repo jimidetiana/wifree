@@ -33,6 +33,16 @@ function area(input, role) {
     longitude: point.lng, precisionMeters: 1000, radiusKm: 5 }), crs: 'wgs84' };
 }
 
+// 精确地址只存个人端草稿，选定后交换；池摘要只用 area() 的区县模糊位置，永不带这里。
+function exact(input) {
+  const addressText = typeof input?.addressText === 'string' ? input.addressText.trim().slice(0, 200) : '';
+  const hasPoint = input?.lat != null || input?.lng != null;
+  if (!addressText && !hasPoint) return null;
+  if (hasPoint && !input.crs) throw new InputError('坐标必须注明 crs（wgs84 或 gcj02）。');
+  const point = hasPoint ? pointToWgs84(input) : null;
+  return { addressText, ...(point ? { lat: point.lat, lng: point.lng, crs: 'wgs84' } : {}) };
+}
+
 function seats(value) {
   if (!Number.isSafeInteger(value) || value < 1 || value > 6) throw new InputError('座位数应为 1 到 6 的整数。');
   return value;
@@ -55,6 +65,7 @@ export function normalizeTrip(input, rules, now) {
   }
   return {
     service: 'carpool', role: 'driver', origin: area(input.origin, 'origin'), destination: area(input.destination, 'destination'),
+    exactOrigin: exact(input.origin) ?? exact(input.exactOrigin), exactDestination: exact(input.destination) ?? exact(input.exactDestination),
     startsAt, endsAt, seatCount: seats(input.seatCount), distanceMeters, centsPerKm, ...calculateShare(input, rules),
   };
 }
@@ -76,7 +87,8 @@ export function normalizeRequest(input, rules, now) {
   if (endsAt - startsAt >= 86400000) throw new InputError('请填写具体出行需求，不能全天待命。');
   return {
     service: 'carpool', role: 'passenger', origin: area(input.origin, 'origin'),
-    destination: area(input.destination, 'destination'), startsAt, endsAt, seatCount: seats(input.seatCount),
+    destination: area(input.destination, 'destination'), exactOrigin: exact(input.origin) ?? exact(input.exactOrigin), exactDestination: exact(input.destination) ?? exact(input.exactDestination),
+    startsAt, endsAt, seatCount: seats(input.seatCount),
   };
 }
 

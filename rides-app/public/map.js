@@ -1,4 +1,4 @@
-import { wgs84ToGcj02 } from './geo.js?v=11';
+import { wgs84ToGcj02 } from './geo.js?v=12';
 
 function coordinates({ lat, lng }) {
   const point = wgs84ToGcj02(lat, lng);
@@ -103,4 +103,45 @@ export function createMapView(container, note) {
       if (config?.amapEnabled) note.textContent = '进入房间后将使用高德地图显示位置和轨迹';
     },
   };
+}
+
+// 地址搜索/逆地理/地图选点共用同一高德 JS SDK（安全密钥服务端代理）。
+let sdkPromise;
+export function loadAmap() {
+  sdkPromise ??= fetch('/api/config', { cache: 'no-store' }).then(r => r.json()).then(config => {
+    if (!config.amapEnabled) throw new Error('未配置高德地图');
+    return loadSdk(config);
+  });
+  return sdkPromise;
+}
+function plugin(sdk, name) {
+  return new Promise((resolve, reject) => sdk.plugin(name, () => resolve(), reject));
+}
+// WGS84 坐标 -> 地址+区县（高德需 GCJ-02）
+export async function reverseGeocode(lat, lng) {
+  const sdk = await loadAmap();
+  await plugin(sdk, 'AMap.Geocoder');
+  const point = wgs84ToGcj02(lat, lng);
+  return new Promise((resolve, reject) => {
+    new sdk.Geocoder({ city: '杭州' }).getAddress([point.lng, point.lat], (status, result) => {
+      const info = result?.regeocode;
+      if (status !== 'complete' || !info) return reject(new Error('逆地理编码失败'));
+      resolve({ address: info.formattedAddress || '', component: info.addressComponent || {} });
+    });
+  });
+}
+// 高德 POI 搜索（杭州范围内）
+export async function searchPoi(keyword) {
+  const sdk = await loadAmap();
+  await plugin(sdk, 'AMap.PlaceSearch');
+  return new Promise((resolve, reject) => {
+    new sdk.PlaceSearch({ city: '杭州', citylimit: true, pageSize: 8 }).search(keyword, (status, result) => {
+      if (status !== 'complete') return reject(new Error('地址搜索失败'));
+      const pois = result?.poiList?.pois || [];
+      resolve(pois.filter(p => p.location).map(p => ({
+        name: p.name, address: [p.pname, p.cityname, p.adname, p.address].filter(Boolean).join(''),
+        districtName: p.adname || '', lat: p.location.lat, lng: p.location.lng, crs: 'gcj02',
+      })));
+    });
+  });
 }
