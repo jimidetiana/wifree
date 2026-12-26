@@ -64,8 +64,9 @@ export function DriverQualification({ flash }) {
         <h2><ShieldCheck size={19} /> 司机资质认证</h2>
         <p>顺风车司机需驾驶证、行驶证、保险与车辆信息全部通过；专业打车另需网约车驾驶员证与车辆运输证。
           证件加密存个人端，池摘要不含证件信息。过期自动下线，不能发布行程或接单。</p>
-        <p><strong>{data.proReady ? '专业打车资质已通过' : data.carpoolReady ? '顺风车资质已通过（专业打车证件未齐）' : '尚未通过'}</strong>
-          {!data.carpoolReady && <> · 缺：{data.missing.join('、')}</>}</p>
+        <p><strong>{data.proReady ? '专业打车个人证件已通过' : data.carpoolReady ? '顺风车资质已通过' : '顺风车资质尚未通过'}</strong></p>
+        {!data.carpoolReady && <p>顺风车缺：{(data.missingCarpool ?? data.missing).join('、')}。在此页录入车辆、驾驶证、行驶证、保险并提交审核。</p>}
+        {!data.proReady && <p>专业打车另缺：{(data.missingPro ?? []).join('、') || '无'}。{data.platformQualification}</p>}
         <Notice {...feedback} />
       </section>
       <section className="panel rides-card">

@@ -51,6 +51,7 @@ export function RidesSettings({ enabled, refresh, navigate, role = 'passenger', 
       <Notice {...feedback} />
       <div className="rides-actions">
         {enabled && <Button icon={ArrowRight} onClick={() => navigate('rides')}>进入出行</Button>}
+        {enabled && <Button variant="secondary" icon={ShieldCheck} onClick={() => navigate('rides/qualification')}>司机信息录入（车辆/证件/保险）</Button>}
         {!enabled && feedback && <Button variant="secondary" disabled={Boolean(busy)} onClick={() => change(false)}>重试撤回</Button>}
       </div>
     </section>
@@ -58,23 +59,16 @@ export function RidesSettings({ enabled, refresh, navigate, role = 'passenger', 
 }
 
 function RulePanel({ rules, role }) {
-  const rate = Math.floor(rules.taxiCentsPerKm * rules.shareBps / 10000);
   return (
     <aside className="rides-stack">
       <section className="panel rides-card rides-rules">
-        <h2><ShieldCheck size={19} /> 杭州合乘规则</h2>
-        <div className="rides-limits">
-          <div><strong>{rules.maxTripsPerDay}</strong> 次 / 日<p>每日合乘上限</p></div>
-          <div><strong>{yuan(rate)}</strong> / 公里<p>整组分摊上限</p></div>
-        </div>
-        <p>仅按里程计费，不计时。每公里最多分摊巡游出租车运价的 {rules.shareBps / 100}%。当前基准为 {yuan(rules.taxiCentsPerKm)}/公里。</p>
-        <p>{rules.configuredFare ? '使用工作站配置的基准，请核对行程所在区域的适用运价。' : '默认参考杭州市区运价。临安、桐庐、淳安和建德未配置当地运价时只开放免费同行。'}</p>
-        <p>按杭州最早出发日计数。发布占用一次，取消释放，完成仍计次。其他平台的次数请自行合并核对。</p>
-        <small>{rules.version} · {rules.effectiveFrom} 起生效</small>
+        <h2><ShieldCheck size={19} /> 地区规则提示</h2>
+        <p>{rules.notice || '地区规则仅作提示，本站不拦截；价格自由定整组一口价。'}</p>
+        <small>{rules.version}</small>
       </section>
       <section className="panel rides-card">
         <h2><CarFront size={19} /> 专业打车 · {role === 'driver' ? '司机端' : '乘客端'}</h2>
-        <p>{role === 'driver' ? '需网约车驾驶员证与车辆运输证，在「司机资质」提交审核。' : '需营运资质平台运营，暂未开放叫车。'}</p>
+        <p>{role === 'driver' ? '顺风车需驾驶证/行驶证/保险/车辆；专业另需网约车驾驶员证+车辆运输证，且平台需经营资质。在「司机资质」录入。' : '需平台营运资质运营，暂未开放叫车。'}</p>
       </section>
     </aside>
   );

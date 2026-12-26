@@ -1,6 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { InputError, uuidPattern } from '@wifree/shared/validation.js';
-import { checkDailyLimit, hangzhouRules } from './rules.js';
+import { hangzhouRules } from './rules.js';
 import { normalizeQualification, qualificationView, reviewQualification } from './qualification.js';
 import { areas, normalizeRequest, normalizeTrip, requestSummary, rideSummary, routeTitle, searchRequests, searchRides } from './publications.js';
 
@@ -68,10 +68,8 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
       return { details, daily: null, summary: requestSummary(details, rules, now) };
     }
     const trip = normalizeTrip(item.details, rules, now);
-    const daily = checkDailyLimit(store.personalItems(kind).filter((row) => row.details.role !== 'passenger')
-      .map((row) => view(row)), trip.startsAt, rules);
     const details = { ...trip, rules, ruleVersion: rules.version, travelRef: randomUUID() };
-    return { details, daily, summary: rideSummary(details, rules, now) };
+    return { details, daily: null, summary: rideSummary(details, rules, now) };
   }
 
   function bind(item, publicationId) {
@@ -97,7 +95,7 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     if (item.status === 'published') return view(item);
     const poolId = currentPoolId();
     const { plugin, url } = pool(poolId);
-    // 单个 SQLite 事务预占当日名额。网络调用期间不持有数据库写锁。
+    // 单个 SQLite 事务落发布中状态。网络调用期间不持有数据库写锁。
     const { pending, summary } = store.transaction(() => {
       const current = get(id);
       const { details, summary } = prepare(current);
@@ -234,7 +232,8 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
   function requireDriverQualified() {
     const view = qualificationView(loadQualification(), clock());
     if (!view.carpoolReady) {
-      throw new InputError('司机资质未通过，不能发布行程或接单。缺：' + view.missing.join('、') + '。请在出行「司机资质」补齐并等待审核。', 403);
+      throw new InputError('顺风车司机资质未通过，不能发布行程或接单。缺：' + view.missingCarpool.join('、')
+        + '。请到「我的 → 司机信息」或出行司机面板「司机资质认证」录入车辆/驾驶证/行驶证/保险并等待审核。', 403);
     }
     return view;
   }
@@ -281,6 +280,47 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     reviewQualification(input) {
       requireEnabled();
       return saveQualification(reviewQualification(loadQualification(), input, clock()));
+    },
+    // 助手代填：把口语要素整理成表单卡片；要素齐全先建草稿，缺项留给弹窗补。
+    formDraft(input = {}) {
+      requireEnabled();
+      const role = input.role === 'passenger' ? 'passenger' : 'driver';
+      const districtOf = (value, text) => {
+        const found = areas.find((a) => a.regionCode === String(value ?? '')
+          || (text && String(text).includes(a.label.replace(/[区县市]$/u, ''))));
+        return found ?? null;
+      };
+      const endpoint = (raw, text) => {
+        const obj = raw && typeof raw === 'object' ? raw : {};
+        const addressText = String(obj.addressText ?? text ?? '').trim().slice(0, 200);
+        const district = districtOf(obj.regionCode, addressText);
+        return { regionCode: district?.regionCode ?? '', districtLabel: district?.label ?? '',
+          addressText, ...(obj.lat != null && obj.lng != null ? { lat: obj.lat, lng: obj.lng, crs: obj.crs ?? 'gcj02' } : {}) };
+      };
+      const origin = endpoint(input.origin, input.originText);
+      const destination = endpoint(input.destination, input.destinationText);
+      const startsAt = Number.isFinite(input.startsAt) ? input.startsAt
+        : (input.startsAtText ? Date.parse(String(input.startsAtText).replace(' ', 'T') + (String(input.startsAtText).includes('+') ? '' : '+08:00')) : NaN);
+      const seatCount = Number.isInteger(input.seatCount) ? input.seatCount : (role === 'driver' ? 3 : 1);
+      const distanceMeters = Number.isInteger(input.distanceMeters) ? input.distanceMeters
+        : (Number(input.distanceKm) > 0 ? Math.round(Number(input.distanceKm) * 1000) : null);
+      const amountCents = Number.isInteger(input.amountCents) ? input.amountCents
+        : (Number(input.amountYuan) >= 0 && input.amountYuan != null ? Math.round(Number(input.amountYuan) * 100)
+        : (distanceMeters && Number.isInteger(input.centsPerKm) ? Math.floor(distanceMeters * input.centsPerKm / 1000) : null));
+      const fields = { role, origin, destination, startsAt: Number.isFinite(startsAt) ? startsAt : null,
+        endsAt: Number.isFinite(startsAt) ? startsAt + 3600000 : null, seatCount, distanceMeters, amountCents };
+      const missing = [];
+      if (!origin.regionCode) missing.push('出发区域');
+      if (!destination.regionCode) missing.push('到达区域');
+      if (!fields.startsAt || fields.startsAt < clock()) missing.push('出发时间');
+      if (role === 'driver' && amountCents == null) missing.push('一口价');
+      let draft = null;
+      if (!missing.length) {
+        try { draft = saveDraft({ role, origin, destination, startsAt: fields.startsAt, endsAt: fields.endsAt,
+          seatCount, distanceMeters, amountCents: amountCents ?? 0 }); } catch { draft = null; }
+      }
+      return { formCard: { type: 'ride-form', draftId: draft?.id ?? null, fields, missing },
+        message: '已代填顺风车表单，弹窗核对后一键发布。' + (missing.length ? '还缺：' + missing.join('、') + '，请在弹窗补齐。' : '') };
     },
     publish: serial(publish), search, invite: serial(invite), searchRequests: searchPassengerRequests, inviteRequest: serial(inviteRequest), room: serial(room),
     transition: serial((id, status) => {

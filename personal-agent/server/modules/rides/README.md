@@ -1,10 +1,10 @@
 # 杭州顺风车试点
 
-在「设置 → 出行服务」开启，默认关闭。一个工作站按一个司机计次。出发日以最早出发时刻在 Asia/Shanghai 的日期为准，跨日时间窗只计一次。发布中、已发布和已完成合计每日最多 4 次，取消释放额度。跨平台次数、实际里程及驾驶人身份无法由本机核验。
+在「设置 → 出行服务」开启，默认关闭。没有每日次数限制，不按里程计价。
 
-## 运价和版本
+## 价格和地区提示
 
-规则在 rules.js。v1 从 2026-12-25 起用于试点。默认市区巡游出租车基准为 250 分/公里，整组分摊不超过 125 分/公里。临安、桐庐、淳安和建德默认只支持免费同行。部署方核对适用区域后可设置 WIFREE_RIDES_TAXI_CENTS_PER_KM（整数分/公里，工作站全局生效）。显式配置会在版本号后附加基准值。修改其他规则时应更新 version 和 effectiveFrom。发布持久化规则快照及固定金额，之后不按新配置重算。
+规则在 rules.js。价格由司机自由定整组一口价（amountCents，分），里程可选仅作参考。杭州地区合乘规则仅作提示，本站不拦截，请自行核对当地规定。发布持久化规则提示快照及固定金额。
 
 ## 本机 API
 
@@ -13,10 +13,10 @@
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET、PUT | /settings | 读取或设置 enabled 布尔值。关闭响应中 selected 是保留的已选定行程数，pending 是原池核对失败数，重试关闭可再次撤回 |
-| GET | /rules | 规则和可选区县 areas |
+| GET | /rules | 地区提示（仅提示不拦截）和可选区县 areas |
 | GET、POST | /trips | 列表、保存司机草稿 |
 | GET、PUT、DELETE | /trips/:id | 详情、替换草稿、删除草稿或已取消行程 |
-| GET | /trips/:id/preview | 预览单组一口价、公开摘要和当日计数，不写池 |
+| GET | /trips/:id/preview | 预览单组一口价和公开摘要，不写池 |
 | POST | /trips/:id/publish | 提交预览返回的 confirmation 以核对版本和池。回执丢失后重试会先查原池 |
 | PATCH | /trips/:id | status 取 cancelled 或 completed |
 | POST | /search | 可传 origin、destination 区县编码字符串，seatCount、from 和 to 毫秒时间、cursor |
@@ -31,8 +31,7 @@
       "startsAt": 1830297600000,
       "endsAt": 1830299400000,
       "seatCount": 2,
-      "distanceMeters": 12500,
-      "centsPerKm": 80
+      "amountCents": 2000
     }
 
 ## 池和房间边界

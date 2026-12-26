@@ -106,6 +106,20 @@ export function chatPlan(settings, message) {
   return { demo: true, reply };
 }
 
+// 对话回复解析：剥掉工具 JSON 泄漏，提取表单卡片标记。
+export function parseReply(reply) {
+  let text = String(reply ?? '');
+  let formCard = null;
+  const marker = text.indexOf('[[WIFREE_FORM_CARD]]');
+  if (marker >= 0) {
+    try { formCard = JSON.parse(text.slice(marker + 20).trim()); } catch { formCard = null; }
+    text = text.slice(0, marker);
+  }
+  text = text.replace(/\{"tool"\s*:\s*"workstation_tool"[\s\S]*?\}\}\}/g, '')
+    .replace(/<invoke name="workstation_tool">[\s\S]*?<\/invoke>/g, '').trim();
+  return { text: text || (formCard ? '表单已填好，弹窗核对后一键发布。' : ''), formCard };
+}
+
 export async function sendChat(settings, message) {
   const plan = chatPlan(settings, message);
   if (plan.demo) return plan;

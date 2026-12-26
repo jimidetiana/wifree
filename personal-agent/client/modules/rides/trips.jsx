@@ -78,16 +78,16 @@ function TripCard({ trip, rules, reload, flash, connected, inbox, pool, role = '
         <Badge label={labels[trip.status]} tone={active ? 'green' : 'neutral'} />
       </div>
       <p><Clock3 size={15} /> {timeRange(trip)}</p>
-      <p><Users size={15} /> {role === 'passenger' ? trip.seatCount + ' 人同行' : trip.seatCount + ' 座 · ' + (trip.distanceMeters / 1000) + ' 公里 · ' + yuan(trip.centsPerKm) + '/公里'}</p>
+      <p><Users size={15} /> {role === 'passenger' ? trip.seatCount + ' 人同行' : trip.seatCount + ' 座' + (trip.distanceMeters ? ' · 约 ' + (trip.distanceMeters / 1000) + ' 公里' : '')}</p>
       <div className="rides-row">
         <strong className="rides-price">{role === 'passenger' ? '等待司机接单' : yuan(trip.amountCents) + ' / 组'}</strong>
-        {trip.rules && <small>杭州 {trip.ruleVersion} · 分摊上限 {yuan(trip.maxAmountCents)}</small>}
+        {trip.rules && <small>杭州 {trip.ruleVersion} · 自由一口价</small>}
       </div>
       {draft && preview && <div className="rides-inset">
         <h3>池中将看到的内容</h3>
         <strong>{preview.summary.title}{preview.summary.price ? ' · ' + yuan(preview.summary.price.amountCents) + '/组' : ''}</strong>
         <p>{timeRange(preview.summary.timeWindow)} · {preview.summary.summary}</p>
-        <p>地点按 1 公里网格模糊。{preview.daily ? '当天已占用 ' + preview.daily.count + '/' + preview.rules.maxTripsPerDay + ' 次，分摊上限 ' + yuan(preview.maxAmountCents) + '。发布后不可改价。' : '精确上下车点选定后交换。'}</p>
+        <p>地点按 1 公里网格模糊，精确上下车点选定后交换。发布后不可改价。</p>
         {!connected && <p>请先<a href="#pool">连接共享池</a>。</p>}
         <div className="rides-actions"><Button icon={Send} disabled={!connected || Boolean(busy)} onClick={() => mutate('POST', preview.confirmation)}>确认发布</Button></div>
       </div>}

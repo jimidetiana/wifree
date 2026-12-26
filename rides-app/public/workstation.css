@@ -277,3 +277,9 @@ dialog.sheet h2 { font-size: 17px; margin-bottom: 8px; }
 .poiResults { display: grid; gap: 4px; }
 .poiResults button { text-align: left; padding: 9px 11px; border: 1px solid var(--line, #d8e2dc); border-radius: 10px; background: #fff; font: inherit; cursor: pointer; }
 .poiResults small { display: block; color: var(--muted); }
+
+.bubble .mdLine { display: block; }
+.formCardButton { display: block; margin-top: 8px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: #eef7f2; font-weight: 600; text-align: left; }
+#rideForm { display: grid; gap: 10px; }
+#rideForm label { display: grid; gap: 4px; font-size: 14px; }
+#rideForm input, #rideForm select { padding: 10px; border: 1px solid var(--line); border-radius: 10px; font: inherit; }

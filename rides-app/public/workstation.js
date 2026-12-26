@@ -1,12 +1,12 @@
-import { setRidesVisible } from './app.js?v=14';
-import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=14';
-import { createShop } from './shop.js?v=14';
-import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=14';
-import { createNav } from './nav.js?v=14';
-import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=14';
-import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=14';
-import { loadAmap, reverseGeocode, reverseGeocodeGcj, searchPoi } from './map.js?v=14';
-import { wgs84ToGcj02 } from './geo.js?v=14';
+import { setRidesVisible } from './app.js?v=16';
+import { defaultDirectory, loadPools, parsePairingPayload, parseReply, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=16';
+import { createShop } from './shop.js?v=16';
+import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=16';
+import { createNav } from './nav.js?v=16';
+import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=16';
+import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=16';
+import { loadAmap, reverseGeocode, reverseGeocodeGcj, searchPoi } from './map.js?v=16';
+import { wgs84ToGcj02 } from './geo.js?v=16';
 
 const $ = id => document.getElementById(id);
 const row = id => $(id).content.firstElementChild.cloneNode(true);
@@ -166,15 +166,101 @@ function scrollMessages() {
   unread = current !== 'chat';
   if (!unread) $('conversation').scrollTop = $('conversation').scrollHeight;
 }
+// 轻量 Markdown：粗体/行内代码/列表，纯 DOM 节点防注入。
+function renderMarkdown(el, text) {
+  el.replaceChildren();
+  for (const line of String(text).split('\n')) {
+    const row = document.createElement('span');
+    row.className = 'mdLine';
+    const body = line.replace(/^\s*[-*]\s+/u, '• ');
+    for (const part of body.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)) {
+      if (/^\*\*[^*]+\*\*$/.test(part)) {
+        const strong = document.createElement('strong'); strong.textContent = part.slice(2, -2); row.append(strong);
+      } else if (/^`[^`]+`$/.test(part)) {
+        const code = document.createElement('code'); code.textContent = part.slice(1, -1); row.append(code);
+      } else row.append(document.createTextNode(part));
+    }
+    el.append(row);
+  }
+}
 function bubble(label, text, type) {
   const box = document.createElement('div');
   box.className = 'bubble ' + type;
   const source = document.createElement('small');
   source.textContent = label;
   const content = document.createElement('p');
-  content.textContent = text;
+  renderMarkdown(content, text);
   box.append(source, content);
   $('messages').append(box);
+  return box;
+}
+// 助手代填表单卡片：对话里留卡片入口，同时直接弹窗核对。
+let rideFormDraftId = null;
+function openRideForm(card) {
+  const f = card.fields ?? {};
+  rideFormDraftId = card.draftId ?? null;
+  const form = $('rideForm');
+  for (const name of ['originCode', 'destinationCode']) {
+    form.elements[name].replaceChildren(...hangzhouDistricts.map(d => new Option(d.name, d.code)));
+  }
+  form.elements.role.value = f.role === 'passenger' ? 'passenger' : 'driver';
+  form.elements.originCode.value = f.origin?.regionCode || hangzhouDistricts[2].code;
+  form.elements.destinationCode.value = f.destination?.regionCode || hangzhouDistricts[2].code;
+  form.elements.originText.value = f.origin?.addressText || '';
+  form.elements.destinationText.value = f.destination?.addressText || '';
+  form.elements.startsAt.value = f.startsAt ? new Date(f.startsAt - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+  form.elements.seatCount.value = f.seatCount || 3;
+  form.elements.distanceKm.value = f.distanceMeters ? (f.distanceMeters / 1000) : '';
+  form.elements.amount.value = f.amountCents != null ? (f.amountCents / 100).toFixed(2) : '';
+  $('rideFormStatus').textContent = card.missing?.length ? '还缺：' + card.missing.join('、') + '，补齐后发布。' : '';
+  syncRideFormRole();
+  if (!$('rideFormCard').open) $('rideFormCard').showModal();
+}
+function syncRideFormRole() {
+  const driver = $('rideForm').elements.role.value === 'driver';
+  document.querySelectorAll('#rideForm [data-driver]').forEach(el => { el.hidden = !driver; });
+}
+$('rideForm').elements.role.onchange = syncRideFormRole;
+$('rideFormCancel').onclick = () => $('rideFormCard').close();
+$('rideForm').onsubmit = async event => {
+  event.preventDefault();
+  const form = Object.fromEntries(new FormData(event.currentTarget));
+  const startsAt = new Date(form.startsAt).getTime();
+  const distanceMeters = Math.round(Number(form.distanceKm) * 1000);
+  const payload = {
+    role: form.role,
+    origin: { regionCode: form.originCode, addressText: form.originText },
+    destination: { regionCode: form.destinationCode, addressText: form.destinationText },
+    startsAt, endsAt: startsAt + 3600000, seatCount: Number(form.seatCount),
+    ...(form.role === 'driver' ? { distanceMeters: distanceMeters || null,
+      amountCents: Math.round(Number(form.amount || 0) * 100) } : {}),
+  };
+  const status = $('rideFormStatus');
+  $('rideFormPublish').disabled = true;
+  status.textContent = '正在发布…';
+  try {
+    const draft = rideFormDraftId
+      ? await stationRequest(settings, 'PUT', '/api/rides/trips/' + rideFormDraftId, payload)
+      : await stationRequest(settings, 'POST', '/api/rides/trips', payload);
+    rideFormDraftId = draft.id;
+    const published = await stationRequest(settings, 'POST', '/api/rides/trips/' + draft.id + '/publish', {});
+    $('rideFormCard').close();
+    bubble('工作站', '**顺风车单已发布**\n' + (published.origin?.label || '') + ' → ' + (published.destination?.label || '')
+      + '，等乘客邀请后选定。', 'remote');
+    scrollMessages(); runSync(['ridesTrips']);
+  } catch (error) {
+    status.textContent = '发布失败：' + error.message;
+  } finally { $('rideFormPublish').disabled = false; }
+};
+function attachFormCard(box, card) {
+  const button = document.createElement('button');
+  button.className = 'formCardButton';
+  const f = card.fields ?? {};
+  button.textContent = '顺风车表单：' + (f.origin?.districtLabel || '出发地') + ' → '
+    + (f.destination?.districtLabel || '到达地') + '，点开核对发布';
+  button.onclick = () => openRideForm(card);
+  box.append(button);
+  openRideForm(card);
 }
 $('message').oninput = resizeMessage;
 $('message').onkeydown = event => {
@@ -200,7 +286,9 @@ $('composer').onsubmit = async event => {
   scrollMessages();
   try {
     const { demo, reply } = await sendChat(stationSettings, message);
-    bubble(demo ? '演示回复 · 本机' : '工作站 · ' + new URL(station).host, reply, demo ? 'local' : 'remote');
+    const { text, formCard } = parseReply(reply);
+    const box = bubble(demo ? '演示回复 · 本机' : '工作站 · ' + new URL(station).host, text, demo ? 'local' : 'remote');
+    if (formCard?.type === 'ride-form') attachFormCard(box, formCard);
   } catch (error) {
     bubble('工作站请求失败', error.message, 'failed');
   } finally {
@@ -459,8 +547,8 @@ function applyRideRole() {
   $('driverPanel').hidden = rideService !== 'carpool' || rideRole !== 'driver';
   $('proTitle').textContent = rideRole === 'driver' ? '专业打车 · 司机端' : '专业打车 · 乘客端';
   $('proText').textContent = rideRole === 'driver'
-    ? '需网约车驾驶员证与车辆运输证，资质审核暂未开放。'
-    : '需营运资质平台运营，暂未开放叫车。';
+    ? '专业打车另需网约车驾驶员证+车辆运输证，且平台需经营资质（企业法人）；先在「我的→司机信息」录入证件。'
+    : '需平台营运资质运营，暂未开放叫车。';
   // 首页/我的文案随角色适配
   const driver = rideRole === 'driver';
   $('greetingTitle').innerHTML = driver ? '你好，司机师傅，<br>今天顺路去哪？' : '你好，<br>今天想去哪？';
@@ -666,7 +754,7 @@ function renderRideResults(rides, demo) {
     const card = $('rideRow').content.firstElementChild.cloneNode(true);
     card.querySelector('strong').textContent = `${ride.from} → ${ride.to}`;
     const badge = card.querySelector('.badge'); badge.textContent = demo ? '演示' : '工作站'; badge.classList.toggle('demo', demo);
-    card.querySelector('p').textContent = `${ride.departureAt} · ${ride.seats} 个座位 · 分摊 ¥${ride.amount}`;
+    card.querySelector('p').textContent = `${ride.departureAt} · ${ride.seats} 个座位 · 一口价 ¥${ride.amount}`;
     card.querySelector('small').textContent = demo ? '演示行程，不可报名' : '';
     card.querySelector('button').onclick = () => { $('code').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('code').focus({ preventScroll: true }); $('ridesStatus').textContent = '选定行程后，可创建房间并把 6 位加入码发给同行人共享位置。精确上下车点请选定后交换，不进入池摘要。'; };
     return card;
@@ -705,19 +793,15 @@ $('rideRequestForm').onsubmit = async event => {
 $('ridePublishForm').onsubmit = async event => {
   event.preventDefault();
   const form = Object.fromEntries(new FormData(event.currentTarget));
-  const dailyKey = 'wifree.ride-count.' + (form.departureAt || new Date().toISOString()).slice(0, 10);
-  let dailyCount = 0;
-  try { dailyCount = Number(localStorage.getItem(dailyKey) || 0); } catch { /* local-only counter is optional */ }
-  const error = validateHangzhouRide({ ...form, dailyCount });
+  const error = validateHangzhouRide(form);
   if (error) { $('ridePublishStatus').className = 'notice'; $('ridePublishStatus').textContent = error; return; }
   const startsAt = new Date(form.departureAt).getTime();
   const distanceMeters = Math.round(Number(form.distanceKm) * 1000);
-  const ok = await submitRideDraft({
+  await submitRideDraft({
     role: 'driver', origin: endpointPayload('ridePublishForm', 'from', form.from), destination: endpointPayload('ridePublishForm', 'to', form.to),
-    startsAt, endsAt: startsAt + 3600000, seatCount: Number(form.seats), distanceMeters,
-    centsPerKm: distanceMeters ? Math.round(Number(form.amount) * 100 * 1000 / distanceMeters) : 0,
+    startsAt, endsAt: startsAt + 3600000, seatCount: Number(form.seats), distanceMeters: distanceMeters || null,
+    amountCents: Math.round(Number(form.amount || 0) * 100),
   }, $('ridePublishStatus'), '演示模式：仅本地提示，行程未发布。', '行程已提交到工作站，去「我的行程」预览发布到池子。');
-  if (ok || !stationConnected(settings)) { try { localStorage.setItem(dailyKey, String(dailyCount + 1)); } catch { /* optional */ } }
 };
 $('requestSearch').onsubmit = async event => {
   event.preventDefault();
@@ -856,7 +940,7 @@ $('preferences').onsubmit = event => {
 };
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('/sw.js?v=14', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
+  navigator.serviceWorker.register('/sw.js?v=16', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
 }
 
 // 司机资质：经工作站代理读写，证件加密存个人端。
@@ -865,8 +949,11 @@ async function loadQualification() {
   if (!stationConnected(settings)) return;
   try {
     const data = await stationJson('/api/rides/qualification');
-    $('qualStatus').textContent = (data.proReady ? '专业打车资质已通过。' : data.carpoolReady ? '顺风车资质已通过。' : '尚未通过，缺：' + data.missing.join('、') + '。')
-      + ' ' + data.docs.map(d => d.label + qualStateLabel[d.state]).join(' · ');
+    const qualText = (data.proReady ? '专业打车个人证件已通过（平台资质另计）。' : data.carpoolReady ? '顺风车资质已通过。' : '顺风车尚未通过，缺：' + (data.missingCarpool ?? data.missing).join('、') + '，请在此录入。')
+      + (!data.proReady ? ' 专业另缺：' + (data.missingPro ?? []).join('、') + '。' : '');
+    $('qualStatus').textContent = qualText + ' ' + data.docs.map(d => d.label + qualStateLabel[d.state]).join(' · ');
+    $('mineQualStatus').textContent = qualText;
+    $('driverQualHint').textContent = qualText;
     const form = $('qualForm');
     for (const key of ['plate', 'model', 'color', 'seats']) if (data.vehicle?.[key]) form.elements[key].value = data.vehicle[key];
   } catch (error) { $('qualStatus').textContent = '资质读取失败。' + error.message; }
@@ -899,4 +986,13 @@ $('qualForm').onsubmit = async event => {
     loadQualification();
   } catch (error) { $('qualStatus').textContent = '提交失败。' + error.message; }
 };
+function openQualification() {
+  chooseEntryRole('driver'); rideService = 'carpool'; applyRideRole();
+  showPage('rides');
+  $('qualPanel').open = true;
+  $('qualPanel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  loadQualification();
+}
+$('mineQualEntry').onclick = openQualification;
+$('driverQualEntry').onclick = openQualification;
 loadQualification();

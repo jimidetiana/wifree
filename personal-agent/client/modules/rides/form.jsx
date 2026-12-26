@@ -16,15 +16,13 @@ export function RideForm({ rules, driver = false, request = false, trip, onSave,
       originPoint: trip?.exactOrigin?.lat != null ? trip.exactOrigin : null,
       destinationPoint: trip?.exactDestination?.lat != null ? trip.exactDestination : null,
       startsAt: times.startsAt, endsAt: times.endsAt, seatCount: trip?.seatCount ?? 1,
-      distance: trip ? trip.distanceMeters / 1000 : '', rate: trip ? trip.centsPerKm / 100 : '',
+      distance: trip?.distanceMeters ? trip.distanceMeters / 1000 : '', amount: trip ? (trip.amountCents ?? 0) / 100 : '',
     };
   });
   const { perform, busy, feedback } = useAction();
   const bind = (name) => ({ value: form[name], onChange: (e) => setForm({ ...form, [name]: e.target.value }) });
-  const distanceMeters = Math.round(Number(form.distance) * 1000);
-  const centsPerKm = Math.round(Number(form.rate) * 100);
-  const limit = Math.floor(rules.taxiCentsPerKm * rules.shareBps / 10000);
-  const total = Math.floor(distanceMeters * centsPerKm / 1000);
+  const distanceMeters = form.distance === '' ? null : Math.round(Number(form.distance) * 1000);
+  const amountCents = Math.round(Number(form.amount || 0) * 100);
   const districtCenters = { 330102: [30.242, 120.169], 330105: [30.320, 120.142], 330106: [30.259, 120.130],
     330108: [30.208, 120.212], 330109: [30.183, 120.264], 330110: [30.418, 120.298], 330111: [30.049, 119.963],
     330112: [30.234, 119.724], 330113: [30.418, 120.298], 330114: [30.314, 120.520], 330122: [29.797, 119.689],
@@ -79,7 +77,7 @@ export function RideForm({ rules, driver = false, request = false, trip, onSave,
       const { startsAt, endsAt } = spacetimeFromForm({ ...form, timezone: rules.timezone });
       await onSave(driver ? {
         role: 'driver', origin: endpointPayload('origin'), destination: endpointPayload('destination'), startsAt, endsAt,
-        seatCount: Number(seatCount), distanceMeters, centsPerKm,
+        seatCount: Number(seatCount), distanceMeters, amountCents,
       } : request ? {
         role: 'passenger', origin: endpointPayload('origin'), destination: endpointPayload('destination'), startsAt, endsAt,
         seatCount: Number(seatCount),
@@ -102,9 +100,9 @@ export function RideForm({ rules, driver = false, request = false, trip, onSave,
           {[1, 2, 3, 4, 5, 6].map((n) => <option key={n} value={n}>{n} {driver ? '座' : '人'}</option>)}
         </select></Field>
         {driver && <>
-          <Field label="合乘里程（公里）"><input required type="number" inputMode="decimal" min="0.001" max="10000" step="0.001" placeholder="例如 12.5" {...bind('distance')} /></Field>
-          <Field label="整组分摊价（元/公里）" hint={'最高 ' + yuan(limit) + '，免费同行填 0'}><input required type="number" inputMode="decimal" step="0.01" min="0" max={limit / 100} placeholder="例如 0.80" {...bind('rate')} /></Field>
-          <div className="rides-total" aria-live="polite">整组一口价<strong>{distanceMeters && form.rate !== '' ? yuan(total) : '待计算'}</strong></div>
+          <Field label="整组一口价（元）" hint="自由定价，免费同行填 0"><input required type="number" inputMode="decimal" step="0.01" min="0" placeholder="例如 20" {...bind('amount')} /></Field>
+          <Field label="预计里程（公里，可选）"><input type="number" inputMode="decimal" min="0.001" max="10000" step="0.001" placeholder="可选" {...bind('distance')} /></Field>
+          <div className="rides-total" aria-live="polite">整组一口价<strong>{yuan(amountCents)}</strong></div>
         </>}
       </div>
       {!driver && !request && !connected && <p>请先<a href="#pool">连接共享池</a>，再搜索顺风车。</p>}

@@ -157,22 +157,55 @@ function recentMessages(messages, system) {
   return result;
 }
 
-// 解析模型的工作站工具调用；不是工具调用返回 null。
-function decodeToolCall(output) {
-  const dsml = decodeDsmlToolCall(output);
-  if (dsml) return dsml;
-  let value;
-  try { value = parseModelObject(output); } catch {
-    // 模型常把工具 JSON 裹在解释文字里：截取首个完整对象再试，避免工具调用丢失。
-    const start = output.indexOf('{');
-    const end = output.lastIndexOf('}');
-    if (start < 0 || end <= start) return null;
-    try { value = JSON.parse(output.slice(start, end + 1)); } catch { return null; }
+// 提取全部平衡的 JSON 对象（模型一次吐多个工具调用时逐个执行，不泄漏原文）。
+function jsonObjects(output) {
+  const objects = [];
+  for (let i = 0; i < output.length; i += 1) {
+    if (output[i] !== '{') continue;
+    let depth = 0; let inString = false; let escaped = false;
+    for (let j = i; j < output.length; j += 1) {
+      const ch = output[j];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+      } else if (ch === '"') inString = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}' && --depth === 0) {
+        try { objects.push({ value: JSON.parse(output.slice(i, j + 1)), start: i, end: j + 1 }); } catch { /* 非 JSON */ }
+        i = j; break;
+      }
+    }
   }
-  if (value?.tool !== 'workstation_tool') return null;
-  const name = value.arguments?.name;
-  if (typeof name !== 'string' || !name) return null;
-  return { name, args: value.arguments?.args ?? {} };
+  return objects;
+}
+function decodeToolCalls(output) {
+  const dsml = decodeDsmlToolCall(output);
+  if (dsml) return [dsml];
+  const calls = [];
+  for (const { value } of jsonObjects(output)) {
+    if (value?.tool !== 'workstation_tool') continue;
+    const name = value.arguments?.name;
+    if (typeof name === 'string' && name) calls.push({ name, args: value.arguments?.args ?? {} });
+  }
+  if (calls.length) return calls;
+  try {
+    const value = parseModelObject(output);
+    if (value?.tool === 'workstation_tool' && value.arguments?.name) {
+      return [{ name: value.arguments.name, args: value.arguments?.args ?? {} }];
+    }
+  } catch { /* 不是工具调用 */ }
+  return [];
+}
+function decodeToolCall(output) { return decodeToolCalls(output)[0] ?? null; }
+// 最终回复兜底清洗：工具 JSON/DSML 标记永不展示给主人。
+export function stripToolMarkup(output) {
+  let text = String(output ?? '');
+  for (const { value, start, end } of jsonObjects(text).reverse()) {
+    if (value?.tool === 'workstation_tool') text = text.slice(0, start) + text.slice(end);
+  }
+  return text.replace(/<[^>]*DSML[^>]*>[\s\S]*?(?=<[^>]*DSML[^>]*>|$)/gu, '')
+    .replace(/<invoke name="workstation_tool">[\s\S]*?<\/invoke>/gu, '').trim();
 }
 
 // DeepSeek 等模型会把工具调用写成 DSML 标记而不是 JSON（2026-12-23 实测
@@ -381,23 +414,31 @@ export async function runChat(provider, agent, messages, previousAction, { reque
   if (host && !direct) {
     const limits = { writes: 0, poolWrites: 0, memoryWrites: 0 };
     const toolHistory = [...history];
+    let formCard = null;
     for (let round = 0; round < 6; round += 1) {
-      const call = decodeToolCall(output);
-      if (!call) break;
-      let toolResult;
-      try {
-        toolResult = { ok: true, result: await executeAssistantTool(host, call.name, call.args, limits) };
-      } catch (error) {
-        toolResult = { ok: false, error: error instanceof InputError ? error.message : '工具执行失败。' };
+      const calls = decodeToolCalls(output);
+      if (!calls.length) break;
+      const results = [];
+      for (const call of calls) {
+        try {
+          const result = await executeAssistantTool(host, call.name, call.args, limits);
+          if (result?.formCard) formCard = result.formCard;
+          results.push({ name: call.name, ok: true, result });
+        } catch (error) {
+          results.push({ name: call.name, ok: false,
+            error: error instanceof InputError ? error.message : '工具执行失败。' });
+        }
       }
       toolHistory.push(
         { role: 'assistant', content: output },
-        { role: 'user', content: '工具 ' + call.name + ' 执行结果：' + JSON.stringify(toolResult).slice(0, 12000)
-          + '\n请根据结果用人话回答主人；还需要查/操作就再发一个工具调用 JSON。' },
+        { role: 'user', content: '工具执行结果：' + JSON.stringify(results).slice(0, 12000)
+          + '\n请根据结果用人话回答主人；表单卡片已弹窗给主人核对，不要重复罗列全部字段。还需要查/操作就再发工具调用 JSON。' },
       );
       output = await callProvider(provider, { system, messages: toolHistory, temperature: agent.temperature }, request);
     }
-    if (decodeToolCall(output)) output = '我查了工作站数据，但还没整理完，请再问一次或缩小问题范围。';
+    output = stripToolMarkup(output);
+    if (!output) output = formCard ? '表单已填好，弹窗核对后一键发布。' : '我查了工作站数据，但还没整理完，请再问一次或缩小问题范围。';
+    if (formCard) output += '\n[[WIFREE_FORM_CARD]]' + JSON.stringify(formCard);
   }
   const result = decodeAction(output, kind, direct) ?? (kind ? collect(kind) : { output });
   if (!publishWhenReady || !result.chatAction) return result;

@@ -5,7 +5,7 @@ import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { executeAssistantTool } from '../personal-agent/server/modules/assistant/index.js';
-import { calculateShare, checkDailyLimit, hangzhouRules, hangzhouV1, normalizeRequest, rideSummary } from '../personal-agent/server/modules/rides/index.js';
+import { checkDailyLimit, hangzhouRules, normalizePrice, normalizeRequest, rideSummary } from '../personal-agent/server/modules/rides/index.js';
 import { createExchangeServer } from '../shared-backend/server/exchange.js';
 import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
 import { jsonRequest } from './helpers/json-request.js';
@@ -81,26 +81,19 @@ function fixture(t) {
   return { app, sent, dropReply() { loseReply = true; } };
 }
 
-test('杭州规则只按里程分摊，整组限额向下取整，免费、单价及总额边界', () => {
-  const rules = hangzhouRules({ WIFREE_RIDES_TAXI_CENTS_PER_KM: '151' });
-  assert.deepEqual(calculateShare({ distanceMeters: 20000, centsPerKm: 75 }, rules), { amountCents: 1500, maxAmountCents: 1510 });
-  assert.equal(calculateShare({ distanceMeters: 1999, centsPerKm: 0 }, rules).amountCents, 0);
-  assert.equal(calculateShare({ distanceMeters: 1999, centsPerKm: 75 }, rules).maxAmountCents, 150);
-  assert.throws(() => calculateShare({ distanceMeters: 20000, centsPerKm: 76 }, rules), /50%/);
-  assert.throws(() => calculateShare({ distanceMeters: 20000, centsPerKm: 75, amountCents: 1501 },
-    { ...rules, taxiCentsPerKm: 150 }), /里程上限/);
-  assert.throws(() => calculateShare({ ...plan(), amountCents: 1001 }), /一口价/);
-  for (const centsPerKm of [-1, 0.1, '0', NaN]) assert.throws(() => calculateShare({ ...plan(), centsPerKm }), /分摊价/);
-  assert.throws(() => hangzhouRules({ WIFREE_RIDES_TAXI_CENTS_PER_KM: 'bad' }), /运价配置/);
+test('价格自由定一口价，不按里程计价、无分摊上限', () => {
+  assert.deepEqual(normalizePrice({ amountCents: 99999 }), { amountCents: 99999, maxAmountCents: null });
+  assert.equal(normalizePrice({}).amountCents, 0);
+  assert.equal(normalizePrice({ distanceMeters: 12500, centsPerKm: 80 }).amountCents, 1000, '旧草稿兼容换算');
+  assert.throws(() => normalizePrice({ amountCents: -1 }), /一口价/);
+  assert.equal(hangzhouRules({}).enforcement, 'none');
+  assert.match(hangzhouRules({}).notice, /仅作提示/);
 });
 
-test('本地自然日跨午夜不重复计数，草稿、取消不占额，已完成仍占额', () => {
+test('每日次数只统计不拦截', () => {
   const late = Date.parse('2027-01-01T23:59:00+08:00');
-  const trips = ['draft', 'completed', 'cancelled', 'published', 'publishing'].map((status) => ({ status, startsAt: late }));
-  assert.deepEqual(checkDailyLimit(trips, late), { day: '2027-01-01', count: 3 });
-  assert.throws(() => checkDailyLimit(trips, late, { ...hangzhouV1, maxTripsPerDay: 3 }), /上限 3 次/);
-  assert.equal(checkDailyLimit(trips, late + 60000).count, 0);
-  assert.throws(() => checkDailyLimit([], 1), /生效/);
+  const trips = Array.from({length: 9}, () => ({ status: 'published', startsAt: late }));
+  assert.deepEqual(checkDailyLimit(trips, late), { day: '2027-01-01', count: 9 });
 });
 
 test('默认关闭时拒绝出行业务 API 和助手工具，开启后可在未连池时管理草稿', async (t) => {
@@ -114,7 +107,7 @@ test('默认关闭时拒绝出行业务 API 和助手工具，开启后可在未
   await assert.rejects(executeAssistantTool(host, 'list_rides'), /未开启/);
   await enable();
   assert.equal((await call('state')).ridesEnabled, true);
-  assert.equal((await executeAssistantTool(host, 'get_ride_rules')).maxTripsPerDay, 4);
+  assert.equal((await executeAssistantTool(host, 'get_ride_rules')).enforcement, 'none');
   const trip = await draft();
   const path = 'rides/trips/' + trip.id;
   assert.equal(trip.status, 'draft');
@@ -139,8 +132,7 @@ test('拒绝专业打车换标、无坐标系、无效时间窗、座位、非�
   await enable();
   for (const fields of [{ service: 'ride_hailing' }, { travelService: 'ride_hailing' }, { category: 'travel.ride_hailing' },
     { origin: { regionCode: '310101' } }, { destination: { ...plan().destination, crs: null } },
-    { endsAt: start }, { startsAt: 1 }, { seatCount: 0 }, { seatCount: 1.5 }, { centsPerKm: 126 },
-    { distanceMeters: 0 }, { amountCents: 1563 }, { serviceType: 'ride_hailing' }, { extensions: { travelService: 'ride_hailing' } }]) {
+    { endsAt: start }, { startsAt: 1 }, { seatCount: 0 }, { seatCount: 1.5 }, { amountCents: -1 }, { distanceMeters: 0 }, { serviceType: 'ride_hailing' }, { extensions: { travelService: 'ride_hailing' } }]) {
     await call('rides/trips', 'POST', { ...plan(), ...fields }, 400);
   }
   assert.deepEqual(await call('rides/trips'), []);
@@ -154,13 +146,10 @@ test('发布冻结规则和价格，v2 请求只含网格与安全字段，切�
   desk.saveProfile({ name: '13812345678', email: 'secret@example.com', website: 'https://secret.test' });
   const trip = await draft({ ...plan(), email: 'secret@example.com', extensions: { phone: '13812345678' }, locationRoomId: '123456' });
   const path = 'rides/trips/' + trip.id;
-  env.WIFREE_RIDES_TAXI_CENTS_PER_KM = '150';
-  await publish(trip.id, 400);
-  env.WIFREE_RIDES_TAXI_CENTS_PER_KM = '180';
   const published = await publish(trip.id);
   assert.equal(published.status, 'published');
-  assert.equal(published.ruleVersion, 'v1-180');
-  assert.equal(published.maxAmountCents, 1125);
+  assert.equal(published.ruleVersion, 'v2-free-price');
+  assert.equal(published.maxAmountCents, null);
   assert.equal((await publish(trip.id)).publicationId, published.publicationId);
   assert.equal(sent.length, 1);
   const { summary } = sent[0];
@@ -178,9 +167,8 @@ test('发布冻结规则和价格，v2 请求只含网格与安全字段，切�
   assert.equal(desk.poolPlugin().desiredState().publications.length, 0);
   assert.equal(store.findPersonalPublication(published.publicationId, pool.id).localItemId, trip.id);
   assert.equal(desk.allPersonalItems().length, 0);
-  env.WIFREE_RIDES_TAXI_CENTS_PER_KM = '120';
   assert.deepEqual((await call(path)).rules, published.rules);
-  await call(path, 'PUT', { ...plan(), centsPerKm: 0 }, 409);
+  await call(path, 'PUT', { ...plan(), amountCents: 0 }, 409);
   const other = await join('other.test');
   await call('pools/' + other.id + '/select', 'POST', {});
   assert.equal((await call(path, 'PATCH', { status: 'cancelled' })).status, 'cancelled');
@@ -229,26 +217,16 @@ test('两个工作站跨池插件搜索、邀请、原子选定后才能生成�
   assert.equal(driver.desk.shopOrders().length, 0);
 });
 
-test('同日并发第五次被拒，完成和删除不能绕过，取消释放，关闭撤回未选定摘要', async (t) => {
+test('同日可发布多单，无四单限制，关闭撤回未选定摘要', async (t) => {
   const { app, sent } = fixture(t);
-  const { call, enable, join, draft, publish, desk } = app();
+  const { enable, join, draft, publish, desk } = app();
   await enable(); await join();
-  const trips = await Promise.all([0, 1, 2, 3, 4].map((n) => draft(plan(n))));
-  await Promise.all(trips.slice(0, 3).map((trip) => publish(trip.id)));
-  const results = await Promise.allSettled(trips.slice(3).map((trip) => desk.rides.publish(trip.id)));
-  assert.equal(sent.length, 4);
-  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
-  assert.match(results.find((r) => r.status === 'rejected').reason.message, /上限 4 次/);
-  const completedPath = 'rides/trips/' + trips[0].id;
-  await call(completedPath, 'PATCH', { status: 'completed' });
-  await call(completedPath, 'DELETE', undefined, 409);
-  await publish(trips[4].id, 409);
-  await call('rides/trips/' + trips[1].id, 'PATCH', { status: 'cancelled' });
-  await publish(trips[4].id);
+  const trips = await Promise.all([0, 1, 2, 3, 4, 5].map((n) => draft(plan(n))));
+  await Promise.all(trips.map((trip) => publish(trip.id)));
+  assert.equal(sent.length, 6);
   await enable(false);
   const mine = await desk.poolPlugin().myPublications();
-  assert.equal(mine.items.filter((row) => row.status === 'withdrawn').length, 4);
-  assert.equal(mine.items.filter((row) => row.status === 'completed').length, 1);
+  assert.equal(mine.items.filter((row) => row.status === 'withdrawn').length, 6);
 });
 
 test('池已发布但回执丢失时重试找回原发布，无重复摘要和关联', async (t) => {
@@ -263,30 +241,25 @@ test('池已发布但回执丢失时重试找回原发布，无重复摘要和�
   assert.equal(store.personalPublications({ localItemId: trip.id }).length, 1);
 });
 
-test('使用区域对应运价，免费不收时长费，改配置或编辑草稿使旧预览失效', async (t) => {
+test('任意区域自由定价，编辑草稿使旧预览失效', async (t) => {
   const { app, sent } = fixture(t);
-  const { call, enable, join, draft, env } = app();
+  const { call, enable, join, draft } = app();
   await enable(); await join();
-  const outside = { ...plan(), destination: { regionCode: '330112' } };
-  await call('rides/trips', 'POST', outside, 400);
-  const free = await draft({ ...outside, centsPerKm: 0, timeFeeCents: 200 });
+  const outside = { ...plan(), destination: { regionCode: '330112' }, amountCents: 8888 };
+  const free = await draft({ ...outside, amountCents: 0 });
   assert.equal(free.amountCents, 0);
   const rules = await call('rides/rules');
-  assert.equal(rules.taxiCentsPerKm, 250);
-  const trip = await draft({ ...plan(), centsPerKm: 125 });
-  assert.equal(trip.amountCents, 1562);
+  assert.equal(rules.pricing, 'free');
+  const trip = await draft({ ...plan(), amountCents: 12345 });
+  assert.equal(trip.amountCents, 12345);
   const path = 'rides/trips/' + trip.id;
   const before = await call(path + '/preview');
   await call(path, 'PUT', plan());
   await call(path + '/publish', 'POST', before.confirmation, 409);
   const edited = await call(path + '/preview');
-  env.WIFREE_RIDES_TAXI_CENTS_PER_KM = '180';
-  await call(path + '/publish', 'POST', edited.confirmation, 409);
-  assert.equal(sent.length, 0);
-  const updated = await call(path + '/preview');
-  await call(path + '/publish', 'POST', updated.confirmation);
+  await call(path + '/publish', 'POST', edited.confirmation);
   assert.equal(sent[0].summary.price.amountCents, 1000);
-  assert.equal((await draft(outside)).maxAmountCents, 1125);
+  assert.equal((await draft(outside)).amountCents, 8888);
 });
 
 test('通用发布和助手不能绕过出行入口，池子页撤回同步取消行程', async (t) => {
@@ -379,4 +352,28 @@ test('司机资质：提交待审、审核通过才可发布，过期下线，�
   });
   assert.equal(changed.docs.find((d) => d.id === 'insurance').state, 'pending');
   assert.equal(changed.carpoolReady, false);
+});
+
+test('助手代填顺风车表单卡片，缺一口价弹窗补，齐全建草稿且可工具发布', async (t) => {
+  const { desk, enable, join } = fixture(t).app();
+  await enable();
+  const host = desk.assistantHost();
+  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10) + ' 09:00';
+  const partial = await executeAssistantTool(host, 'create_ride_draft', {
+    role: 'driver', originText: '临平区崇贤街道陆家桥新苑', destinationText: '西湖区西溪泊岸',
+    startsAtText: tomorrow,
+  });
+  assert.equal(partial.formCard.type, 'ride-form');
+  assert.equal(partial.formCard.fields.origin.regionCode, '330113');
+  assert.equal(partial.formCard.fields.destination.regionCode, '330106');
+  assert.deepEqual(partial.formCard.missing, ['一口价']);
+  const full = await executeAssistantTool(host, 'create_ride_draft', {
+    role: 'driver', originText: '临平区崇贤街道陆家桥新苑', destinationText: '西湖区西溪泊岸',
+    startsAtText: tomorrow, seatCount: 3, amountCents: 2500,
+  });
+  assert.ok(full.formCard.draftId);
+  assert.equal(full.formCard.fields.amountCents, 2500);
+  await join();
+  const published = await executeAssistantTool(host, 'publish_ride', { id: full.formCard.draftId });
+  assert.equal(published.status, 'published');
 });

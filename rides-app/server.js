@@ -109,6 +109,9 @@ const stationAllow = [
   ['GET', /^\/api\/runs\/[\w-]+$/],
   // 写操作回工作站
   ['POST', /^\/api\/(shop\/orders|rides\/search|rides\/trips|rides\/requests\/search|rides\/requests\/invites|rides\/invites|pairing\/redeem|memories)$/],
+  ['POST', /^\/api\/rides\/trips\/[\w-]+\/publish$/],
+  ['PUT', /^\/api\/rides\/trips\/[\w-]+$/],
+  ['GET', /^\/api\/rides\/trips\/[\w-]+(\/preview)?$/],
   ['POST', /^\/api\/agents\/[\w-]+\/run$/],
   ['POST', /^\/api\/personal\/(needs|skills|services|products)$/],
   ['POST', /^\/api\/public-page\/conversations\/[0-9a-f-]{36}\/(messages|takeover|mode|draft\/send|draft\/discard|close)$/],

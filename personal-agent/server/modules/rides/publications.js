@@ -2,7 +2,7 @@ import { normalizeSummary } from '@wifree/shared/pool-summary.js';
 import { isUnixMillis, publicLocation } from '@wifree/shared/spacetime.js';
 import { InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { pointToWgs84 } from '../delivery/index.js';
-import { calculateShare } from './rules.js';
+import { normalizePrice } from './rules.js';
 
 const category = 'travel.carpool';
 // 只选区县时使用区域示意点，不解析地址。公开名称永远来自白名单。
@@ -54,19 +54,15 @@ export function normalizeTrip(input, rules, now) {
     || (input.category ?? category) !== category) {
     throw new InputError('目前仅支持司机发布顺风车。专业打车即将推出，需营运资质。');
   }
-  const { startsAt, endsAt, distanceMeters, centsPerKm } = input;
+  const { startsAt, endsAt, distanceMeters } = input;
   if (!isUnixMillis(startsAt) || !isUnixMillis(endsAt) || startsAt < now || endsAt <= startsAt) {
     throw new InputError('请设置未来的出发时间窗，最晚出发应晚于最早出发。');
   }
   if (endsAt - startsAt >= 86400000) throw new InputError('请填写具体顺路行程，不能全天待命。');
-  if (centsPerKm > 0 && !rules.configuredFare && [input.origin, input.destination]
-    .some((point) => rules.separateFareRegions.includes(point?.regionCode))) {
-    throw new InputError('该区域不适用默认市区运价，请先配置当地巡游出租车运价或选择免费合乘。');
-  }
   return {
     service: 'carpool', role: 'driver', origin: area(input.origin, 'origin'), destination: area(input.destination, 'destination'),
     exactOrigin: exact(input.origin) ?? exact(input.exactOrigin), exactDestination: exact(input.destination) ?? exact(input.exactDestination),
-    startsAt, endsAt, seatCount: seats(input.seatCount), distanceMeters, centsPerKm, ...calculateShare(input, rules),
+    startsAt, endsAt, seatCount: seats(input.seatCount), distanceMeters: distanceMeters ?? null, ...normalizePrice(input),
   };
 }
 
@@ -109,14 +105,14 @@ export function requestSummary(trip, rules, now) {
 export function rideSummary(trip, rules, now) {
   return normalizeSummary({
     kind: 'services', category, title: routeTitle(trip),
-    summary: '顺路提供 ' + trip.seatCount + ' 个座位，限一组同行，按里程分摊，一口价。',
+    summary: '顺路提供 ' + trip.seatCount + ' 个座位，限一组同行，整组一口价。',
     timeWindow: { startsAt: trip.startsAt, endsAt: trip.endsAt, timezone: rules.timezone },
     locations: [trip.origin, trip.destination], publisherLocation: null,
     publisher: { name: '顺风车司机', contacts: [] }, capacity: { mode: 'single' },
     price: { amountCents: trip.amountCents, unit: '组' },
     extensions: {
       travelVersion: 1, travelService: 'carpool', travelRole: 'driver', seatCount: trip.seatCount,
-      priceMode: trip.amountCents ? 'cost_share' : 'free', pricingUnit: 'group',
+      priceMode: trip.amountCents ? 'fixed' : 'free', pricingUnit: 'group',
       regionPolicy: 'hangzhou-' + rules.version, travelRef: trip.travelRef,
     },
   }, { now });

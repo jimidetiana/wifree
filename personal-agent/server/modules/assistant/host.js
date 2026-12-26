@@ -36,6 +36,8 @@ export function createAssistantHost(deps, publish) {
     rideTrips: () => deps.rides.list().slice(0, 50),
     rideRules: () => deps.rides.rules(),
     ridePreview: (id) => deps.rides.preview(id),
+    rideCreateDraft: (input) => deps.rides.formDraft(input),
+    ridePublish: (id) => deps.rides.publish(id),
     saveShop: (input) => deps.saveShop(input),
     shopOrders: () => deps.shopOrders(),
     updateShopOrder: (id, input) => deps.updateShopOrder(id, input),
