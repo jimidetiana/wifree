@@ -23,7 +23,7 @@ function savedRole(tab) {
   try { return localStorage.getItem(roleKey) === 'driver' ? 'driver' : 'passenger'; } catch { return 'passenger'; }
 }
 
-export function RidesSettings({ enabled, refresh, navigate }) {
+export function RidesSettings({ enabled, refresh, navigate, role = 'passenger', onRole }) {
   const { perform, busy, feedback, setFeedback } = useAction();
   function change(next) {
     if (!next && !window.confirm('关闭后将撤回未选定的行程，保留历史记录。已选定的行程需重新开启后处理。确认关闭？')) return;
@@ -41,6 +41,11 @@ export function RidesSettings({ enabled, refresh, navigate }) {
         <Switch label="开启出行服务" checked={enabled} disabled={Boolean(busy)} onChange={change} />
       </div>
       <p>开启后可在「出行」查找杭州顺风车、分享顺路空座。关闭后隐藏入口并撤回未选定的行程，保留本地记录。</p>
+      <div className="rides-role-switch" role="tablist" aria-label="出行角色">
+        <button type="button" role="tab" aria-selected={role === 'passenger'} className={role === 'passenger' ? 'active' : ''} onClick={() => onRole?.('passenger')}>我是乘客</button>
+        <button type="button" role="tab" aria-selected={role === 'driver'} className={role === 'driver' ? 'active' : ''} onClick={() => onRole?.('driver')}>我是司机</button>
+      </div>
+      <p>{role === 'driver' ? '当前司机模式：出行页发布行程、接单。' : '当前乘客模式：出行页找车、发布需求。'}入口选过后不再弹出，可在这里随时切换。</p>
       <Notice {...feedback} />
       <div className="rides-actions">
         {enabled && <Button icon={ArrowRight} onClick={() => navigate('rides')}>进入出行</Button>}
@@ -170,7 +175,7 @@ export function RidesPage({ tab, pool, connected, inbox, navigate, flash }) {
   useEffect(() => { setRole(savedRole(tab)); }, [tab]);
   function switchRole(next) {
     setRole(next);
-    try { localStorage.setItem(roleKey, next); } catch { /* 隐私模式 */ }
+    try { localStorage.setItem(roleKey, next); localStorage.setItem('wifree.entry.roleChosen', '1'); } catch { /* 隐私模式 */ }
     navigate(next === 'driver' ? 'rides/driver' : 'rides/search');
   }
   useEffect(() => {

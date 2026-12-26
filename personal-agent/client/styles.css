@@ -1184,3 +1184,10 @@ button.video-tag { cursor: pointer; }
 .public-chat-actions { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
 .public-chat-reply { display: grid; gap: 9px; justify-items: end; }
 .public-chat-reply textarea, .public-chat-draft textarea { width: 100%; box-sizing: border-box; }
+
+.entry-role-body { display: grid; gap: 10px; }
+.entry-role-card { display: grid; justify-items: start; gap: 4px; text-align: left; padding: 16px; border: 1.5px solid var(--line); border-radius: 14px; background: white; font: inherit; cursor: pointer; }
+.entry-role-card strong { font-size: 16px; }
+.entry-role-card span { color: var(--muted); font-size: 13px; }
+.entry-role-card:hover { border-color: var(--green); background: #f2f7ef; }
+.entry-role-skip { border: 0; background: transparent; color: var(--muted); font: inherit; cursor: pointer; padding: 6px; }

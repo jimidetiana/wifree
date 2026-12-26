@@ -5,7 +5,7 @@ import { Desk } from '../personal-agent/server/desk.js';
 import { createHttpServer } from '../personal-agent/server/http.js';
 import { createStore } from '../personal-agent/server/modules/core/index.js';
 import { executeAssistantTool } from '../personal-agent/server/modules/assistant/index.js';
-import { calculateShare, checkDailyLimit, hangzhouRules, hangzhouV1 } from '../personal-agent/server/modules/rides/index.js';
+import { calculateShare, checkDailyLimit, hangzhouRules, hangzhouV1, normalizeRequest, rideSummary } from '../personal-agent/server/modules/rides/index.js';
 import { createExchangeServer } from '../shared-backend/server/exchange.js';
 import { createExchangeStore } from '../shared-backend/server/exchange-store.js';
 import { jsonRequest } from './helpers/json-request.js';
@@ -318,4 +318,17 @@ test('乘客发布需求、司机搜索接单邀请，司机/乘客列表分开'
     poolId: found.poolId, publicationId: found.items[0].publicationId, seatCount: 3,
   });
   assert.equal(invite.created, true);
+});
+
+test('精确地址只存个人端，池摘要只到区县', () => {
+  const now = Date.now();
+  const trip = normalizeRequest({
+    origin: { regionCode: '330106', addressText: '西湖文化广场', lat: 30.28, lng: 120.16, crs: 'gcj02' },
+    destination: { regionCode: '330108', addressText: '滨江星光大道', lat: 30.21, lng: 120.21, crs: 'gcj02' },
+    startsAt: now + 3600000, endsAt: now + 7200000, seatCount: 1,
+  }, hangzhouRules({}), now);
+  assert.equal(trip.exactOrigin.addressText, '西湖文化广场');
+  assert.equal(trip.origin.label, '西湖区');
+  const summary = JSON.stringify(rideSummary({ ...trip, role: 'driver', amountCents: 0, travelRef: 'x' }, hangzhouRules({}), now));
+  assert.ok(!summary.includes('西湖文化广场') && !summary.includes('星光大道'));
 });

@@ -1,9 +1,11 @@
-import { setRidesVisible } from './app.js?v=11';
-import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=11';
-import { createShop } from './shop.js?v=11';
-import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=11';
-import { createNav } from './nav.js?v=11';
-import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=11';
+import { setRidesVisible } from './app.js?v=12';
+import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=12';
+import { createShop } from './shop.js?v=12';
+import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=12';
+import { createNav } from './nav.js?v=12';
+import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=12';
+import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=12';
+import { loadAmap, reverseGeocode, searchPoi } from './map.js?v=12';
 
 const $ = id => document.getElementById(id);
 const row = id => $(id).content.firstElementChild.cloneNode(true);
@@ -44,7 +46,7 @@ function showPage(id) {
   current = id;
   $(id).hidden = false;
   syncNav();
-  if (id === 'rides') setRidesVisible(true);
+  if (id === 'rides') { setRidesVisible(true); if (!originLocated && !originManual) locateOrigin(); }
   if (id === 'pools' && !directoryRequest) refreshDirectory();
   if (id === 'shop') shop.open(settings, shopCache());
   if (id === 'chat' && unread) scrollMessages();
@@ -432,12 +434,14 @@ function renderCachedDetail(title, demo) {
 }
 $('retryFeature').onclick = () => loadFeature($('detailTitle').textContent);
 
-// 出行双角色：乘客找车/发布需求，司机发布行程/接单；角色与服务记忆在本机。
+// 出行双角色：入口先选乘客/司机（可跳过默认乘客），之后出行页/首页/我的按角色呈现，可切换。
 let rideRole = 'passenger';
 let rideService = 'carpool';
+let entryRoleChosen = false;
 try {
   rideRole = localStorage.getItem('wifree.rides.role') === 'driver' ? 'driver' : 'passenger';
   rideService = localStorage.getItem('wifree.rides.service') === 'pro' ? 'pro' : 'carpool';
+  entryRoleChosen = localStorage.getItem('wifree.entry.roleChosen') === '1';
 } catch { /* 隐私模式 */ }
 function applyRideRole() {
   $('rolePassenger').classList.toggle('active', rideRole === 'passenger');
@@ -453,16 +457,202 @@ function applyRideRole() {
   $('proText').textContent = rideRole === 'driver'
     ? '需网约车驾驶员证与车辆运输证，资质审核暂未开放。'
     : '需营运资质平台运营，暂未开放叫车。';
+  // 首页/我的文案随角色适配
+  const driver = rideRole === 'driver';
+  $('greetingTitle').innerHTML = driver ? '你好，司机师傅，<br>今天顺路去哪？' : '你好，<br>今天想去哪？';
+  $('roleHint').textContent = driver ? '司机模式：到「出行」发布行程或接单。' : '乘客模式：到「出行」找顺风车或发布需求。';
+  $('roleBadge').textContent = driver ? '司机' : '乘客';
+  $('roleCardHint').textContent = driver
+    ? '当前以司机身份使用出行：发布行程、接单。' : '当前以乘客身份使用出行：找车、发布需求。';
+  $('mineRolePassenger').classList.toggle('active', !driver);
+  $('mineRoleDriver').classList.toggle('active', driver);
+  $('mineRolePassenger').setAttribute('aria-selected', !driver);
+  $('mineRoleDriver').setAttribute('aria-selected', driver);
+  const ridesNav = document.querySelector('[data-nav-id="rides"]');
+  if (ridesNav) ridesNav.setAttribute('aria-label', driver ? '出行（司机）' : '出行（乘客）');
   try {
     localStorage.setItem('wifree.rides.role', rideRole);
     localStorage.setItem('wifree.rides.service', rideService);
   } catch { /* 隐私模式 */ }
 }
-$('rolePassenger').onclick = () => { rideRole = 'passenger'; applyRideRole(); };
-$('roleDriver').onclick = () => { rideRole = 'driver'; applyRideRole(); };
+function chooseEntryRole(role) {
+  rideRole = role === 'driver' ? 'driver' : 'passenger';
+  entryRoleChosen = true;
+  try { localStorage.setItem('wifree.entry.roleChosen', '1'); } catch { /* 隐私模式 */ }
+  applyRideRole();
+  if ($('entryRole').open) $('entryRole').close();
+  toast(rideRole === 'driver' ? '已切换到司机模式' : '已切换到乘客模式');
+}
+$('rolePassenger').onclick = () => chooseEntryRole('passenger');
+$('roleDriver').onclick = () => chooseEntryRole('driver');
+$('mineRolePassenger').onclick = () => chooseEntryRole('passenger');
+$('mineRoleDriver').onclick = () => chooseEntryRole('driver');
+$('entryPassenger').onclick = () => chooseEntryRole('passenger');
+$('entryDriver').onclick = () => chooseEntryRole('driver');
+$('entrySkip').onclick = () => chooseEntryRole('passenger');
 $('serviceCarpool').onclick = () => { rideService = 'carpool'; applyRideRole(); };
 $('servicePro').onclick = () => { rideService = 'pro'; applyRideRole(); };
 applyRideRole();
+// 首次打开（未选过角色）先在入口区分乘客/司机；跳过默认乘客，之后不再弹。
+if (!entryRoleChosen && typeof $('entryRole').showModal === 'function') {
+  try { $('entryRole').showModal(); } catch { /* 已打开 */ }
+}
+
+
+// 起终点具体地址：默认出发地=当前位置（定位+逆地理），可搜索 POI / 地图选点 / 手动改区县。
+// 精确地址只随草稿存个人端，池摘要仍只到区县。
+const endpointState = new Map(); // "formId:from|to" -> {addressText, lat, lng, crs, source}
+let originManual = false;
+let originLocated = false;
+function endpointKey(formId, field) { return formId + ':' + field; }
+function setEndpoint(formId, field, value) {
+  endpointState.set(endpointKey(formId, field), value);
+  const form = $(formId);
+  const select = form?.querySelector(`select[name="${field}"]`);
+  if (select && value?.districtCode) select.value = value.districtCode;
+  const input = form?.querySelector(`input[data-endpoint="${field}"]`);
+  if (input && value?.addressText) input.value = value.addressText;
+}
+function endpointPayload(formId, field, districtCode) {
+  const point = endpointState.get(endpointKey(formId, field));
+  if (!point?.addressText && point?.lat == null) return { regionCode: districtCode };
+  return { regionCode: districtCode, addressText: point.addressText || '',
+    ...(point.lat != null ? { lat: point.lat, lng: point.lng, crs: point.crs || 'wgs84' } : {}) };
+}
+function applyOriginToForms(value) {
+  for (const formId of ['rideSearch', 'rideRequestForm', 'ridePublishForm', 'requestSearch']) {
+    setEndpoint(formId, 'from', value);
+  }
+  $('originStatus').textContent = originLabel({ district: districtByCode(value.districtCode),
+    address: value.addressText, source: value.source });
+}
+async function locateOrigin() {
+  $('originStatus').textContent = '正在定位当前位置…';
+  if (!window.isSecureContext || !navigator.geolocation) {
+    $('originStatus').textContent = '定位不可用（需 HTTPS 并允许定位），请手动选择出发区县或搜索地址。';
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(async ({ coords }) => {
+    const { latitude: lat, longitude: lng } = coords;
+    let district = nearestDistrict(lat, lng);
+    let address = '';
+    try {
+      const result = await reverseGeocode(lat, lng);
+      address = result.address;
+      district = districtFromComponent(result.component) || district;
+    } catch { /* 无逆地理时就近区县兜底 */ }
+    originLocated = true;
+    if (!originManual) {
+      applyOriginToForms({ districtCode: district?.code, addressText: address, lat, lng, crs: 'wgs84', source: 'gps' });
+    }
+  }, () => {
+    $('originStatus').textContent = '定位失败，请手动选择出发区县，或搜索具体地址。';
+  }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+}
+$('relocate').onclick = () => { originManual = false; locateOrigin(); };
+
+// 给每个起终点下拉加具体地址搜索 + 地图选点
+let mapPickTarget = null;
+let mapPickValue = null;
+async function openMapPick(formId, field) {
+  mapPickTarget = { formId, field };
+  mapPickValue = null;
+  $('mapPickConfirm').disabled = true;
+  $('mapPickStatus').textContent = '正在加载地图…';
+  $('mapPick').showModal();
+  try {
+    const sdk = await loadAmap();
+    const canvas = $('mapPickCanvas');
+    canvas.replaceChildren();
+    const map = new sdk.Map(canvas, { zoom: 13, center: [120.155, 30.26] });
+    $('mapPickStatus').textContent = '点地图选择具体地址。';
+    map.on('click', async event => {
+      const { lng, lat } = event.lnglat;
+      map.clearMap();
+      map.add(new sdk.Marker({ position: [lng, lat] }));
+      $('mapPickStatus').textContent = '正在解析地址…';
+      try {
+        // 高德坐标是 GCJ-02，逆地理直接用 SDK
+        await new Promise((resolve, reject) => sdk.plugin('AMap.Geocoder', resolve, reject));
+        const info = await new Promise((resolve, reject) => {
+          new sdk.Geocoder({ city: '杭州' }).getAddress([lng, lat], (status, result) =>
+            status === 'complete' && result?.regeocode ? resolve(result.regeocode) : reject(new Error('解析失败')));
+        });
+        const district = districtFromComponent(info.addressComponent);
+        mapPickValue = { districtCode: district?.code, addressText: info.formattedAddress || '', lat, lng, crs: 'gcj02', source: 'map' };
+        $('mapPickStatus').textContent = mapPickValue.addressText || '已选点';
+        $('mapPickConfirm').disabled = !district;
+        if (!district) $('mapPickStatus').textContent += '（不在杭州试点区县内，请重选）';
+      } catch { $('mapPickStatus').textContent = '地址解析失败，请换个位置点选。'; }
+    });
+  } catch { $('mapPickStatus').textContent = '地图加载失败，请改用地址搜索或手动选区县。'; }
+}
+$('mapPickConfirm').onclick = event => {
+  if (!mapPickTarget || !mapPickValue) return;
+  event.preventDefault();
+  if (mapPickTarget.field === 'from') originManual = true;
+  setEndpoint(mapPickTarget.formId, mapPickTarget.field, mapPickValue);
+  if (mapPickTarget.field === 'from') {
+    $('originStatus').textContent = originLabel({ district: districtByCode(mapPickValue.districtCode),
+      address: mapPickValue.addressText, source: 'manual' });
+  }
+  $('mapPick').close();
+};
+for (const formId of ['rideSearch', 'rideRequestForm', 'ridePublishForm', 'requestSearch']) {
+  const form = $(formId);
+  if (!form) continue;
+  for (const field of ['from', 'to']) {
+    const select = form.querySelector(`select[name="${field}"]`);
+    if (!select) continue;
+    const picker = document.createElement('div');
+    picker.className = 'endpointPicker';
+    picker.innerHTML = `<div class="row"><input type="search" data-endpoint="${field}" placeholder="${field === 'from' ? '出发具体地址（搜索地点）' : '到达具体地址（搜索地点）'}" autocomplete="off"><button type="button" class="secondary">地图选点</button></div><div class="poiResults" hidden></div>`;
+    select.closest('label')?.after(picker);
+    const input = picker.querySelector('input');
+    const results = picker.querySelector('.poiResults');
+    picker.querySelector('button').onclick = () => openMapPick(formId, field);
+    select.addEventListener('change', () => {
+      if (field === 'from') {
+        originManual = true;
+        const district = districtByCode(select.value);
+        $('originStatus').textContent = district
+          ? originLabel({ district, address: '', source: 'manual' }) : '出发地：杭州全市（手动）';
+      }
+      const point = endpointState.get(endpointKey(formId, field));
+      if (point) endpointState.set(endpointKey(formId, field), { ...point, districtCode: select.value });
+    });
+    let timer;
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      const keyword = input.value.trim();
+      if (keyword.length < 2) { results.hidden = true; return; }
+      timer = setTimeout(async () => {
+        try {
+          const pois = await searchPoi(keyword);
+          results.replaceChildren(...pois.map(poi => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.innerHTML = '';
+            const strong = document.createElement('strong'); strong.textContent = poi.name;
+            const small = document.createElement('small'); small.textContent = poi.address;
+            button.append(strong, small);
+            button.onclick = () => {
+              const district = hangzhouDistricts.find(d => d.name === poi.districtName) || nearestDistrict(poi.lat, poi.lng);
+              if (field === 'from') originManual = true;
+              setEndpoint(formId, field, { districtCode: district?.code, addressText: poi.name + '（' + poi.address + '）',
+                lat: poi.lat, lng: poi.lng, crs: 'gcj02', source: 'poi' });
+              results.hidden = true;
+              if (field === 'from') $('originStatus').textContent = originLabel({ district, address: poi.name, source: 'manual' });
+            };
+            return button;
+          }));
+          results.hidden = !pois.length;
+          if (!pois.length) results.textContent = '没搜到，换个关键词或地图选点。';
+        } catch { results.hidden = false; results.textContent = '地址搜索不可用，请手动选区县或地图选点。'; }
+      }, 350);
+    });
+  }
+}
 
 function renderRideResults(rides, demo) {
   $('ridesMode').hidden = !demo; $('ridesMode').textContent = '演示'; $('ridesStatus').textContent = demo ? '以下行程为演示数据' : `找到 ${rides.length} 条行程`;
@@ -502,7 +692,7 @@ $('rideRequestForm').onsubmit = async event => {
   const form = Object.fromEntries(new FormData(event.currentTarget));
   const startsAt = new Date(form.departureAt).getTime();
   await submitRideDraft({
-    role: 'passenger', origin: { regionCode: form.from }, destination: { regionCode: form.to },
+    role: 'passenger', origin: endpointPayload('rideRequestForm', 'from', form.from), destination: endpointPayload('rideRequestForm', 'to', form.to),
     startsAt, endsAt: startsAt + 3600000, seatCount: Number(form.seats),
   }, $('rideRequestStatus'), '演示模式：仅本地提示，需求未发布。', '需求已提交到工作站，去「我的需求」预览发布到池子。');
 };
@@ -517,7 +707,7 @@ $('ridePublishForm').onsubmit = async event => {
   const startsAt = new Date(form.departureAt).getTime();
   const distanceMeters = Math.round(Number(form.distanceKm) * 1000);
   const ok = await submitRideDraft({
-    role: 'driver', origin: { regionCode: form.from }, destination: { regionCode: form.to },
+    role: 'driver', origin: endpointPayload('ridePublishForm', 'from', form.from), destination: endpointPayload('ridePublishForm', 'to', form.to),
     startsAt, endsAt: startsAt + 3600000, seatCount: Number(form.seats), distanceMeters,
     centsPerKm: distanceMeters ? Math.round(Number(form.amount) * 100 * 1000 / distanceMeters) : 0,
   }, $('ridePublishStatus'), '演示模式：仅本地提示，行程未发布。', '行程已提交到工作站，去「我的行程」预览发布到池子。');
@@ -660,5 +850,5 @@ $('preferences').onsubmit = event => {
 };
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('/sw.js?v=11', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
+  navigator.serviceWorker.register('/sw.js?v=12', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
 }

@@ -9,9 +9,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css?v=11">
-  <link rel="stylesheet" href="/workstation.css?v=11">
-  <script type="module" src="/workstation.js?v=11"></script>
+  <link rel="stylesheet" href="/styles.css?v=12">
+  <link rel="stylesheet" href="/workstation.css?v=12">
+  <script type="module" src="/workstation.js?v=12"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -59,7 +59,8 @@
         <div id="welcome">
           <div class="greeting">
             <img src="/lake.svg" alt="">
-            <h1>你好，<br>今天想聊点什么？</h1>
+            <h1 id="greetingTitle">你好，<br>今天想聊点什么？</h1>
+            <p class="hint" id="roleHint"></p>
           </div>
           <div class="sectionHead">
             <h2>试试这样问</h2>
@@ -155,6 +156,12 @@
         <button type="button" id="serviceCarpool" role="tab">顺风车</button>
         <button type="button" id="servicePro" role="tab">专业打车</button>
       </div>
+      <div class="originBar">
+        <svg><use href="#pin"/></svg>
+        <span id="originStatus" role="status">出发地默认当前位置，进入出行后自动定位…</span>
+        <button type="button" class="plain" id="relocate">重新定位</button>
+      </div>
+      <p class="hint">出发/到达可选具体地址（搜索或地图选点）；发布到池子只显示区县，精确地址选定后交换。</p>
       <div id="proPanel" hidden><section class="entry"><strong id="proTitle">专业打车</strong><p id="proText">需营运资质，暂未开放。</p></section></div>
       <div id="passengerPanel">
         <div class="sectionHead"><h2><svg><use href="#car"/></svg>乘客 · 找车</h2><span class="badge demo" id="ridesMode">演示</span></div>
@@ -239,6 +246,14 @@
           <div class="avatar"><svg><use href="#user"/></svg></div>
           <div><h2><span id="identityName">小禾</span><span class="badge demo" id="identityBadge">演示</span></h2><p id="identitySub">杭州 · 社区志愿者</p></div>
         </section>
+        <section class="card block" id="roleCard">
+          <div class="sectionHead"><h2>出行角色</h2><span class="badge" id="roleBadge">乘客</span></div>
+          <p class="hint" id="roleCardHint">当前以乘客身份使用出行：找车、发布需求。</p>
+          <div class="roleSwitch" role="tablist" aria-label="切换出行角色">
+            <button type="button" id="mineRolePassenger" role="tab">我是乘客</button>
+            <button type="button" id="mineRoleDriver" role="tab">我是司机</button>
+          </div>
+        </section>
         <section class="card block" id="syncCard">
           <div class="sectionHead"><h2>数据同步</h2><button class="plain" id="syncNow" type="button"><svg><use href="#refresh"/></svg><span>立即同步</span></button></div>
           <p id="syncStatus" role="status">尚未链接工作站，链接后自动同步全部数据到本机。</p>
@@ -313,6 +328,20 @@
       </div>
     </div>
   </template>
+  <dialog id="entryRole" aria-labelledby="entryRoleTitle">
+    <div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>工作站</span></div>
+    <h2 id="entryRoleTitle">你主要以什么身份出行？</h2>
+    <p>选好后出行页、首页提示会按这个角色呈现，之后在「我的」里随时能切换。</p>
+    <div class="entryRoles">
+      <button type="button" id="entryPassenger" class="entryRoleCard">
+        <svg><use href="#user"/></svg><strong>我是乘客</strong><span>找顺风车、发布出行需求，等司机接单</span>
+      </button>
+      <button type="button" id="entryDriver" class="entryRoleCard">
+        <svg><use href="#car"/></svg><strong>我是司机</strong><span>发布顺路行程、搜索乘客需求接单</span>
+      </button>
+    </div>
+    <button type="button" class="plain entrySkip" id="entrySkip">先跳过，默认乘客</button>
+  </dialog>
   <nav aria-label="底部导航">
     <div class="tabs">
       <button id="navChat" aria-controls="chat" aria-current="page"><svg><use href="#chatIcon"/></svg>对话</button>
@@ -342,6 +371,13 @@
     <div class="sheetActions"><button data-nav-close>取消</button></div>
   </dialog>
   <div id="toast" role="status" hidden><span id="toastText"></span><button id="toastAction" hidden></button></div>
+  <dialog id="mapPick" aria-labelledby="mapPickTitle">
+    <h2 id="mapPickTitle">地图选点</h2>
+    <p id="mapPickHint">点地图选择具体地址。</p>
+    <div id="mapPickCanvas" style="height:320px;border-radius:12px;overflow:hidden"></div>
+    <p id="mapPickStatus" role="status"></p>
+    <form method="dialog"><button class="secondary">取消</button><button class="primary" id="mapPickConfirm" value="confirm" disabled>用这个地址</button></form>
+  </dialog>
   <dialog id="guide" aria-labelledby="guideTitle">
     <h2 id="guideTitle">使用帮助</h2>
     <p>一人创建房间，把 6 位加入码私下告诉同行人。另一人在同一站点输入加入码，点「加入房间」。每个房间限两人。</p>
