@@ -40,6 +40,8 @@ function boundedInt(value, label, min, max, fallback) {
 
 export function defaultPublicPageSettings() {
   return {
+    // 默认关闭：主人手动开启并设置 slug 后才公开，绝不自动生成 slug 公开。
+    enabled: false,
     slug: '',
     visibility: { profile: true, shop: true, items: true },
     agent: {
@@ -61,8 +63,11 @@ export function normalizePublicPageSettings(input = {}, previous = defaultPublic
     ? [...new Set((body.blockedIps ?? previous.blockedIps)
       .map((ip) => field(ip, '拉黑 IP', 64)).filter(Boolean))].slice(0, 200)
     : (() => { throw new InputError('拉黑名单应为数组。'); })();
+  const enabled = body.enabled ?? previous.enabled ?? false;
+  if (typeof enabled !== 'boolean') throw new InputError('对外主页开关应为布尔值。');
   return {
-    slug: body.slug == null || body.slug === '' ? previous.slug : validateSlug(body.slug),
+    enabled,
+    slug: body.slug == null ? (previous.slug ?? '') : (body.slug === '' ? '' : validateSlug(body.slug)),
     visibility: {
       profile: visibility.profile !== false,
       shop: visibility.shop !== false,
@@ -90,7 +95,25 @@ export function scrubPublicText(value, max = 500) {
   return String(value ?? '')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '【联系方式已隐藏】')
     .replace(/(?<!\d)(?:\+?86[\s-]?)?1[3-9]\d(?:[\s-]?\d){8}(?!\d)/g, '【联系方式已隐藏】')
+    // 自由文本里的详细地址兜底：街道门牌、小区楼栋单元室不进公开层。
+    .replace(/[^\s，。；,;、]{1,20}(?:路|街|巷|弄|大道)\s*\d+\s*号[^\s，。；,;、]*/g, '【地址已隐藏】')
+    .replace(/[^\s，。；,;、]{1,20}(?:小区|公寓)(?:[^\s，。；,;、]{0,12}(?:栋|幢|单元|室))?/g, '【地址已隐藏】')
+    .replace(/\d+\s*(?:栋|幢|单元|室)/g, '【地址已隐藏】')
     .slice(0, max);
+}
+
+const detailedAddressMarker = /(路|街|巷|弄|大道|镇|乡|村|小区|公寓|栋|幢|单元|室|号|\d)/;
+
+// 地区只公布到区/县级：截断街道门牌之后的内容；无法判断层级则不输出，宁缺勿露。
+export function fuzzPublicRegion(value) {
+  const text = String(value ?? '').replace(/\s+/g, '').slice(0, 80);
+  if (!text) return '';
+  const district = text.match(/^(.{2,24}?(?:区|县))/);
+  if (district && !detailedAddressMarker.test(district[1].slice(0, -1))) return district[1];
+  const city = text.match(/^(.{2,16}?市)/);
+  if (city && !detailedAddressMarker.test(city[1].slice(0, -1))) return city[1];
+  if (text.length <= 8 && !detailedAddressMarker.test(text)) return text;
+  return '';
 }
 
 function publicItem(item) {
@@ -117,7 +140,7 @@ export function buildPublicDto({ settings, profile, shop, items }) {
     dto.profile = {
       displayName: scrubPublicText(profile.displayName || profile.name, 60),
       bio: scrubPublicText(profile.bio, 500),
-      region: scrubPublicText(profile.region, 80),
+      region: fuzzPublicRegion(profile.region),
       // 只公布联系方式类型，原文选定后交换。
       contactTypes: [
         ...(profile.email ? ['email'] : []),
@@ -193,16 +216,16 @@ export function createPublicPageService({ store, clock = Date.now, profile, shop
       const raw = store.appSetting('publicPage');
       if (raw) parsed = normalizePublicPageSettings(JSON.parse(raw), parsed);
     } catch { /* 损坏的设置回退默认，不阻断公开层 */ }
-    if (!parsed.slug) {
-      parsed = { ...parsed, slug: 'me-' + randomBytes(4).toString('hex') };
-      store.saveAppSetting('publicPage', JSON.stringify(parsed));
-    }
+    // 旧版自动生成 slug 的存量设置没有 enabled 字段，normalize 后默认关闭，
+    // slug 保留供主人确认后手动开启，不再自动公开。
     return parsed;
   }
 
   function saveSettings(input) {
     const next = normalizePublicPageSettings(input ?? {}, settings());
-    if (!next.slug) next.slug = settings().slug;
+    if (next.enabled && !next.slug) {
+      throw new InputError('开启对外主页前请先设置主页地址（slug）。');
+    }
     store.saveAppSetting('publicPage', JSON.stringify(next));
     return next;
   }
@@ -212,7 +235,10 @@ export function createPublicPageService({ store, clock = Date.now, profile, shop
   }
 
   function requireSlug(slug) {
-    if (slug !== settings().slug) throw new InputError('对外主页不存在。', 404);
+    const cfg = settings();
+    if (!cfg.enabled || !cfg.slug || slug !== cfg.slug) {
+      throw new InputError('对外主页不存在。', 404);
+    }
   }
 
   function conversationView(row, { owner = false } = {}) {
