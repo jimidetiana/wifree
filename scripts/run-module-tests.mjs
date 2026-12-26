@@ -26,6 +26,7 @@ export const moduleTests = {
   reconcile: ['tests/personal-inbox.test.js', 'tests/pool-reconcile.test.js'],
   showcase: ['tests/personal-inbox.test.js'],
   'public-page': ['tests/public-page-chat.test.js', 'tests/http.test.js'],
+  pairing: ['tests/pairing.test.js', 'tests/http.test.js'],
   exchange: ['tests/exchange.test.js'],
   core: ['tests/desk.test.js', 'tests/http.test.js', 'tests/tasks.test.js', 'tests/spacetime.test.js', 'tests/deploy-pool-guard.test.js', 'tests/markdown.test.js', 'tests/test-governance.test.js'],
   'backend-shell': ['tests/backend-shell.test.js'],

@@ -203,6 +203,11 @@ export function createHttpServer(desk, {
       if (pathname === '/public' || pathname.startsWith('/public/')) {
         return new URL(request.url, 'http://public.local');
       }
+      // App 配对兑换：唯一公开的 /api 入口，靠一次性短时配对码+服务层限流保护。
+      if (pathname === '/api/pairing/redeem') return new URL(request.url, 'http://pairing.local');
+      // App 配对令牌（扫码兑换的长期令牌）与预览口令并存，任一通过即可访问。
+      const bearer = /^Bearer\s+(.+)$/.exec(request.headers.authorization ?? '')?.[1];
+      if (bearer && desk.verifyAppToken?.(bearer)) return new URL(request.url, 'http://app.local');
       if (previewKey) {
         const url = new URL(request.url, 'http://preview.local');
         if (pathname === '/preview-login' || previewAuthed(request, previewKey)) return url;

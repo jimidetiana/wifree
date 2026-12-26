@@ -16,6 +16,7 @@ import { routes as memory } from './memory/routes.js';
 import { routes as negotiation } from './negotiation/routes.js';
 import { routes as videos } from './videos/routes.js';
 import { routes as public_page } from './public-page/routes.js';
+import { routes as pairing } from './pairing/routes.js';
 
 export const moduleRoutes = [
   { name: 'core', routes: core },
@@ -35,6 +36,7 @@ export const moduleRoutes = [
   { name: 'negotiation', routes: negotiation },
   { name: 'videos', routes: videos },
   { name: 'public-page', routes: public_page },
+  { name: 'pairing', routes: pairing },
 ];
 
 export function allModuleRoutes(desk, ctx) {

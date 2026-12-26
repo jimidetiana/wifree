@@ -26,6 +26,7 @@ import { normalizeContactCard, replyChannelFromContacts } from '@wifree/shared/p
 import { createNegotiationService } from './modules/negotiation/index.js';
 import { createVideosService } from './modules/videos/index.js';
 import { createPublicPageService } from './modules/public-page/index.js';
+import { createPairingService } from './modules/pairing/index.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
@@ -91,6 +92,7 @@ export class Desk {
     });
     // 对外主页 + 沟通：agent 只走现有助手模型通道、只读公开 DTO；
     // 无已配置 provider 的 agent 时返回 null，服务层明确降级不假装回复。
+    this.pairing = createPairingService({ store, clock });
     this.publicPage = createPublicPageService({
       store, clock,
       profile: () => this.profile(),
@@ -347,6 +349,11 @@ export class Desk {
   }
 
   // 对外主页 + 沟通接口：委托 public-page 模块（公开 DTO 脱敏、访客令牌、四角色对话）。
+  createPairingCode(input, fallbackStation) { return this.pairing.createCode(input, fallbackStation); }
+  redeemPairingCode(input, ip) { return this.pairing.redeem(input, ip); }
+  verifyAppToken(token) { return this.pairing.verifyToken(token); }
+  listAppTokens() { return this.pairing.listTokens(); }
+  revokeAppToken(id) { return this.pairing.revokeToken(id); }
   publicPageSettings() { return this.publicPage.settings(); }
   savePublicPageSettings(input) { return this.publicPage.saveSettings(input); }
   publicPageDto(slug) { return this.publicPage.publicDto(slug); }
