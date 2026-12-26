@@ -1,6 +1,6 @@
 // App 全量同步：链接工作站后把各域数据拉到手机本地缓存，离线可看；
 // 增量刷新逐源更新，单源失败保留旧缓存并记录错误。写操作仍回工作站执行。
-import { stationConnected, stationRequest } from './services.js?v=16';
+import { stationConnected, stationRequest } from './services.js?v=17';
 
 export const syncCacheKey = 'wifree.sync.v1';
 

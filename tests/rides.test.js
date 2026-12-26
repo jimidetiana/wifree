@@ -377,3 +377,30 @@ test('助手代填顺风车表单卡片，缺一口价弹窗补，齐全建草�
   const published = await executeAssistantTool(host, 'publish_ride', { id: full.formCard.draftId });
   assert.equal(published.status, 'published');
 });
+
+test('证件识别：视觉模型优先填充，本地 OCR 兜底抽取，无模型明确降级', async () => {
+  const { recognizeQualificationDoc, extractFromOcrText } = await import('../personal-agent/server/modules/rides/ocr.js');
+  const image = 'data:image/jpeg;base64,' + Buffer.from('fake-jpeg').toString('base64');
+  const vision = await recognizeQualificationDoc({ docId: 'vehicleLicense', image }, {
+    callModel: async ({ messages }) => {
+      assert.equal(messages[0].content[1].type, 'image');
+      return '{"name":"张三","plate":"浙A·12345","model":"比亚迪秦PLUS","color":"白色","seats":5,"validUntil":"2027年6月30日","evil":"x"}';
+    },
+  });
+  assert.equal(vision.source, 'vision');
+  assert.deepEqual(vision.fields, { name: '张三', plate: '浙A12345', model: '比亚迪秦PLUS', color: '白色', seats: 5, validUntil: '2027-06-30' });
+  const local = await recognizeQualificationDoc({ docId: 'driverLicense', image }, {
+    callModel: async () => null,
+    localOcr: async () => '姓名 张三 证号 330106199001011234 有效期限 2021-01-01 至 2027-01-01 车牌 浙A12345 核定载人数 5',
+  });
+  assert.equal(local.source, 'local-ocr');
+  assert.equal(local.fields.name, '张三');
+  assert.equal(local.fields.validUntil, '2027-01-01');
+  const none = await recognizeQualificationDoc({ docId: 'insurance', image }, {
+    callModel: async () => { throw new Error('模型不支持图片'); }, localOcr: async () => null,
+  });
+  assert.equal(none.recognized, false);
+  assert.match(none.note, /手动填写/);
+  assert.equal(extractFromOcrText('浙B67890').plate, '浙B67890');
+  await assert.rejects(recognizeQualificationDoc({ docId: 'x', image }, {}), /证件类型/);
+});

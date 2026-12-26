@@ -88,6 +88,13 @@ export class Desk {
     this.rides = createRidesService({
       store, clock, env, currentPoolId: () => this.currentPoolId(),
       poolPluginFor: (id) => this.poolPluginFor(id), contacts: () => this.poolContacts(),
+      // 证件识别优先已配置的视觉模型（助手所用 provider）；无配置返回 null 走本地 OCR 兜底。
+      callModel: async ({ system, messages, temperature }) => {
+        const agent = this.store.agents().find((entry) => entry.providerId);
+        const provider = agent && this.store.provider(agent.providerId);
+        if (!provider) return null;
+        return callProvider(provider, { system, messages, temperature }, this.request);
+      },
     });
     this.shopOrderService = createShopOrderService({
       store, clock,

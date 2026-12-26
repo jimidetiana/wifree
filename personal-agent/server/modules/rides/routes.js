@@ -22,5 +22,6 @@ export function routes(desk) {
     ['GET', /^\/api\/rides\/qualification$/, () => rides.qualification()],
     ['PUT', /^\/api\/rides\/qualification$/, (_, body) => rides.saveQualification(body)],
     ['POST', /^\/api\/rides\/qualification\/review$/, (_, body) => rides.reviewQualification(body)],
+    ['POST', /^\/api\/rides\/qualification\/recognize$/, (_, body) => rides.recognizeQualification(body)],
   ];
 }

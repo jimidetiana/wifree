@@ -9,9 +9,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css?v=16">
-  <link rel="stylesheet" href="/workstation.css?v=16">
-  <script type="module" src="/workstation.js?v=16"></script>
+  <link rel="stylesheet" href="/styles.css?v=17">
+  <link rel="stylesheet" href="/workstation.css?v=17">
+  <script type="module" src="/workstation.js?v=17"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -178,26 +178,121 @@
           <label>空余座位<input name="seats" type="number" min="1" max="6" value="1" required></label><label>整组一口价（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>预计里程（公里，可选）<input name="distanceKm" type="number" min="0.1" step="0.1"></label>
           <p class="hint">价格自由定整组一口价；杭州地区合乘规则仅作提示，本站不拦截，请自行核对当地规定。</p><p id="ridePublishStatus" role="status"></p><button class="primary">提交行程</button>
         </form>
-        <details class="ridePublish" id="qualPanel" open><summary>司机资质认证（驾驶证/行驶证/保险/车辆，专业另需双证）</summary>
+        <details class="ridePublish" id="qualPanel" open><summary>司机信息 · 拍照识别录入（驾驶证/行驶证/保险/车辆）</summary>
           <p class="hint" id="qualStatus">链接工作站后读取资质状态。顺风车司机需驾驶证、行驶证、保险与车辆信息全部通过；专业打车另需双证。证件加密存工作站，不进共享池。</p>
-          <form id="qualForm" class="rideForm">
-            <label>车牌号<input name="plate" required placeholder="浙A·12345"></label>
-            <label>车型<input name="model" required placeholder="如 比亚迪秦PLUS"></label>
-            <label>颜色<input name="color" required></label>
-            <label>座位数<input name="seats" type="number" min="2" max="9" value="5" required></label>
-            <label>驾驶证号码<input name="driverLicense-number"></label>
-            <label>驾驶证有效期<input name="driverLicense-validUntil" type="date"></label>
-            <label>驾驶证图片<input name="driverLicense-image" type="file" accept="image/*"></label>
-            <label>行驶证号码<input name="vehicleLicense-number"></label>
-            <label>行驶证有效期<input name="vehicleLicense-validUntil" type="date"></label>
-            <label>行驶证图片<input name="vehicleLicense-image" type="file" accept="image/*"></label>
-            <label>保险公司<input name="insurance-issuer"></label>
-            <label>保险有效期<input name="insurance-validUntil" type="date"></label>
-            <label>保单图片<input name="insurance-image" type="file" accept="image/*"></label>
-            <label>身份证号码（可选）<input name="idCard-number"></label>
-            <label>网约车驾驶员证号（专业）<input name="professionalDriverCert-number"></label>
-            <label>车辆运输证号（专业）<input name="vehicleTransportCert-number"></label>
-            <button class="primary">提交资质审核</button>
+          <form id="qualForm" class="qualForm">
+            <section class="qualCard">
+              <header><span class="qualIcon" aria-hidden>🚘</span><div><h3>车辆信息</h3><p>上传行驶证可自动填充</p></div></header>
+              <div class="qualFields">
+                <label>车牌号<input name="plate" required placeholder="浙A12345"></label>
+                <label>车型<input name="model" required placeholder="如 比亚迪秦PLUS"></label>
+                <label>颜色<input name="color" required placeholder="如 白色"></label>
+                <label>座位数（含司机）<input name="seats" type="number" min="2" max="9" value="5" required></label>
+              </div>
+            </section>
+            <section class="qualCard" data-doc="driverLicense">
+              <header><span class="qualIcon" aria-hidden>🪪</span><div><h3>驾驶证</h3><p>顺风车必需</p></div>
+              <span class="qualBadge" data-qual-badge="driverLicense">未提交</span></header>
+              <label class="qualSlot" data-qual-slot="driverLicense">
+                <input type="file" accept="image/*" name="driverLicense-image" hidden>
+                <span class="qualSlotEmpty">📷<strong>拍照 / 上传驾驶证</strong><small>✨ 自动识别填充</small></span>
+                <img alt="驾驶证预览" hidden>
+                <span class="qualBusy" hidden>识别中…</span>
+              </label>
+              <p class="qualNote" data-qual-note="driverLicense" hidden></p>
+              <div class="qualFields">
+                <label>姓名<input name="driverLicense-name" placeholder="识别或手动填写"></label>
+                <label>证件号码<input name="driverLicense-number" placeholder="识别或手动填写"></label>
+                <label>发证/承保机构<input name="driverLicense-issuer"></label>
+                <label>有效期至<input name="driverLicense-validUntil" type="date"></label>
+              </div>
+            </section>
+            <section class="qualCard" data-doc="vehicleLicense">
+              <header><span class="qualIcon" aria-hidden>🚗</span><div><h3>行驶证</h3><p>顺风车必需</p></div>
+              <span class="qualBadge" data-qual-badge="vehicleLicense">未提交</span></header>
+              <label class="qualSlot" data-qual-slot="vehicleLicense">
+                <input type="file" accept="image/*" name="vehicleLicense-image" hidden>
+                <span class="qualSlotEmpty">📷<strong>拍照 / 上传行驶证</strong><small>✨ 自动识别填充</small></span>
+                <img alt="行驶证预览" hidden>
+                <span class="qualBusy" hidden>识别中…</span>
+              </label>
+              <p class="qualNote" data-qual-note="vehicleLicense" hidden></p>
+              <div class="qualFields">
+                <label>姓名<input name="vehicleLicense-name" placeholder="识别或手动填写"></label>
+                <label>证件号码<input name="vehicleLicense-number" placeholder="识别或手动填写"></label>
+                <label>发证/承保机构<input name="vehicleLicense-issuer"></label>
+                <label>有效期至<input name="vehicleLicense-validUntil" type="date"></label>
+              </div>
+            </section>
+            <section class="qualCard" data-doc="insurance">
+              <header><span class="qualIcon" aria-hidden>🛡️</span><div><h3>保险（交强险/商业险）</h3><p>顺风车必需</p></div>
+              <span class="qualBadge" data-qual-badge="insurance">未提交</span></header>
+              <label class="qualSlot" data-qual-slot="insurance">
+                <input type="file" accept="image/*" name="insurance-image" hidden>
+                <span class="qualSlotEmpty">📷<strong>拍照 / 上传保险（交强险/商业险）</strong><small>✨ 自动识别填充</small></span>
+                <img alt="保险（交强险/商业险）预览" hidden>
+                <span class="qualBusy" hidden>识别中…</span>
+              </label>
+              <p class="qualNote" data-qual-note="insurance" hidden></p>
+              <div class="qualFields">
+                <label>姓名<input name="insurance-name" placeholder="识别或手动填写"></label>
+                <label>证件号码<input name="insurance-number" placeholder="识别或手动填写"></label>
+                <label>发证/承保机构<input name="insurance-issuer"></label>
+                <label>有效期至<input name="insurance-validUntil" type="date"></label>
+              </div>
+            </section>
+            <section class="qualCard" data-doc="idCard">
+              <header><span class="qualIcon" aria-hidden>👤</span><div><h3>身份证</h3><p>可选</p></div>
+              <span class="qualBadge" data-qual-badge="idCard">未提交</span></header>
+              <label class="qualSlot" data-qual-slot="idCard">
+                <input type="file" accept="image/*" name="idCard-image" hidden>
+                <span class="qualSlotEmpty">📷<strong>拍照 / 上传身份证</strong><small>✨ 自动识别填充</small></span>
+                <img alt="身份证预览" hidden>
+                <span class="qualBusy" hidden>识别中…</span>
+              </label>
+              <p class="qualNote" data-qual-note="idCard" hidden></p>
+              <div class="qualFields">
+                <label>姓名<input name="idCard-name" placeholder="识别或手动填写"></label>
+                <label>证件号码<input name="idCard-number" placeholder="识别或手动填写"></label>
+                <label>发证/承保机构<input name="idCard-issuer"></label>
+                <label>有效期至<input name="idCard-validUntil" type="date"></label>
+              </div>
+            </section>
+            <section class="qualCard" data-doc="professionalDriverCert">
+              <header><span class="qualIcon" aria-hidden>🚕</span><div><h3>网约车驾驶员证</h3><p>专业打车必需</p></div>
+              <span class="qualBadge" data-qual-badge="professionalDriverCert">未提交</span></header>
+              <label class="qualSlot" data-qual-slot="professionalDriverCert">
+                <input type="file" accept="image/*" name="professionalDriverCert-image" hidden>
+                <span class="qualSlotEmpty">📷<strong>拍照 / 上传网约车驾驶员证</strong><small>✨ 自动识别填充</small></span>
+                <img alt="网约车驾驶员证预览" hidden>
+                <span class="qualBusy" hidden>识别中…</span>
+              </label>
+              <p class="qualNote" data-qual-note="professionalDriverCert" hidden></p>
+              <div class="qualFields">
+                <label>姓名<input name="professionalDriverCert-name" placeholder="识别或手动填写"></label>
+                <label>证件号码<input name="professionalDriverCert-number" placeholder="识别或手动填写"></label>
+                <label>发证/承保机构<input name="professionalDriverCert-issuer"></label>
+                <label>有效期至<input name="professionalDriverCert-validUntil" type="date"></label>
+              </div>
+            </section>
+            <section class="qualCard" data-doc="vehicleTransportCert">
+              <header><span class="qualIcon" aria-hidden>📋</span><div><h3>车辆运输证</h3><p>专业打车必需</p></div>
+              <span class="qualBadge" data-qual-badge="vehicleTransportCert">未提交</span></header>
+              <label class="qualSlot" data-qual-slot="vehicleTransportCert">
+                <input type="file" accept="image/*" name="vehicleTransportCert-image" hidden>
+                <span class="qualSlotEmpty">📷<strong>拍照 / 上传车辆运输证</strong><small>✨ 自动识别填充</small></span>
+                <img alt="车辆运输证预览" hidden>
+                <span class="qualBusy" hidden>识别中…</span>
+              </label>
+              <p class="qualNote" data-qual-note="vehicleTransportCert" hidden></p>
+              <div class="qualFields">
+                <label>姓名<input name="vehicleTransportCert-name" placeholder="识别或手动填写"></label>
+                <label>证件号码<input name="vehicleTransportCert-number" placeholder="识别或手动填写"></label>
+                <label>发证/承保机构<input name="vehicleTransportCert-issuer"></label>
+                <label>有效期至<input name="vehicleTransportCert-validUntil" type="date"></label>
+              </div>
+            </section>
+            <button class="primary qualSubmit">核对无误，提交资质审核</button>
           </form>
         </details>
         <details class="ridePublish" open><summary>接单：搜索乘客需求</summary>

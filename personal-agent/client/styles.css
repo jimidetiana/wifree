@@ -1191,3 +1191,37 @@ button.video-tag { cursor: pointer; }
 .entry-role-card span { color: var(--muted); font-size: 13px; }
 .entry-role-card:hover { border-color: var(--green); background: #f2f7ef; }
 .entry-role-skip { border: 0; background: transparent; color: var(--muted); font: inherit; cursor: pointer; padding: 6px; }
+
+/* 司机信息录入：卡片分组 + 证件槽位 */
+.qual-page { display: grid; gap: 16px; }
+.qual-hero { display: flex; gap: 18px; flex-wrap: wrap; align-items: center; padding: 20px 22px; border-radius: 18px; color: #fff; background: linear-gradient(135deg, #0d5c3f, #12805c 55%, #1a9e75); box-shadow: 0 10px 26px rgba(13,92,63,.25); }
+.qual-hero h2 { margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
+.qual-hero p { margin: 4px 0; opacity: .92; font-size: 13.5px; line-height: 1.55; }
+.qual-hero-main { flex: 1 1 320px; min-width: 0; }
+.qual-hero-state { font-weight: 700; font-size: 15px !important; opacity: 1 !important; }
+.qual-progress { text-align: center; min-width: 104px; }
+.qual-progress strong { font-size: 30px; display: block; line-height: 1; }
+.qual-progress span { font-size: 12px; opacity: .85; }
+.qual-progress-bar { height: 8px; border-radius: 99px; background: rgba(255,255,255,.28); margin-top: 8px; overflow: hidden; }
+.qual-progress-bar i { display: block; height: 100%; border-radius: 99px; background: #ffd166; transition: width .5s ease; }
+.qual-card { background: var(--surface, #fff); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; display: grid; gap: 12px; box-shadow: 0 2px 10px rgba(20,40,30,.05); }
+.qual-card > header { display: flex; align-items: center; gap: 12px; }
+.qual-card > header > div { flex: 1; min-width: 0; }
+.qual-card h3 { margin: 0; font-size: 16px; }
+.qual-card header p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
+.qual-card-icon { width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; font-size: 20px; background: #e8f4ec; color: #0d5c3f; flex: none; }
+.qual-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.qual-doc.state-approved { border-color: #9fd3ae; }
+.qual-doc.state-rejected, .qual-doc.state-expired { border-color: #f0b4ac; }
+.qual-slot { position: relative; border: 1.5px dashed #b9d2c2; border-radius: 14px; background: #f4faf6; min-height: 118px; cursor: pointer; font: inherit; display: grid; place-items: center; overflow: hidden; padding: 0; transition: border-color .2s, background .2s; }
+.qual-slot:hover { border-color: #12805c; background: #ecf6ef; }
+.qual-slot img { width: 100%; height: 150px; object-fit: cover; display: block; }
+.qual-slot-empty { display: grid; justify-items: center; gap: 5px; color: #0d5c3f; padding: 16px; }
+.qual-slot-empty small { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.qual-slot-busy { position: absolute; inset: auto 0 0 0; display: flex; justify-content: center; gap: 6px; padding: 8px; background: rgba(13,92,63,.88); color: #fff; font-size: 13px; }
+.qual-note { margin: 0; font-size: 13px; color: #0d5c3f; background: #eef7f1; border-radius: 10px; padding: 8px 11px; line-height: 1.5; }
+.qual-saved { margin: 0; font-size: 12.5px; color: var(--muted); }
+.qual-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 14px; }
+.qual-submit { position: sticky; bottom: 12px; display: flex; justify-content: flex-end; }
+.qual-submit button { box-shadow: 0 8px 20px rgba(13,92,63,.3); }
+@media (max-width: 640px) { .qual-grid { grid-template-columns: 1fr; } .qual-hero { padding: 16px; } }

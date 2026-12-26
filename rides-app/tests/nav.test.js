@@ -43,8 +43,8 @@ test('手势阈值与静态接线：白名单、SW 缓存、菜单与模块库',
   const server = readFileSync(new URL('../server.js', import.meta.url), 'utf8');
   assert.match(server, /'nav\.js': 'text\/javascript/);
   const sw = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
-  assert.match(sw, /wifree-rides-shell-v16/);
-  assert.match(sw, /'\/nav\.js\?v=16'/);
+  assert.match(sw, /wifree-rides-shell-v17/);
+  assert.match(sw, /'\/nav\.js\?v=17'/);
   const nav = readFileSync(new URL('../public/nav.js', import.meta.url), 'utf8');
   assert.match(nav, /wifree\.nav\.v1/);
   assert.match(nav, /navigator\.vibrate/);
