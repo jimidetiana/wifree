@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Award, Brain, ChevronRight, Circle, CircleCheck, ClipboardList, CodeXml, Eye, HandHelping, MapPin, Package, Pencil, Plus,
+  Award, Brain, ChevronRight, Circle, CircleCheck, ClipboardList, CodeXml, Eye, Globe, HandHelping, MapPin, Package, Pencil, Plus,
   RefreshCw, Search, Send, Settings2, Store, Trash2, UserRound,
 } from 'lucide-react';
 import { defaultPublicationTtlHours, formatCents, personalLimits, personalModules, personalPublications, publicationMessage } from '@wifree/shared/personal.js';
@@ -11,6 +11,7 @@ import { spacetimeForm, spacetimeFromForm } from '../core/index.js';
 import { ShowcasePanel } from './showcase.jsx';
 import { ShopManagePanel, ShopStorefront } from '../shop/index.js';
 import { DevPagePanel } from '../dev/index.js';
+import { PublicPagePanel } from '../public-page/index.js';
 import { Badge, Button, EmptyState, Field, Mark, Modal, Notice, PageHeader } from '../core/index.js';
 
 const views = {
@@ -29,6 +30,7 @@ export const personalTabs = [
   { id: 'needs', label: '需求', kinds: ['needs'], icon: ClipboardList, description: '我需要的帮助，发布后到池子里匹配。' },
   { id: 'abilities', label: '能力', kinds: ['skills', 'services'], icon: HandHelping, description: '我的特长与能提供的服务。' },
   { id: 'showcase', label: '展示页', kinds: [], icon: Eye, description: '生成我的对外展示页。' },
+  { id: 'public', label: '对外主页', kinds: [], icon: Globe, description: '公开主页、可见性开关与访客对话；公开层只出脱敏摘要。' },
   { id: 'dev', label: '开发', kinds: [], icon: CodeXml, description: '一句话生成页面，沙箱预览。' },
 ];
 
@@ -587,6 +589,7 @@ export function PersonalPage({ tab, section = 'personal', tabs = personalTabs, p
         {tab === 'storefront' && <ShopStorefront />}
         {tab === 'manage' && <ShopManagePanel onPublishItem={(kind, item) => setDialog({ mode: 'publish', kind, item })} />}
         {tab === 'showcase' && <ShowcasePanel />}
+        {tab === 'public' && <PublicPagePanel flash={flash} />}
         {tab === 'dev' && <DevPagePanel providers={providers} navigate={navigate} refresh={refresh} flash={flash} />}
         {dialog?.mode === 'publish' && <PublishPersonalDialog kind={dialog.kind} item={dialog.item} onClose={close} onPublished={(result) => {
           complete(publicationMessage(dialog.kind, result));

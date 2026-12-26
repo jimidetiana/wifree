@@ -25,6 +25,7 @@ import { createMemory } from './modules/memory/index.js';
 import { normalizeContactCard, replyChannelFromContacts } from '@wifree/shared/pool-summary.js';
 import { createNegotiationService } from './modules/negotiation/index.js';
 import { createVideosService } from './modules/videos/index.js';
+import { createPublicPageService } from './modules/public-page/index.js';
 
 const runRecoveryMs = 90_000;
 const runRecoveryGraceMs = 30_000;
@@ -87,6 +88,27 @@ export class Desk {
       shop: () => this.shop(),
       allPersonalItems: () => this.allPersonalItems(),
       tryGeocode: (text) => this.#tryGeocode(text),
+    });
+    // 对外主页 + 沟通：agent 只走现有助手模型通道、只读公开 DTO；
+    // 无已配置 provider 的 agent 时返回 null，服务层明确降级不假装回复。
+    this.publicPage = createPublicPageService({
+      store, clock,
+      profile: () => this.profile(),
+      shop: () => this.shop(),
+      items: () => this.allPersonalItems(),
+      callModel: async ({ system, history }) => {
+        const agent = this.store.agents().find((entry) => entry.providerId);
+        const provider = agent && this.store.provider(agent.providerId);
+        if (!provider) return null;
+        return callProvider(provider, {
+          system,
+          messages: history.map((m) => ({
+            role: m.role.startsWith('visitor') ? 'user' : 'assistant',
+            content: `[${m.role}/${m.purpose}] ${m.content}`,
+          })),
+          temperature: agent.temperature,
+        }, this.request);
+      },
     });
   }
 
@@ -323,6 +345,25 @@ export class Desk {
     this.store.saveAppSetting('profile', JSON.stringify(profile));
     return profile;
   }
+
+  // 对外主页 + 沟通接口：委托 public-page 模块（公开 DTO 脱敏、访客令牌、四角色对话）。
+  publicPageSettings() { return this.publicPage.settings(); }
+  savePublicPageSettings(input) { return this.publicPage.saveSettings(input); }
+  publicPageDto(slug) { return this.publicPage.publicDto(slug); }
+  publicPageHtml(slug) { return this.publicPage.publicPageHtml(slug); }
+  openPublicConversation(slug, input, ip) { return this.publicPage.openConversation(slug, input, ip); }
+  visitorPublicConversation(id, token) { return this.publicPage.visitorConversation(id, token); }
+  visitorPublicMessage(id, token, input, ip) { return this.publicPage.visitorMessage(id, token, input, ip); }
+  ownerPublicConversations() { return this.publicPage.ownerConversations(); }
+  ownerPublicConversation(id) { return this.publicPage.ownerConversation(id); }
+  ownerPublicMessage(id, input) { return this.publicPage.ownerMessage(id, input); }
+  ownerPublicTakeover(id, input) { return this.publicPage.ownerTakeover(id, input); }
+  ownerPublicSetMode(id, input) { return this.publicPage.ownerSetMode(id, input); }
+  ownerPublicSendDraft(id, input) { return this.publicPage.ownerSendDraft(id, input); }
+  ownerPublicDiscardDraft(id) { return this.publicPage.ownerDiscardDraft(id); }
+  ownerPublicClose(id) { return this.publicPage.ownerClose(id); }
+  ownerPublicBlock(id) { return this.publicPage.ownerBlock(id); }
+  ownerPublicRevokeToken(id) { return this.publicPage.ownerRevokeToken(id); }
 
   // 助手长期记忆：只存个人端，主人可在「我的 · 记忆」查看/编辑/删除。
   addMemory(input) {
