@@ -4,6 +4,7 @@ import { api, Badge, Button, Mark, Notice, PageHeader, Switch, useAction } from 
 import { PersonalSubmenu } from '../personal/index.js';
 import { RideForm, timeRange, yuan } from './form.jsx';
 import { MyTrips } from './trips.jsx';
+import { DriverQualification } from './qualification.jsx';
 import './rides.css';
 
 export const ridesTabs = [
@@ -13,6 +14,7 @@ export const ridesTabs = [
   { id: 'driver', label: '发布行程', icon: CarFront },
   { id: 'requests', label: '接单', icon: Search },
   { id: 'trips', label: '我的行程', icon: ClipboardList },
+  { id: 'qualification', label: '司机资质', icon: ShieldCheck },
 ];
 const passengerTabs = ridesTabs.slice(0, 3);
 const driverTabs = ridesTabs.slice(3);
@@ -41,11 +43,11 @@ export function RidesSettings({ enabled, refresh, navigate, role = 'passenger', 
         <Switch label="开启出行服务" checked={enabled} disabled={Boolean(busy)} onChange={change} />
       </div>
       <p>开启后可在「出行」查找杭州顺风车、分享顺路空座。关闭后隐藏入口并撤回未选定的行程，保留本地记录。</p>
-      <div className="rides-role-switch" role="tablist" aria-label="出行角色">
-        <button type="button" role="tab" aria-selected={role === 'passenger'} className={role === 'passenger' ? 'active' : ''} onClick={() => onRole?.('passenger')}>我是乘客</button>
-        <button type="button" role="tab" aria-selected={role === 'driver'} className={role === 'driver' ? 'active' : ''} onClick={() => onRole?.('driver')}>我是司机</button>
-      </div>
-      <p>{role === 'driver' ? '当前司机模式：出行页发布行程、接单。' : '当前乘客模式：出行页找车、发布需求。'}入口选过后不再弹出，可在这里随时切换。</p>
+      <p>{role === 'driver' ? '当前出行身份：司机（发布行程、接单）。' : '当前出行身份：乘客（找车、发布需求）。'}
+        <button type="button" className="rides-role-toggle" onClick={() => onRole?.(role === 'driver' ? 'passenger' : 'driver')}>
+          切换为{role === 'driver' ? '乘客' : '司机'}
+        </button>
+      </p>
       <Notice {...feedback} />
       <div className="rides-actions">
         {enabled && <Button icon={ArrowRight} onClick={() => navigate('rides')}>进入出行</Button>}
@@ -72,7 +74,7 @@ function RulePanel({ rules, role }) {
       </section>
       <section className="panel rides-card">
         <h2><CarFront size={19} /> 专业打车 · {role === 'driver' ? '司机端' : '乘客端'}</h2>
-        <p>{role === 'driver' ? '需网约车驾驶员证与车辆运输证，资质审核暂未开放。' : '需营运资质平台运营，暂未开放叫车。'}</p>
+        <p>{role === 'driver' ? '需网约车驾驶员证与车辆运输证，在「司机资质」提交审核。' : '需营运资质平台运营，暂未开放叫车。'}</p>
       </section>
     </aside>
   );
@@ -173,11 +175,6 @@ export function RidesPage({ tab, pool, connected, inbox, navigate, flash }) {
   const [error, setError] = useState('');
   const [role, setRole] = useState(() => savedRole(tab));
   useEffect(() => { setRole(savedRole(tab)); }, [tab]);
-  function switchRole(next) {
-    setRole(next);
-    try { localStorage.setItem(roleKey, next); localStorage.setItem('wifree.entry.roleChosen', '1'); } catch { /* 隐私模式 */ }
-    navigate(next === 'driver' ? 'rides/driver' : 'rides/search');
-  }
   useEffect(() => {
     const controller = new AbortController();
     api('rides/rules', { signal: controller.signal }).then(setRules).catch((err) => {
@@ -192,10 +189,6 @@ export function RidesPage({ tab, pool, connected, inbox, navigate, flash }) {
   }
   return (
     <div className="rides-page">
-      <div className="rides-role-switch" role="tablist" aria-label="出行角色">
-        <button type="button" role="tab" aria-selected={role === 'passenger'} className={role === 'passenger' ? 'active' : ''} onClick={() => switchRole('passenger')}>我是乘客</button>
-        <button type="button" role="tab" aria-selected={role === 'driver'} className={role === 'driver' ? 'active' : ''} onClick={() => switchRole('driver')}>我是司机</button>
-      </div>
       <PersonalSubmenu section="rides" active={tab} tabs={role === 'driver' ? driverTabs : passengerTabs} label="出行分类" />
       <PageHeader title={role === 'driver' ? '杭州顺风车 · 司机' : '杭州顺风车 · 乘客'} description={role === 'driver' ? '发布顺路行程，或接乘客需求。整组一口价。' : '找顺路车，或发布需求等司机接单。整组一口价。'}>
         <a className="rides-pool" href="#pool"><MapPin size={16} />{pool?.name || (connected ? '当前共享池' : '连接共享池')}<ChevronRight size={15} /></a>
@@ -208,6 +201,7 @@ export function RidesPage({ tab, pool, connected, inbox, navigate, flash }) {
         {tab === 'driver' && <RideForm rules={rules} driver onSave={create} />}
         {tab === 'requests' && <DriverRequests key={pool?.id} {...{ rules, connected, flash }} />}
         {tab === 'trips' && <MyTrips role="driver" {...{ rules, connected, inbox, pool, flash }} />}
+        {tab === 'qualification' && <DriverQualification flash={flash} />}
         <RulePanel rules={rules} role={role} />
       </div>}
     </div>

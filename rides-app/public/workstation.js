@@ -1,11 +1,12 @@
-import { setRidesVisible } from './app.js?v=12';
-import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=12';
-import { createShop } from './shop.js?v=12';
-import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=12';
-import { createNav } from './nav.js?v=12';
-import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=12';
-import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=12';
-import { loadAmap, reverseGeocode, searchPoi } from './map.js?v=12';
+import { setRidesVisible } from './app.js?v=14';
+import { defaultDirectory, loadPools, parsePairingPayload, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=14';
+import { createShop } from './shop.js?v=14';
+import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=14';
+import { createNav } from './nav.js?v=14';
+import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=14';
+import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=14';
+import { loadAmap, reverseGeocode, reverseGeocodeGcj, searchPoi } from './map.js?v=14';
+import { wgs84ToGcj02 } from './geo.js?v=14';
 
 const $ = id => document.getElementById(id);
 const row = id => $(id).content.firstElementChild.cloneNode(true);
@@ -46,7 +47,13 @@ function showPage(id) {
   current = id;
   $(id).hidden = false;
   syncNav();
-  if (id === 'rides') { setRidesVisible(true); if (!originLocated && !originManual) locateOrigin(); }
+  if (id === 'rides') {
+    // 第一次点击出行才选身份（入口分流）；选过之后直接进该角色界面，不再弹。
+    if (!entryRoleChosen && typeof $('entryRole').showModal === 'function' && !$('entryRole').open) {
+      try { $('entryRole').showModal(); } catch { /* 已打开 */ }
+    }
+    setRidesVisible(true); if (!originLocated && !originManual) locateOrigin();
+  }
   if (id === 'pools' && !directoryRequest) refreshDirectory();
   if (id === 'shop') shop.open(settings, shopCache());
   if (id === 'chat' && unread) scrollMessages();
@@ -434,7 +441,8 @@ function renderCachedDetail(title, demo) {
 }
 $('retryFeature').onclick = () => loadFeature($('detailTitle').textContent);
 
-// 出行双角色：入口先选乘客/司机（可跳过默认乘客），之后出行页/首页/我的按角色呈现，可切换。
+// 出行双角色：第一次点击出行时选身份作为默认（可跳过默认乘客），之后直接进该角色界面；
+// 出行页内不放角色切换，换身份只在「我的 → 出行身份」小入口。
 let rideRole = 'passenger';
 let rideService = 'carpool';
 let entryRoleChosen = false;
@@ -444,10 +452,6 @@ try {
   entryRoleChosen = localStorage.getItem('wifree.entry.roleChosen') === '1';
 } catch { /* 隐私模式 */ }
 function applyRideRole() {
-  $('rolePassenger').classList.toggle('active', rideRole === 'passenger');
-  $('roleDriver').classList.toggle('active', rideRole === 'driver');
-  $('rolePassenger').setAttribute('aria-selected', rideRole === 'passenger');
-  $('roleDriver').setAttribute('aria-selected', rideRole === 'driver');
   $('serviceCarpool').classList.toggle('active', rideService === 'carpool');
   $('servicePro').classList.toggle('active', rideService === 'pro');
   $('proPanel').hidden = rideService !== 'pro';
@@ -464,10 +468,7 @@ function applyRideRole() {
   $('roleBadge').textContent = driver ? '司机' : '乘客';
   $('roleCardHint').textContent = driver
     ? '当前以司机身份使用出行：发布行程、接单。' : '当前以乘客身份使用出行：找车、发布需求。';
-  $('mineRolePassenger').classList.toggle('active', !driver);
-  $('mineRoleDriver').classList.toggle('active', driver);
-  $('mineRolePassenger').setAttribute('aria-selected', !driver);
-  $('mineRoleDriver').setAttribute('aria-selected', driver);
+  $('mineRoleToggle').textContent = driver ? '切换为乘客' : '切换为司机';
   const ridesNav = document.querySelector('[data-nav-id="rides"]');
   if (ridesNav) ridesNav.setAttribute('aria-label', driver ? '出行（司机）' : '出行（乘客）');
   try {
@@ -483,20 +484,14 @@ function chooseEntryRole(role) {
   if ($('entryRole').open) $('entryRole').close();
   toast(rideRole === 'driver' ? '已切换到司机模式' : '已切换到乘客模式');
 }
-$('rolePassenger').onclick = () => chooseEntryRole('passenger');
-$('roleDriver').onclick = () => chooseEntryRole('driver');
-$('mineRolePassenger').onclick = () => chooseEntryRole('passenger');
-$('mineRoleDriver').onclick = () => chooseEntryRole('driver');
+$('mineRoleToggle').onclick = () => chooseEntryRole(rideRole === 'driver' ? 'passenger' : 'driver');
 $('entryPassenger').onclick = () => chooseEntryRole('passenger');
 $('entryDriver').onclick = () => chooseEntryRole('driver');
 $('entrySkip').onclick = () => chooseEntryRole('passenger');
 $('serviceCarpool').onclick = () => { rideService = 'carpool'; applyRideRole(); };
 $('servicePro').onclick = () => { rideService = 'pro'; applyRideRole(); };
 applyRideRole();
-// 首次打开（未选过角色）先在入口区分乘客/司机；跳过默认乘客，之后不再弹。
-if (!entryRoleChosen && typeof $('entryRole').showModal === 'function') {
-  try { $('entryRole').showModal(); } catch { /* 已打开 */ }
-}
+// 不在打开 App 时弹身份选择：等第一次点击「出行」时再选（见 showPage），选过后不再弹。
 
 
 // 起终点具体地址：默认出发地=当前位置（定位+逆地理），可搜索 POI / 地图选点 / 手动改区县。
@@ -564,22 +559,33 @@ async function openMapPick(formId, field) {
     const sdk = await loadAmap();
     const canvas = $('mapPickCanvas');
     canvas.replaceChildren();
-    const map = new sdk.Map(canvas, { zoom: 13, center: [120.155, 30.26] });
-    $('mapPickStatus').textContent = '点地图选择具体地址。';
+    const map = new sdk.Map(canvas, { zoom: 15, center: [120.155, 30.26] });
+    $('mapPickStatus').textContent = '正在定位当前位置…点地图选择具体地址。';
+    // 默认定位到自己当前位置：中心+「我」标记，定位失败留在杭州中心手动选。
+    if (window.isSecureContext && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(({ coords }) => {
+        const point = wgs84ToGcj02(coords.latitude, coords.longitude);
+        map.setZoomAndCenter(16, [point.lng, point.lat]);
+        const content = document.createElement('span');
+        content.className = 'marker'; content.style.background = '#007869'; content.textContent = '我';
+        map.add(new sdk.Marker({ position: [point.lng, point.lat], content, anchor: 'center' }));
+        $('mapPickStatus').textContent = '已定位到当前位置，点地图选择具体地址。';
+      }, () => { $('mapPickStatus').textContent = '定位失败（请允许定位权限），点地图选择具体地址。'; },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 });
+    } else {
+      $('mapPickStatus').textContent = '定位需 HTTPS 并允许权限，点地图选择具体地址。';
+    }
+    let pickMarker = null;
     map.on('click', async event => {
       const { lng, lat } = event.lnglat;
-      map.clearMap();
-      map.add(new sdk.Marker({ position: [lng, lat] }));
+      if (pickMarker) map.remove(pickMarker);
+      pickMarker = new sdk.Marker({ position: [lng, lat] });
+      map.add(pickMarker);
       $('mapPickStatus').textContent = '正在解析地址…';
       try {
-        // 高德坐标是 GCJ-02，逆地理直接用 SDK
-        await new Promise((resolve, reject) => sdk.plugin('AMap.Geocoder', resolve, reject));
-        const info = await new Promise((resolve, reject) => {
-          new sdk.Geocoder({ city: '杭州' }).getAddress([lng, lat], (status, result) =>
-            status === 'complete' && result?.regeocode ? resolve(result.regeocode) : reject(new Error('解析失败')));
-        });
-        const district = districtFromComponent(info.addressComponent);
-        mapPickValue = { districtCode: district?.code, addressText: info.formattedAddress || '', lat, lng, crs: 'gcj02', source: 'map' };
+        const info = await reverseGeocodeGcj(lat, lng);
+        const district = districtFromComponent(info.component) || nearestDistrict(lat, lng);
+        mapPickValue = { districtCode: district?.code, addressText: info.address || '', lat, lng, crs: 'gcj02', source: 'map' };
         $('mapPickStatus').textContent = mapPickValue.addressText || '已选点';
         $('mapPickConfirm').disabled = !district;
         if (!district) $('mapPickStatus').textContent += '（不在杭州试点区县内，请重选）';
@@ -850,5 +856,47 @@ $('preferences').onsubmit = event => {
 };
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('/sw.js?v=12', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
+  navigator.serviceWorker.register('/sw.js?v=14', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
 }
+
+// 司机资质：经工作站代理读写，证件加密存个人端。
+const qualStateLabel = { missing: '未提交', pending: '待审核', approved: '已通过', rejected: '已驳回', expired: '已过期' };
+async function loadQualification() {
+  if (!stationConnected(settings)) return;
+  try {
+    const data = await stationJson('/api/rides/qualification');
+    $('qualStatus').textContent = (data.proReady ? '专业打车资质已通过。' : data.carpoolReady ? '顺风车资质已通过。' : '尚未通过，缺：' + data.missing.join('、') + '。')
+      + ' ' + data.docs.map(d => d.label + qualStateLabel[d.state]).join(' · ');
+    const form = $('qualForm');
+    for (const key of ['plate', 'model', 'color', 'seats']) if (data.vehicle?.[key]) form.elements[key].value = data.vehicle[key];
+  } catch (error) { $('qualStatus').textContent = '资质读取失败。' + error.message; }
+}
+function readQualImage(file) {
+  return new Promise((resolve, reject) => {
+    if (!file?.size) return resolve('');
+    if (file.size > 1100000) return reject(new Error('图片超过 1MB，请压缩后再上传。'));
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+$('qualForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!stationConnected(settings)) { $('qualStatus').textContent = '请先在「我的→设置」链接工作站再提交资质。'; return; }
+  const form = new FormData(event.currentTarget);
+  try {
+    const docs = {};
+    for (const id of ['driverLicense', 'vehicleLicense', 'insurance', 'idCard', 'professionalDriverCert', 'vehicleTransportCert']) {
+      const image = await readQualImage(form.get(id + '-image'));
+      const entry = { number: form.get(id + '-number') || undefined, issuer: form.get(id + '-issuer') || undefined,
+        validUntil: form.get(id + '-validUntil') || undefined, ...(image ? { image } : {}) };
+      if (Object.values(entry).some(Boolean)) docs[id] = entry;
+    }
+    await stationJson('/api/rides/qualification', { method: 'PUT', body: JSON.stringify({
+      vehicle: { plate: form.get('plate'), model: form.get('model'), color: form.get('color'), seats: Number(form.get('seats')) }, docs }) });
+    $('qualStatus').textContent = '资质已提交，等待审核。';
+    loadQualification();
+  } catch (error) { $('qualStatus').textContent = '提交失败。' + error.message; }
+};
+loadQualification();

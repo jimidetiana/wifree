@@ -74,6 +74,12 @@ async function proxyMap(url, res, key, securityCode) {
     '/v3/log/init': 'restapi.amap.com',
     '/v3/vectormap': 'fmap01.amap.com',
     '/v4/map/styles': 'webapi.amap.com',
+    // 逆地理/POI 搜索/输入提示走 serviceHost 代理，缺了选点就解析不了地址。
+    '/v3/geocode/regeo': 'restapi.amap.com',
+    '/v3/geocode/geo': 'restapi.amap.com',
+    '/v3/place/text': 'restapi.amap.com',
+    '/v3/place/around': 'restapi.amap.com',
+    '/v3/assistant/inputtips': 'restapi.amap.com',
   };
   if (!key || !securityCode || !hosts[path]) fail(404, '未启用该地图服务');
   url.searchParams.set('key', key);
@@ -98,7 +104,7 @@ async function proxyMap(url, res, key, securityCode) {
 // 防滥用：必须带密钥、同源 POST、路径白名单、限流、封云元数据地址。
 const stationAllow = [
   // 全量同步读接口
-  ['GET', /^\/api\/(state|profile|memories|addresses|showcase|dev-pages|agent-inbox|shop|shop\/orders|videos|videos\/platforms|public-page\/settings|public-page\/conversations|pools|rides\/trips|rides\/trips\/role\/(driver|passenger)|rides\/rules|rides\/settings)$/],
+  ['GET', /^\/api\/(state|profile|memories|addresses|showcase|dev-pages|agent-inbox|shop|shop\/orders|videos|videos\/platforms|public-page\/settings|public-page\/conversations|pools|rides\/trips|rides\/trips\/role\/(driver|passenger)|rides\/rules|rides\/settings|rides\/qualification)$/],
   ['GET', /^\/api\/personal\/(needs|skills|services|products)$/],
   ['GET', /^\/api\/runs\/[\w-]+$/],
   // 写操作回工作站
@@ -106,7 +112,7 @@ const stationAllow = [
   ['POST', /^\/api\/agents\/[\w-]+\/run$/],
   ['POST', /^\/api\/personal\/(needs|skills|services|products)$/],
   ['POST', /^\/api\/public-page\/conversations\/[0-9a-f-]{36}\/(messages|takeover|mode|draft\/send|draft\/discard|close)$/],
-  ['PUT', /^\/api\/(profile|public-page\/settings)$/],
+  ['PUT', /^\/api\/(profile|public-page\/settings|rides\/qualification)$/],
   ['PUT', /^\/api\/memories\/[\w-]+$/],
   ['PUT', /^\/api\/personal\/(needs|skills|services|products)\/[\w-]+$/],
   ['PATCH', /^\/api\/shop\/orders\/[^/]+$/],
@@ -185,6 +191,53 @@ function receivePosition(room, member, body, now) {
       || capturedAt <= member.position?.capturedAt) fail(422, '位置过期或重复，请检查手机时间');
   member.position = { lat, lng, crs, accuracyMeters, capturedAt, simulated };
   member.lastReport = now;
+}
+
+// 地址解析兜底：高德 JS 逆地理受域名白名单/安全密钥影响时，服务端解析。
+// 配 WIFREE_AMAP_WEB_KEY（Web 服务 key）走高德，否则 OpenStreetMap Nominatim 免 key。
+async function geocodeProxy(url, res, webKey) {
+  const headers = { 'User-Agent': 'WiFree/0.1 (rides geocode)' };
+  try {
+    if (url.pathname.endsWith('/reverse')) {
+      const lat = Number(url.searchParams.get('lat')), lng = Number(url.searchParams.get('lng'));
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) fail(400, '坐标不正确');
+      if (webKey) {
+        const r = await fetch('https://restapi.amap.com/v3/geocode/regeo?key=' + webKey
+          + '&location=' + lng + ',' + lat + '&extensions=base', { signal: AbortSignal.timeout(8000) });
+        const d = await r.json();
+        if (d.status === '1' && d.regeocode) return json(res, 200, {
+          address: d.regeocode.formatted_address, component: d.regeocode.addressComponent, provider: 'amap' });
+      }
+      const r = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&accept-language=zh-CN&lat='
+        + lat + '&lon=' + lng, { headers, signal: AbortSignal.timeout(8000) });
+      const d = await r.json();
+      if (!d.display_name) fail(502, '地址解析失败');
+      const a = d.address || {};
+      return json(res, 200, { address: d.display_name, provider: 'osm',
+        component: { district: a.city_district || a.district || a.county || '', city: a.city || '', province: a.state || '' } });
+    }
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 80);
+    if (q.length < 2) fail(400, '请输入地址关键词');
+    if (webKey) {
+      const r = await fetch('https://restapi.amap.com/v3/place/text?key=' + webKey + '&city=杭州&citylimit=true&offset=8&keywords='
+        + encodeURIComponent(q), { signal: AbortSignal.timeout(8000) });
+      const d = await r.json();
+      if (d.status === '1') return json(res, 200, { provider: 'amap', pois: (d.pois || []).map((poi) => {
+        const [lng, lat] = String(poi.location).split(',').map(Number);
+        return { name: poi.name, address: [poi.pname, poi.cityname, poi.adname, poi.address].filter(Boolean).join(''),
+          districtName: poi.adname || '', lat, lng, crs: 'gcj02' };
+      }) });
+    }
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&accept-language=zh-CN&limit=8&countrycodes=cn&q='
+      + encodeURIComponent('杭州市' + q), { headers, signal: AbortSignal.timeout(8000) });
+    const d = await r.json();
+    return json(res, 200, { provider: 'osm', pois: (Array.isArray(d) ? d : []).map((poi) => ({
+      name: poi.name || poi.display_name.split(',')[0], address: poi.display_name,
+      districtName: '', lat: Number(poi.lat), lng: Number(poi.lon), crs: 'wgs84' })) });
+  } catch (error) {
+    if (error.status) throw error;
+    fail(502, '地址解析服务不可用');
+  }
 }
 
 export function createRidesServer({ env = process.env, now = Date.now, idleMs = 15 * 60_000, tickMs = 1000 } = {}) {
@@ -275,6 +328,9 @@ export function createRidesServer({ env = process.env, now = Date.now, idleMs = 
         amapEnabled: Boolean(key), jsKey: key || null, serviceHost: key && securityCode ? '/_AMapService' : null,
       });
       if (path.startsWith('/_AMapService/')) return proxyMap(url, res, key, securityCode);
+      if (path === '/api/geocode/reverse' || path === '/api/geocode/search') {
+        return geocodeProxy(url, res, env.WIFREE_AMAP_WEB_KEY?.trim());
+      }
       const file = path === '/' ? 'index.html' : path.slice(1);
       if (Object.hasOwn(files, file)) {
         // 图标以 base64 文本存仓库（快照推送不支持二进制），serving 时解码。
@@ -292,7 +348,7 @@ export function createRidesServer({ env = process.env, now = Date.now, idleMs = 
       let bucket = proxyAttempts.get(ip);
       if (!bucket || nowMs >= bucket.until) { bucket = { count: 0, until: nowMs + 60_000 }; proxyAttempts.set(ip, bucket); }
       if (++bucket.count > 180) fail(429, '请求频繁，请一分钟后再试');
-      return proxyStation(await readBody(req, 32768), res);
+      return proxyStation(await readBody(req, 5_000_000), res);
     }
     const body = post ? await readBody(req) : null;
     const time = now(); // 验证必须在读完请求体之后，与写入之间不再等待

@@ -170,13 +170,21 @@ test('出行区分司机乘客双角色入口与专业打车分开', () => {
   assert.match(client, /role: 'driver'/);
 });
 
-test('入口先区分乘客司机，可跳过默认乘客，我的可切换', () => {
-  for (const text of ['你主要以什么身份出行？', 'entryPassenger', 'entryDriver', '先跳过，默认乘客', 'mineRolePassenger', 'mineRoleDriver', '出行角色']) {
+test('第一次点出行才选身份，出行页无大块切换，我的小入口切换', () => {
+  for (const text of ['你主要以什么身份出行？', 'entryPassenger', 'entryDriver', '先跳过，默认乘客', 'mineRoleToggle', '出行身份', '切换为司机']) {
     assert.ok(html.includes(text), text);
   }
+  // 出行页内不能再有乘客/司机大块切换
+  assert.ok(!html.includes('id="rolePassenger"'));
+  assert.ok(!html.includes('id="roleDriver"'));
+  assert.ok(!html.includes('mineRolePassenger'));
   assert.match(client, /wifree\.entry\.roleChosen/);
-  assert.match(client, /entryRole.*showModal/);
+  // 身份弹窗只在进入出行页时触发，打开 App 不弹
+  assert.match(client, /id === 'rides'[\s\S]*entryRole.*showModal/);
+  assert.ok(!/applyRideRole\(\);\s*\/\/[^\n]*\nif \(!entryRoleChosen/.test(client));
   assert.match(client, /chooseEntryRole\('passenger'\)/);
   assert.match(client, /司机模式/);
   assert.match(client, /乘客模式/);
+  // 顺风车/专业打车小切换保留
+  assert.ok(html.includes('serviceCarpool') && html.includes('servicePro'));
 });

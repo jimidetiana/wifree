@@ -19,5 +19,8 @@ export function routes(desk) {
     ['POST', /^\/api\/rides\/invites$/, (_, body) => rides.invite(body)],
     ['POST', /^\/api\/rides\/requests\/search$/, (_, body) => rides.searchRequests(body)],
     ['POST', /^\/api\/rides\/requests\/invites$/, (_, body) => rides.inviteRequest(body)],
+    ['GET', /^\/api\/rides\/qualification$/, () => rides.qualification()],
+    ['PUT', /^\/api\/rides\/qualification$/, (_, body) => rides.saveQualification(body)],
+    ['POST', /^\/api\/rides\/qualification\/review$/, (_, body) => rides.reviewQualification(body)],
   ];
 }

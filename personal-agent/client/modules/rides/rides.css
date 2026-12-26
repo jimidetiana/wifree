@@ -40,6 +40,4 @@
   .rides-page .page-actions { min-width: 0; max-width: 100%; }
 }
 
-.rides-role-switch { display: flex; gap: 6px; padding: 4px; margin-bottom: 14px; background: #edf4eb; border-radius: 14px; max-width: 420px; }
-.rides-role-switch button { flex: 1; border: 0; background: transparent; padding: 11px; border-radius: 10px; font-weight: 700; color: var(--muted); cursor: pointer; }
-.rides-role-switch button.active { background: white; color: var(--green-dark); box-shadow: 0 1px 4px rgb(0 0 0 / 12%); }
+.rides-role-toggle { border: 0; background: transparent; padding: 2px 4px; font: inherit; font-weight: 700; color: var(--green-dark); cursor: pointer; text-decoration: underline; }

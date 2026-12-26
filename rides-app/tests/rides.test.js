@@ -203,7 +203,7 @@ test('配置只提供浏览器 JS Key 与受限代理地址，安全密钥不回
   assert.deepEqual(await (await request('/api/config')).json(), {
     amapEnabled: true, jsKey: 'browser', serviceHost: '/_AMapService',
   });
-  assert.equal((await request('/_AMapService/v3/place/text')).status, 404);
+  assert.equal((await request('/_AMapService/v3/unknown')).status, 404);
   assert.throws(() => createRidesServer({ env: { RIDES_TLS_KEY: 'only' } }), /必须一起配置/);
 });
 
@@ -221,6 +221,11 @@ test('高德代理只向指定上游追加安全密钥，拦截包含密钥的�
   assert.equal(upstream.origin, 'https://restapi.amap.com');
   assert.equal(upstream.searchParams.get('key'), 'browser');
   assert.deepEqual(upstream.searchParams.getAll('jscode'), ['private']);
+  // 逆地理/POI 选点接口必须放行，否则地图选点解析不了地址
+  for (const pick of ['/_AMapService/v3/geocode/regeo?location=120.155,30.26', '/_AMapService/v3/place/text?keywords=西湖']) {
+    assert.deepEqual(await (await request(pick)).json(), { value: 'ok' });
+    assert.equal(upstream.origin, 'https://restapi.amap.com');
+  }
   const blocked = await request(path + '&echo=1');
   assert.equal(blocked.status, 502);
   assert.doesNotMatch(await blocked.text(), /private/);
