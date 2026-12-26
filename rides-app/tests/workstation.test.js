@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { settingsFor, defaultDirectory, directoryRequestUrl, loadPools, chatPlan, sendChat } from '../public/services.js';
+import { settingsFor, defaultDirectory, directoryRequestUrl, loadPools, chatPlan, parseReply, sendChat } from '../public/services.js';
 import { cartSummary, loadShop } from '../public/shop.js';
 import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from '../public/features.js';
 
@@ -50,11 +50,11 @@ test('视频、平台、主页和行程接口宽容解析，并保留明确状�
   assert.throws(() => normalizeVideos({ nope: true }), /视频列表格式/);
 });
 
-test('杭州顺风车校验每日四次和每公里约 1.25 元上限', () => {
-  assert.equal(validateHangzhouRide({ amount: 12.5, distanceKm: 10, dailyCount: 3, seats: 2 }), '');
-  assert.match(validateHangzhouRide({ amount: 12.51, distanceKm: 10 }), /超限/);
-  assert.match(validateHangzhouRide({ amount: 1, distanceKm: 1, dailyCount: 4 }), /最多 4 次/);
-  assert.match(validateHangzhouRide({ amount: 1, distanceKm: 1, seats: 8 }), /座位数/);
+test('顺风车自由一口价，无每日次数和里程计价限制', () => {
+  assert.equal(validateHangzhouRide({ amount: 999, seats: 2 }), '');
+  assert.equal(validateHangzhouRide({ amount: 0 }), '');
+  assert.match(validateHangzhouRide({ amount: -1 }), /一口价/);
+  assert.match(validateHangzhouRide({ amount: 1, seats: 8 }), /座位数/);
 });
 
 test('本地对话、我的池子、共享条目、店铺、下单和个人资料有演示标注', () => {
@@ -187,4 +187,15 @@ test('第一次点出行才选身份，出行页无大块切换，我的小入�
   assert.match(client, /乘客模式/);
   // 顺风车/专业打车小切换保留
   assert.ok(html.includes('serviceCarpool') && html.includes('servicePro'));
+});
+
+test('对话回复剥工具JSON并提取表单卡片', () => {
+  const card = { type: 'ride-form', draftId: 'x', fields: {}, missing: [] };
+  const parsed = parseReply('**填好了**\n[[WIFREE_FORM_CARD]]' + JSON.stringify(card));
+  assert.equal(parsed.text, '**填好了**');
+  assert.equal(parsed.formCard.draftId, 'x');
+  const leaked = parseReply('{"tool":"workstation_tool","arguments":{"name":"list_rides","args":{}}}');
+  assert.doesNotMatch(leaked.text, /workstation_tool/);
+  assert.match(client, /renderMarkdown/);
+  assert.match(html, /id="rideFormCard"/);
 });

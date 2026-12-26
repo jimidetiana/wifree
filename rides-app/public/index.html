@@ -9,9 +9,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css?v=14">
-  <link rel="stylesheet" href="/workstation.css?v=14">
-  <script type="module" src="/workstation.js?v=14"></script>
+  <link rel="stylesheet" href="/styles.css?v=16">
+  <link rel="stylesheet" href="/workstation.css?v=16">
+  <script type="module" src="/workstation.js?v=16"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -171,12 +171,14 @@
       </div>
       <div id="driverPanel" hidden>
         <div class="sectionHead"><h2><svg><use href="#car"/></svg>司机 · 发布行程</h2></div>
+        <section class="entry"><strong>司机信息</strong><p id="driverQualHint">发布/接单前需车辆、驾驶证、行驶证、保险全部通过。</p>
+        <button type="button" class="primary" id="driverQualEntry">录入 / 查看司机资质</button></section>
         <form id="ridePublishForm" class="rideForm">
           <label>出发地<select name="from" required><option value="">选择区域</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to" required><option value="">选择区域</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>出发时间<input name="departureAt" type="datetime-local" required></label>
-          <label>空余座位<input name="seats" type="number" min="1" max="6" value="1" required></label><label>分摊金额（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>预计里程（公里）<input name="distanceKm" type="number" min="0.1" step="0.1" required></label>
-          <p class="hint">杭州规则：每日合乘不超过 4 次；分摊不超过出租车运价 50%，仅计程约 ¥1.25/公里上限。</p><p id="ridePublishStatus" role="status"></p><button class="primary">提交行程</button>
+          <label>空余座位<input name="seats" type="number" min="1" max="6" value="1" required></label><label>整组一口价（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>预计里程（公里，可选）<input name="distanceKm" type="number" min="0.1" step="0.1"></label>
+          <p class="hint">价格自由定整组一口价；杭州地区合乘规则仅作提示，本站不拦截，请自行核对当地规定。</p><p id="ridePublishStatus" role="status"></p><button class="primary">提交行程</button>
         </form>
-        <details class="ridePublish" id="qualPanel"><summary>司机资质认证（驾驶证/行驶证/保险/车辆）</summary>
+        <details class="ridePublish" id="qualPanel" open><summary>司机资质认证（驾驶证/行驶证/保险/车辆，专业另需双证）</summary>
           <p class="hint" id="qualStatus">链接工作站后读取资质状态。顺风车司机需驾驶证、行驶证、保险与车辆信息全部通过；专业打车另需双证。证件加密存工作站，不进共享池。</p>
           <form id="qualForm" class="rideForm">
             <label>车牌号<input name="plate" required placeholder="浙A·12345"></label>
@@ -267,6 +269,8 @@
         <section class="card block" id="roleCard">
           <div class="sectionHead"><h2>出行身份</h2><span class="badge" id="roleBadge">乘客</span></div>
           <p class="hint"><span id="roleCardHint">当前以乘客身份使用出行：找车、发布需求。</span><button type="button" class="plain" id="mineRoleToggle">切换为司机</button></p>
+          <button type="button" class="primary" id="mineQualEntry">司机信息录入（车辆 / 驾驶证 / 行驶证 / 保险）</button>
+          <p class="hint" id="mineQualStatus">顺风车司机发布/接单前需资质通过；专业打车另需双证+平台资质。</p>
         </section>
         <section class="card block" id="syncCard">
           <div class="sectionHead"><h2>数据同步</h2><button class="plain" id="syncNow" type="button"><svg><use href="#refresh"/></svg><span>立即同步</span></button></div>
@@ -355,6 +359,26 @@
       </button>
     </div>
     <button type="button" class="plain entrySkip" id="entrySkip">先跳过，默认乘客</button>
+  </dialog>
+  <dialog id="rideFormCard" class="sheet" aria-labelledby="rideFormTitle">
+    <h2 id="rideFormTitle">核对顺风车单</h2>
+    <p>助手已代填，改好后一键发布到池子。精确地址只存个人端，池里只显示区县。</p>
+    <form id="rideForm">
+      <label>身份<select name="role"><option value="driver">司机发布行程</option><option value="passenger">乘客发布需求</option></select></label>
+      <label>出发区域<select name="originCode"></select></label>
+      <label>出发具体地址<input name="originText" autocomplete="off"></label>
+      <label>到达区域<select name="destinationCode"></select></label>
+      <label>到达具体地址<input name="destinationText" autocomplete="off"></label>
+      <label>出发时间<input name="startsAt" type="datetime-local" required></label>
+      <label>座位<input name="seatCount" type="number" min="1" max="6" required></label>
+      <label data-driver>里程（公里，可选）<input name="distanceKm" type="number" min="0.1" step="0.1"></label>
+      <label data-driver>整组一口价（元）<input name="amount" type="number" min="0" step="0.01"></label>
+      <p id="rideFormStatus" role="status"></p>
+      <div class="sheetActions">
+        <button type="button" id="rideFormCancel">稍后再说</button>
+        <button type="submit" class="primary" id="rideFormPublish">一键发布</button>
+      </div>
+    </form>
   </dialog>
   <nav aria-label="底部导航">
     <div class="tabs">

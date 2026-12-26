@@ -1,6 +1,6 @@
-import { distanceMeters } from './geo.js?v=14';
-import { createMapView } from './map.js?v=14';
-import { phoneIssue, watchLocation } from './location.js?v=14';
+import { distanceMeters } from './geo.js?v=16';
+import { createMapView } from './map.js?v=16';
+import { phoneIssue, watchLocation } from './location.js?v=16';
 
 const $ = id => document.getElementById(id);
 let map;

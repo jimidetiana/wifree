@@ -311,3 +311,13 @@ test('opens a preexisting database and persists structured chat actions after mi
     reopened.close();
   }
 });
+
+test('模型一次吐两个工具JSON不泄漏，表单卡片标记附在回复末尾', async (t) => {
+  const two = '{"tool":"workstation_tool","arguments":{"name":"get_ride_rules","args":{}}}\n'
+    + '{"tool":"workstation_tool","arguments":{"name":"list_rides","args":{}}}';
+  const { send } = fixture(t, [two, '**已查好**，规则没问题。']);
+  const run = await send('看看顺风车规则');
+  assert.equal(run.status, 'succeeded');
+  assert.doesNotMatch(run.output, /workstation_tool/);
+  assert.match(run.output, /\*\*已查好\*\*/);
+});

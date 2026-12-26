@@ -100,9 +100,12 @@ export function qualificationView(data = {}, now = Date.now()) {
   const ok = (level) => docs.filter((d) => d.required === level).every((d) => d.state === 'approved');
   const carpoolReady = vehicleComplete && ok('carpool');
   const proReady = carpoolReady && ok('pro');
-  const missing = docs.filter((d) => d.required !== 'optional' && d.state !== 'approved')
-    .map((d) => d.label + '（' + ({ missing: '未提交', pending: '待审核', rejected: '已驳回', expired: '已过期' })[d.state] + '）');
-  if (!vehicleComplete) missing.unshift('车辆信息（车牌/车型/颜色/座位）未填完整');
-  return { vehicle, docs, vehicleComplete, carpoolReady, proReady, missing,
+  const labelOf = (d) => d.label + '（' + ({ missing: '未提交', pending: '待审核', rejected: '已驳回', expired: '已过期' })[d.state] + '）';
+  const missingCarpool = docs.filter((d) => d.required === 'carpool' && d.state !== 'approved').map(labelOf);
+  if (!vehicleComplete) missingCarpool.unshift('车辆信息（车牌/车型/颜色/座位）未填完整');
+  const missingPro = docs.filter((d) => d.required === 'pro' && d.state !== 'approved').map(labelOf);
+  return { vehicle, docs, vehicleComplete, carpoolReady, proReady,
+    missing: missingCarpool, missingCarpool, missingPro,
+    platformQualification: '专业打车还需平台取得网约车经营资质（企业法人主体），个人证件齐全也不能单独运营。',
     updatedAt: data.updatedAt ?? null };
 }
