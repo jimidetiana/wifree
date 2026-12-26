@@ -1,12 +1,12 @@
-import { setRidesVisible } from './app.js?v=16';
-import { defaultDirectory, loadPools, parsePairingPayload, parseReply, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=16';
-import { createShop } from './shop.js?v=16';
-import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=16';
-import { createNav } from './nav.js?v=16';
-import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=16';
-import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=16';
-import { loadAmap, reverseGeocode, reverseGeocodeGcj, searchPoi } from './map.js?v=16';
-import { wgs84ToGcj02 } from './geo.js?v=16';
+import { setRidesVisible } from './app.js?v=17';
+import { defaultDirectory, loadPools, parsePairingPayload, parseReply, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=17';
+import { createShop } from './shop.js?v=17';
+import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=17';
+import { createNav } from './nav.js?v=17';
+import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=17';
+import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=17';
+import { loadAmap, reverseGeocode, reverseGeocodeGcj, searchPoi } from './map.js?v=17';
+import { wgs84ToGcj02 } from './geo.js?v=17';
 
 const $ = id => document.getElementById(id);
 const row = id => $(id).content.firstElementChild.cloneNode(true);
@@ -940,34 +940,96 @@ $('preferences').onsubmit = event => {
 };
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('/sw.js?v=16', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
+  navigator.serviceWorker.register('/sw.js?v=17', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
 }
 
-// 司机资质：经工作站代理读写，证件加密存个人端。
+// 司机信息：拍照上传自动识别填充（工作站视觉模型优先、本地 OCR 兜底），核对后保存。
 const qualStateLabel = { missing: '未提交', pending: '待审核', approved: '已通过', rejected: '已驳回', expired: '已过期' };
+const qualImages = {};
 async function loadQualification() {
   if (!stationConnected(settings)) return;
   try {
     const data = await stationJson('/api/rides/qualification');
     const qualText = (data.proReady ? '专业打车个人证件已通过（平台资质另计）。' : data.carpoolReady ? '顺风车资质已通过。' : '顺风车尚未通过，缺：' + (data.missingCarpool ?? data.missing).join('、') + '，请在此录入。')
       + (!data.proReady ? ' 专业另缺：' + (data.missingPro ?? []).join('、') + '。' : '');
-    $('qualStatus').textContent = qualText + ' ' + data.docs.map(d => d.label + qualStateLabel[d.state]).join(' · ');
+    $('qualStatus').textContent = qualText;
     $('mineQualStatus').textContent = qualText;
     $('driverQualHint').textContent = qualText;
     const form = $('qualForm');
     for (const key of ['plate', 'model', 'color', 'seats']) if (data.vehicle?.[key]) form.elements[key].value = data.vehicle[key];
+    for (const doc of data.docs) {
+      const badge = document.querySelector(`[data-qual-badge="${doc.id}"]`);
+      if (badge) { badge.textContent = qualStateLabel[doc.state]; badge.dataset.state = doc.state; }
+      const card = document.querySelector(`.qualCard[data-doc="${doc.id}"]`);
+      if (card) card.dataset.state = doc.state;
+      if (doc.name && form.elements[doc.id + '-name']) form.elements[doc.id + '-name'].value = doc.name;
+      if (doc.issuer) form.elements[doc.id + '-issuer'].value = doc.issuer;
+      if (doc.validUntil) form.elements[doc.id + '-validUntil'].value = new Date(doc.validUntil).toISOString().slice(0, 10);
+      if (doc.numberMasked) form.elements[doc.id + '-number'].placeholder = '已存 ' + doc.numberMasked;
+      if (doc.hasImage) {
+        const empty = document.querySelector(`[data-qual-slot="${doc.id}"] .qualSlotEmpty strong`);
+        if (empty) empty.textContent = '已上传，点此更换并重新识别';
+      }
+    }
   } catch (error) { $('qualStatus').textContent = '资质读取失败。' + error.message; }
 }
-function readQualImage(file) {
+function compressQualImage(file) {
   return new Promise((resolve, reject) => {
-    if (!file?.size) return resolve('');
-    if (file.size > 1100000) return reject(new Error('图片超过 1MB，请压缩后再上传。'));
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败，请换一张。')); };
+    img.src = url;
   });
 }
+async function recognizeQualDoc(docId, file) {
+  const slot = document.querySelector(`[data-qual-slot="${docId}"]`);
+  const note = document.querySelector(`[data-qual-note="${docId}"]`);
+  const busy = slot.querySelector('.qualBusy');
+  const form = $('qualForm');
+  try {
+    const image = await compressQualImage(file);
+    qualImages[docId] = image;
+    const preview = slot.querySelector('img');
+    preview.src = image; preview.hidden = false;
+    slot.querySelector('.qualSlotEmpty').hidden = true;
+    if (!stationConnected(settings)) {
+      note.hidden = false;
+      note.textContent = '图片已保留。先在「我的→设置」链接工作站，才能自动识别；也可手动填写后提交。';
+      return;
+    }
+    busy.hidden = false;
+    note.hidden = false; note.textContent = '正在识别…';
+    const result = await stationJson('/api/rides/qualification/recognize', {
+      method: 'POST', body: JSON.stringify({ docId, image }) });
+    const f = result.fields ?? {};
+    for (const key of ['name', 'number', 'issuer', 'validUntil']) {
+      if (f[key]) form.elements[docId + '-' + key].value = f[key];
+    }
+    for (const key of ['plate', 'model', 'color', 'seats']) {
+      if (f[key]) form.elements[key].value = f[key];
+    }
+    note.textContent = result.note;
+    if (result.recognized) toast('已识别填充，请核对后保存');
+  } catch (error) {
+    note.hidden = false;
+    note.textContent = '识别失败：' + error.message + ' 图片已保留，可手动填写。';
+  } finally { busy.hidden = true; }
+}
+document.querySelectorAll('.qualCard[data-doc] input[type="file"]').forEach((input) => {
+  input.addEventListener('change', () => {
+    const docId = input.closest('.qualCard').dataset.doc;
+    if (input.files?.[0]) void recognizeQualDoc(docId, input.files[0]);
+  });
+});
 $('qualForm').onsubmit = async event => {
   event.preventDefault();
   if (!stationConnected(settings)) { $('qualStatus').textContent = '请先在「我的→设置」链接工作站再提交资质。'; return; }
@@ -975,14 +1037,16 @@ $('qualForm').onsubmit = async event => {
   try {
     const docs = {};
     for (const id of ['driverLicense', 'vehicleLicense', 'insurance', 'idCard', 'professionalDriverCert', 'vehicleTransportCert']) {
-      const image = await readQualImage(form.get(id + '-image'));
-      const entry = { number: form.get(id + '-number') || undefined, issuer: form.get(id + '-issuer') || undefined,
-        validUntil: form.get(id + '-validUntil') || undefined, ...(image ? { image } : {}) };
+      const entry = { name: form.get(id + '-name') || undefined, number: form.get(id + '-number') || undefined,
+        issuer: form.get(id + '-issuer') || undefined,
+        validUntil: form.get(id + '-validUntil') || undefined,
+        ...(qualImages[id] ? { image: qualImages[id] } : {}) };
       if (Object.values(entry).some(Boolean)) docs[id] = entry;
     }
     await stationJson('/api/rides/qualification', { method: 'PUT', body: JSON.stringify({
       vehicle: { plate: form.get('plate'), model: form.get('model'), color: form.get('color'), seats: Number(form.get('seats')) }, docs }) });
     $('qualStatus').textContent = '资质已提交，等待审核。';
+    toast('资质已提交');
     loadQualification();
   } catch (error) { $('qualStatus').textContent = '提交失败。' + error.message; }
 };

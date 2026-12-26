@@ -108,7 +108,7 @@ const stationAllow = [
   ['GET', /^\/api\/personal\/(needs|skills|services|products)$/],
   ['GET', /^\/api\/runs\/[\w-]+$/],
   // 写操作回工作站
-  ['POST', /^\/api\/(shop\/orders|rides\/search|rides\/trips|rides\/requests\/search|rides\/requests\/invites|rides\/invites|pairing\/redeem|memories)$/],
+  ['POST', /^\/api\/(shop\/orders|rides\/search|rides\/trips|rides\/requests\/search|rides\/requests\/invites|rides\/invites|rides\/qualification\/recognize|pairing\/redeem|memories)$/],
   ['POST', /^\/api\/rides\/trips\/[\w-]+\/publish$/],
   ['PUT', /^\/api\/rides\/trips\/[\w-]+$/],
   ['GET', /^\/api\/rides\/trips\/[\w-]+(\/preview)?$/],

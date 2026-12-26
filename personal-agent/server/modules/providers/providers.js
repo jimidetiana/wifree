@@ -90,29 +90,59 @@ function substitute(value, variables) {
   return value.replace(template, (_, key) => templateText(variables[key]));
 }
 
+// 消息 content 可为文本，或 [{type:'text',text},{type:'image',dataUrl}]（视觉识别）。
+function imageParts(content) {
+  if (!Array.isArray(content)) return null;
+  const text = content.filter((p) => p?.type === 'text').map((p) => p.text).join('\n');
+  const images = content.filter((p) => p?.type === 'image' && typeof p.dataUrl === 'string');
+  return images.length ? { text, images } : null;
+}
+function openAiContent(content) {
+  const parts = imageParts(content);
+  if (!parts) return content;
+  return [{ type: 'text', text: parts.text },
+    ...parts.images.map((p) => ({ type: 'image_url', image_url: { url: p.dataUrl } }))];
+}
+function anthropicContent(content) {
+  const parts = imageParts(content);
+  if (!parts) return content;
+  return [...parts.images.map((p) => {
+    const m = /^data:(image\/[a-z]+);base64,(.+)$/.exec(p.dataUrl);
+    return { type: 'image', source: { type: 'base64', media_type: m?.[1] ?? 'image/jpeg', data: m?.[2] ?? '' } };
+  }), { type: 'text', text: parts.text }];
+}
+function geminiParts(content) {
+  const parts = imageParts(content);
+  if (!parts) return [{ text: content }];
+  return [{ text: parts.text }, ...parts.images.map((p) => {
+    const m = /^data:(image\/[a-z]+);base64,(.+)$/.exec(p.dataUrl);
+    return { inlineData: { mimeType: m?.[1] ?? 'image/jpeg', data: m?.[2] ?? '' } };
+  })];
+}
 function buildRequest(provider, context, timeoutSeconds) {
   const { apiKey, model, format } = provider;
   const { system, messages, temperature } = context;
-  const variables = { apiKey, model, system, messages, temperature, prompt: messages.at(-1).content };
+  const variables = { apiKey, model, system, messages, temperature, prompt: Array.isArray(messages.at(-1).content) ? messages.at(-1).content.filter((p) => p?.type === 'text').map((p) => p.text).join('\n') : messages.at(-1).content };
   const url = endpointFor(provider.endpoint, variables);
   let body;
   const headers = new Headers({ 'content-type': 'application/json' });
   if (format === 'openai') {
     if (apiKey) headers.set('Authorization', 'Bearer ' + apiKey);
-    const chat = system ? [{ role: 'system', content: system }, ...messages] : messages;
+    const mapped = messages.map((m) => ({ ...m, content: openAiContent(m.content) }));
+    const chat = system ? [{ role: 'system', content: system }, ...mapped] : mapped;
     body = { model, messages: chat, stream: false };
     if (provider.reasoningEffort) body.reasoning_effort = provider.reasoningEffort;
   } else if (format === 'anthropic') {
     if (apiKey) headers.set('x-api-key', apiKey);
     headers.set('anthropic-version', '2023-06-01');
-    body = { model, messages, max_tokens: 4096 };
+    body = { model, messages: messages.map((m) => ({ ...m, content: anthropicContent(m.content) })), max_tokens: 4096 };
     if (system) body.system = system;
   } else if (format === 'gemini') {
     if (apiKey) headers.set('x-goog-api-key', apiKey);
     body = {
       contents: messages.map(({ role, content }) => ({
         role: role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: content }],
+        parts: geminiParts(content),
       })),
     };
     if (system) body.systemInstruction = { parts: [{ text: system }] };

@@ -205,3 +205,22 @@ test('sends the chosen webhook payload and checks acknowledgement', async () => 
   await assert.rejects(sendWebhook(settings, notification, async () => Response.json({ ok: false })), /拒绝/);
   await assert.rejects(sendWebhook(settings, notification, async () => { throw new Error(); }), /无法发送/);
 });
+
+test('vision image content maps to openai/anthropic/gemini formats', async () => {
+  const image = 'data:image/jpeg;base64,aGVsbG8=';
+  const ctx = { messages: [{ role: 'user', content: [{ type: 'text', text: '识别' }, { type: 'image', dataUrl: image }] }], temperature: 0 };
+  const bodies = {};
+  const fake = (format) => async (url, options) => {
+    bodies[format] = JSON.parse(options.body);
+    const payload = format === 'openai' ? { choices: [{ message: { content: '{}' } }] }
+      : format === 'anthropic' ? { content: [{ type: 'text', text: '{}' }] }
+        : { candidates: [{ content: { parts: [{ text: '{}' }] } }] };
+    return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  for (const format of ['openai', 'anthropic', 'gemini']) {
+    await callProvider(normalizeProvider({ ...base, format }), ctx, fake(format));
+  }
+  assert.equal(bodies.openai.messages[0].content[1].image_url.url, image);
+  assert.equal(bodies.anthropic.messages[0].content[0].source.data, 'aGVsbG8=');
+  assert.equal(bodies.gemini.contents[0].parts[1].inlineData.data, 'aGVsbG8=');
+});

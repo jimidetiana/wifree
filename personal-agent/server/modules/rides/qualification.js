@@ -50,13 +50,14 @@ export function normalizeQualification(input = {}, previous = {}, now = Date.now
     const before = previous.docs?.[id] ?? {};
     if (!incoming && !before.submittedAt) continue;
     const merged = {
+      name: text(incoming?.name ?? before.name, label + '姓名', 40),
       number: text(incoming?.number ?? before.number, label + '号码', 40),
       issuer: text(incoming?.issuer ?? before.issuer, label + '发证/承保机构', 60),
       validUntil: dateMs(incoming?.validUntil ?? before.validUntil, label),
       image: image(incoming?.image ?? before.image, label),
     };
     const changed = incoming && JSON.stringify(merged) !== JSON.stringify({
-      number: before.number ?? '', issuer: before.issuer ?? '',
+      name: before.name ?? '', number: before.number ?? '', issuer: before.issuer ?? '',
       validUntil: before.validUntil ?? null, image: before.image ?? '',
     });
     docs[id] = {
@@ -90,6 +91,7 @@ export function qualificationView(data = {}, now = Date.now()) {
   const docs = qualificationDocs.map(({ id, label, required }) => {
     const doc = data.docs?.[id];
     return { id, label, required, state: docState(doc, now),
+      name: doc?.name ?? '',
       numberMasked: doc?.number ? doc.number.slice(0, 2) + '***' + doc.number.slice(-2) : '',
       issuer: doc?.issuer ?? '', validUntil: doc?.validUntil ?? null,
       hasImage: Boolean(doc?.image), reviewNote: doc?.reviewNote ?? '',

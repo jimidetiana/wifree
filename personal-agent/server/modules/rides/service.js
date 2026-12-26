@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { hangzhouRules } from './rules.js';
 import { normalizeQualification, qualificationView, reviewQualification } from './qualification.js';
+import { recognizeQualificationDoc } from './ocr.js';
 import { areas, normalizeRequest, normalizeTrip, requestSummary, rideSummary, routeTitle, searchRequests, searchRides } from './publications.js';
 
 // 本地独立 kind，通用个人条目接口不接受它。对外只使用 v2 services。
@@ -20,7 +21,7 @@ function view(item, detail = false) {
   };
 }
 
-export function createRidesService({ store, clock = Date.now, env, currentPoolId, poolPluginFor, contacts }) {
+export function createRidesService({ store, clock = Date.now, env, currentPoolId, poolPluginFor, contacts, callModel }) {
   const settings = () => ({ enabled: store.appSetting('rides.enabled') === '1' });
   function requireEnabled() {
     if (!settings().enabled) throw new InputError('出行服务未开启，请先在设置中开启。', 403);
@@ -276,6 +277,10 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     saveQualification(input) {
       requireEnabled();
       return saveQualification(normalizeQualification(input, loadQualification(), clock()));
+    },
+    async recognizeQualification(input) {
+      requireEnabled();
+      return recognizeQualificationDoc(input, { callModel, env });
     },
     reviewQualification(input) {
       requireEnabled();
