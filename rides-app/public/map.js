@@ -1,4 +1,4 @@
-import { wgs84ToGcj02 } from './geo.js?v=17';
+import { wgs84ToGcj02 } from './geo.js?v=23';
 
 function coordinates({ lat, lng }) {
   const point = wgs84ToGcj02(lat, lng);

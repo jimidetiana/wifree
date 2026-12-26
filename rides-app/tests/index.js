@@ -6,3 +6,4 @@ import './station-proxy.test.js';
 import './sync.test.js';
 import './nav.test.js';
 import './origin.test.js';
+import './backstack.test.js';

@@ -1,6 +1,6 @@
 // App 全量同步：链接工作站后把各域数据拉到手机本地缓存，离线可看；
 // 增量刷新逐源更新，单源失败保留旧缓存并记录错误。写操作仍回工作站执行。
-import { stationConnected, stationRequest } from './services.js?v=17';
+import { stationConnected, stationRequest } from './services.js?v=23';
 
 export const syncCacheKey = 'wifree.sync.v1';
 
@@ -26,6 +26,7 @@ export const SYNC_SOURCES = [
   ['showcase', '展示页', '/api/showcase'],
   ['devPages', '开发页', '/api/dev-pages'],
   ['agentInbox', '智能体收件箱', '/api/agent-inbox'],
+  ['chatHistory', '对话记录', '/api/chat/history'],
 ];
 
 // 进缓存前脱敏：设置摘要只留名称/状态，任何密钥字段不落手机缓存。

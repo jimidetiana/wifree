@@ -9,5 +9,6 @@ export function routes(desk, ctx = {}) {
     ['POST', /^\/api\/agents\/([\w-]+)\/requirements\/draft$/, (id, body) => desk.draftRequirement(id, body)],
     ['POST', /^\/api\/agents\/([\w-]+)\/drafts\/([\w-]+)$/, (id, body, { params }) => desk.draftPersonal(id, params[1], body)],
     ['GET', /^\/api\/runs\/([\w-]+)$/, (id) => desk.run(id)],
+    ['GET', /^\/api\/chat\/history$/, (_, __, { query }) => desk.chatHistory(query?.get('agentId') || undefined)],
   ];
 }

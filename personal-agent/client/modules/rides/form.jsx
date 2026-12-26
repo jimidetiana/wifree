@@ -86,7 +86,7 @@ export function RideForm({ rules, driver = false, request = false, trip, onSave,
   }
   return (
     <form className="panel rides-card rides-form" onSubmit={submit}>
-      <h2>{driver ? <CarFront size={20} /> : <Route size={20} />}{driver ? (trip ? '编辑行程' : '我是司机 · 发布行程') : request ? (trip ? '编辑需求' : '我是乘客 · 发布需求') : '我是乘客 · 找车'}</h2>
+      <h2>{driver ? <CarFront size={20} /> : <Route size={20} />}{driver ? (trip ? '编辑行程' : '发布行程') : request ? (trip ? '编辑需求' : '发布需求') : '找车'}</h2>
       <p>{driver ? '填写本人原定行程。池中只展示模糊区域，精确地址只存个人端、选定后交换，池中只展示区县。' : request ? '发布后司机可搜索到你的需求并邀请接单。池中只展示模糊区域，精确上下车点选定后交换。' : '选择出发和到达区域，也可以直接查找全市的顺路车辆。'}</p>
       <div className="rides-route">
         {endpoint('origin', '出发地')}

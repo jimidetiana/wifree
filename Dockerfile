@@ -26,6 +26,13 @@ COPY shared-backend/server/ ./shared-backend/server/
 CMD ["node", "shared-backend/server/index.js"]
 
 FROM runtime AS personal-agent
+# 证件图片本地 OCR 兜底（视觉模型未配/不支持图片时）：tesseract + 简体中文
+USER root
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim \
+    && rm -rf /var/lib/apt/lists/*
+USER node
 COPY pool-plugin/ ./pool-plugin/
 COPY personal-agent/server/ ./personal-agent/server/
 COPY personal-agent/shared/ ./personal-agent/shared/

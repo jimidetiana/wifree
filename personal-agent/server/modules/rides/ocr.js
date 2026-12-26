@@ -61,7 +61,7 @@ export function extractFromOcrText(text = '') {
   if (dates.length) fields.validUntil = dates.at(-1); // 有效期取最晚日期
   const seats = /核定载人数?\D{0,4}(\d{1,2})/.exec(text);
   if (seats) fields.seats = Number(seats[1]);
-  const name = /姓\s*名[:：]?\s*([一-龥]{2,4})/.exec(text);
+  const name = /(?:姓\s*名|所有人|被保险人)[:：]?\s*([一-龥]{2,4})/.exec(text);
   if (name) fields.name = name[1];
   return sanitizeRecognized(fields);
 }
@@ -70,11 +70,19 @@ function runLocalOcr(image, env) {
   const command = env?.WIFREE_OCR_COMMAND;
   const [bin, args] = command
     ? [command.split(/\s+/)[0], command.split(/\s+/).slice(1)]
-    : ['tesseract', ['stdin', 'stdout', '-l', 'chi_sim+eng']];
+    : ['tesseract', ['stdin', 'stdout', '-l', 'chi_sim+eng', '--psm', '6']];
   const buffer = Buffer.from(image.split(',')[1] ?? '', 'base64');
   return new Promise((resolve) => {
-    const child = execFile(bin, args, { timeout: 30_000, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout) => resolve(error ? null : stdout));
+    const child = execFile(bin, args, { timeout: 20_000, maxBuffer: 2 * 1024 * 1024 },
+      (error, stdout, stderr) => {
+        if (!error) return resolve({ text: stdout });
+        if (error.code === 'ENOENT') {
+          return resolve({ error: `本地 OCR 未安装（找不到 ${bin}，可安装 tesseract-ocr 与中文包或配置 WIFREE_OCR_COMMAND）` });
+        }
+        if (error.killed) return resolve({ error: '本地 OCR 超时（20 秒），请换一张更清晰、更小的图片重试' });
+        const detail = String(stderr || error.message || '').trim().split('\n').at(-1);
+        resolve({ error: '本地 OCR 执行失败' + (detail ? `（${detail.slice(0, 120)}）` : '') });
+      });
     child.stdin?.on('error', () => {});
     child.stdin?.end(buffer);
   });
@@ -87,19 +95,36 @@ export async function recognizeQualificationDoc({ docId, image } = {}, { callMod
     || !/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(image)) {
     throw new InputError('请上传 1MB 内的证件图片（jpg/png/webp）。');
   }
+  // 本地 OCR 先行（秒级）：字段够用直接返回，避免视觉模型近百秒等待撞代理超时；
+  // 不够再走视觉模型，并与 OCR 结果合并。
+  const ocrResult = await localOcr(image, env).catch((e) => ({ error: '本地 OCR 执行失败（' + e.message + '）' }));
+  const ocrText = typeof ocrResult === 'string' ? ocrResult : ocrResult?.text;
+  let ocrError = typeof ocrResult === 'object' ? ocrResult?.error : '';
+  const ocrFields = ocrText ? extractFromOcrText(ocrText) : {};
+  // 有任一字段就秒回：真机照片 OCR 字段常不足 3 个，此前转视觉模型近百秒必撞客户端超时。
+  if (Object.keys(ocrFields).length >= 1) {
+    return { recognized: true, source: 'local-ocr', docId, fields: ocrFields,
+      note: '已用本地 OCR 识别，请核对后再保存；没识别出的字段请手动补。' };
+  }
+  if (ocrText && !Object.keys(ocrFields).length) {
+    ocrError = '本地 OCR 已运行，但没从图片里抽出可用字段（请拍正、拍全、避免反光，或手动填写）';
+  } else if (!ocrText && !ocrError) {
+    ocrError = '本地 OCR 不可用（可安装 tesseract-ocr 与中文包或配置 WIFREE_OCR_COMMAND）';
+  }
   let visionError = '';
   if (callModel) {
     try {
-      const text = await callModel({
+      const text = await Promise.race([callModel({
         system: '你是证件信息识别助手。只输出一个 JSON 对象，不要解释；看不清的字段不要填，不要猜测。',
         messages: [{ role: 'user', content: [
           { type: 'text', text: `识别这张${doc.label}图片，提取：${fieldHints[docId]}。只输出 JSON。` },
           { type: 'image', dataUrl: image },
         ] }],
         temperature: 0,
-      });
+      }), new Promise((_, reject) => setTimeout(
+        () => reject(new Error('视觉模型超时（20 秒），已跳过')), 20_000))]);
       if (!text) throw new Error('工作站未配置模型');
-      const fields = parseRecognizedText(text);
+      const fields = { ...ocrFields, ...parseRecognizedText(text) };
       if (Object.keys(fields).length) {
         return { recognized: true, source: 'vision', docId, fields,
           note: '已用工作站视觉模型识别，请核对后再保存。' };
@@ -109,15 +134,10 @@ export async function recognizeQualificationDoc({ docId, image } = {}, { callMod
       visionError = '视觉模型识别失败（' + (error.message ?? '未知错误') + '）';
     }
   }
-  const ocrText = await localOcr(image, env).catch(() => null);
-  if (ocrText) {
-    const fields = extractFromOcrText(ocrText);
-    if (Object.keys(fields).length) {
-      return { recognized: true, source: 'local-ocr', docId, fields,
-        note: '已用本地 OCR 识别，请核对后再保存。' };
-    }
+  if (Object.keys(ocrFields).length) {
+    return { recognized: true, source: 'local-ocr', docId, fields: ocrFields,
+      note: '已用本地 OCR 识别（' + (visionError || '未配置视觉模型') + '），请核对后再保存。' };
   }
   return { recognized: false, source: 'none', docId, fields: {},
-    note: (visionError || '工作站未配置视觉模型')
-      + '，本地 OCR 也不可用（可安装 tesseract 或配置 WIFREE_OCR_COMMAND）。图片已保留，请手动填写。' };
+    note: ocrError + '；' + (visionError || '工作站未配置视觉模型') + '。图片已保留，请手动填写。' };
 }

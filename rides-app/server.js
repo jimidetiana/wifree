@@ -16,6 +16,7 @@ const files = {
   'nav.js': 'text/javascript; charset=utf-8',
   'sync.js': 'text/javascript; charset=utf-8',
   'origin.js': 'text/javascript; charset=utf-8',
+  'backstack.js': 'text/javascript; charset=utf-8',
   'geo.js': 'text/javascript; charset=utf-8',
   'location.js': 'text/javascript; charset=utf-8',
   'map.js': 'text/javascript; charset=utf-8',
@@ -104,7 +105,7 @@ async function proxyMap(url, res, key, securityCode) {
 // 防滥用：必须带密钥、同源 POST、路径白名单、限流、封云元数据地址。
 const stationAllow = [
   // 全量同步读接口
-  ['GET', /^\/api\/(state|profile|memories|addresses|showcase|dev-pages|agent-inbox|shop|shop\/orders|videos|videos\/platforms|public-page\/settings|public-page\/conversations|pools|rides\/trips|rides\/trips\/role\/(driver|passenger)|rides\/rules|rides\/settings|rides\/qualification)$/],
+  ['GET', /^\/api\/(state|profile|memories|addresses|showcase|dev-pages|agent-inbox|shop|shop\/orders|videos|videos\/platforms|public-page\/settings|public-page\/conversations|chat\/history|pools|rides\/trips|rides\/trips\/role\/(driver|passenger)|rides\/rules|rides\/settings|rides\/qualification)$/],
   ['GET', /^\/api\/personal\/(needs|skills|services|products)$/],
   ['GET', /^\/api\/runs\/[\w-]+$/],
   // 写操作回工作站
@@ -147,7 +148,9 @@ async function proxyStation(body, res) {
   let upstream;
   try {
     upstream = await fetch(base + pathname + (query ? '?' + query : ''), {
-      method, redirect: 'error', signal: AbortSignal.timeout(20000),
+      method, redirect: 'error',
+      // 证件识别走视觉模型可能近百秒，单独放宽；其余接口 20 秒
+      signal: AbortSignal.timeout(pathname === '/api/rides/qualification/recognize' ? 130000 : 20000),
       headers: { ...(key ? { Authorization: 'Bearer ' + key } : {}), ...(method !== 'GET' ? { 'Content-Type': 'application/json' } : {}) },
       body: method !== 'GET' ? JSON.stringify(payload ?? {}) : undefined,
     });

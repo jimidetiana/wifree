@@ -98,3 +98,31 @@ test('chat: 记住直存不绕模型，相关记忆注入系统提示词', async
   assert.match(system, /主人记忆/);
   assert.match(system, /不吃香菜/);
 });
+
+test('chat history persists turns and each turn auto-extracts memory with dedupe', async (t) => {
+  const { desk } = fixture(t, ['好的，记下了。', '[]', '明白。', '[]']);
+  const connection = desk.saveProvider({ name: '模型', format: 'openai', endpoint: 'http://model.test/v1', model: 'm' });
+  const agent = desk.saveAgent({ name: '助手', providerId: connection.id });
+  const run1 = desk.runAgent(agent.id, { prompt: '我不吃香菜，喜欢吃辣', chat: true });
+  await desk.stop();
+  assert.equal(desk.run(run1.id).status, 'succeeded');
+  // 对话记录可恢复
+  const history = desk.chatHistory();
+  assert.equal(history.agentId, agent.id);
+  assert.equal(history.turns.length, 1);
+  assert.equal(history.turns[0].prompt, '我不吃香菜，喜欢吃辣');
+  assert.ok(history.turns[0].output);
+  // 本轮自动提炼进记忆库（source=chat），可查看
+  const memories = desk.listMemories({}).results;
+  assert.ok(memories.some((m) => m.content.includes('不吃香菜') && m.source === 'chat'), JSON.stringify(memories));
+  // 再说一遍不重复存
+  const before = memories.length;
+  desk.runAgent(agent.id, { prompt: '我不吃香菜，喜欢吃辣', chat: true });
+  await desk.stop();
+  assert.equal(desk.listMemories({}).results.length, before);
+  assert.equal(desk.chatHistory().turns.length, 2);
+  // 可删除
+  const target = desk.listMemories({}).results[0];
+  desk.deleteMemory(target.id);
+  assert.ok(!desk.listMemories({}).results.some((m) => m.id === target.id));
+});

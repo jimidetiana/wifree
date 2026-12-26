@@ -43,9 +43,9 @@ export function RidesSettings({ enabled, refresh, navigate, role = 'passenger', 
         <Switch label="开启出行服务" checked={enabled} disabled={Boolean(busy)} onChange={change} />
       </div>
       <p>开启后可在「出行」查找杭州顺风车、分享顺路空座。关闭后隐藏入口并撤回未选定的行程，保留本地记录。</p>
-      <p>{role === 'driver' ? '当前出行身份：司机（发布行程、接单）。' : '当前出行身份：乘客（找车、发布需求）。'}
+      <p>{role === 'driver' ? '出行默认视图：发布行程、接单。' : '出行默认视图：找车、发布需求。'}
         <button type="button" className="rides-role-toggle" onClick={() => onRole?.(role === 'driver' ? 'passenger' : 'driver')}>
-          切换为{role === 'driver' ? '乘客' : '司机'}
+          改看{role === 'driver' ? '找车' : '发布行程'}
         </button>
       </p>
       <Notice {...feedback} />
@@ -67,7 +67,7 @@ function RulePanel({ rules, role }) {
         <small>{rules.version}</small>
       </section>
       <section className="panel rides-card">
-        <h2><CarFront size={19} /> 专业打车 · {role === 'driver' ? '司机端' : '乘客端'}</h2>
+        <h2><CarFront size={19} /> 专业打车</h2>
         <p>{role === 'driver' ? '顺风车需驾驶证/行驶证/保险/车辆；专业另需网约车驾驶员证+车辆运输证，且平台需经营资质。在「司机资质」录入。' : '需平台营运资质运营，暂未开放叫车。'}</p>
       </section>
     </aside>
@@ -184,7 +184,7 @@ export function RidesPage({ tab, pool, connected, inbox, navigate, flash }) {
   return (
     <div className="rides-page">
       <PersonalSubmenu section="rides" active={tab} tabs={role === 'driver' ? driverTabs : passengerTabs} label="出行分类" />
-      <PageHeader title={role === 'driver' ? '杭州顺风车 · 司机' : '杭州顺风车 · 乘客'} description={role === 'driver' ? '发布顺路行程，或接乘客需求。整组一口价。' : '找顺路车，或发布需求等司机接单。整组一口价。'}>
+      <PageHeader title="杭州顺风车" description={role === 'driver' ? '发布顺路行程，或接乘客需求。整组一口价。' : '找顺路车，或发布需求等司机接单。整组一口价。'}>
         <a className="rides-pool" href="#pool"><MapPin size={16} />{pool?.name || (connected ? '当前共享池' : '连接共享池')}<ChevronRight size={15} /></a>
       </PageHeader>
       <Notice message={error} />

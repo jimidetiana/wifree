@@ -161,7 +161,7 @@ test('店铺读取网页同款接口，商品按分合计，打烊不读商品�
 });
 
 test('出行区分司机乘客双角色入口与专业打车分开', () => {
-  for (const text of ['我是乘客', '我是司机', '乘客 · 找车', '发布需求，等司机接单', '司机 · 发布行程', '接单：搜索乘客需求', '专业打车']) {
+  for (const text of ['找车', '发布需求，等司机接单', '发布行程', '接单：搜索乘客需求', '专业打车']) {
     assert.ok(html.includes(text), text);
   }
   assert.match(client, /wifree\.rides\.role/);
@@ -170,8 +170,8 @@ test('出行区分司机乘客双角色入口与专业打车分开', () => {
   assert.match(client, /role: 'driver'/);
 });
 
-test('第一次点出行才选身份，出行页无大块切换，我的小入口切换', () => {
-  for (const text of ['你主要以什么身份出行？', 'entryPassenger', 'entryDriver', '先跳过，默认乘客', 'mineRoleToggle', '出行身份', '切换为司机']) {
+test('第一次点出行才选默认视图，出行页无大块切换，我的小入口改视图', () => {
+  for (const text of ['这次出行，先做什么？', 'entryPassenger', 'entryDriver', '先跳过，先看找车', 'mineRoleToggle', '出行默认视图', '改看发布行程']) {
     assert.ok(html.includes(text), text);
   }
   // 出行页内不能再有乘客/司机大块切换
@@ -183,8 +183,11 @@ test('第一次点出行才选身份，出行页无大块切换，我的小入�
   assert.match(client, /id === 'rides'[\s\S]*entryRole.*showModal/);
   assert.ok(!/applyRideRole\(\);\s*\/\/[^\n]*\nif \(!entryRoleChosen/.test(client));
   assert.match(client, /chooseEntryRole\('passenger'\)/);
-  assert.match(client, /司机模式/);
-  assert.match(client, /乘客模式/);
+  // 首页问候中性：不以乘客/司机定义用户，身份只在出行功能内
+  assert.ok(!client.includes('司机师傅'));
+  assert.ok(!client.includes('司机模式') && !client.includes('乘客模式'));
+  assert.match(client, /renderGreeting/);
+  assert.match(client, /profile\.displayName \|\| profile\.name/);
   // 顺风车/专业打车小切换保留
   assert.ok(html.includes('serviceCarpool') && html.includes('servicePro'));
 });
