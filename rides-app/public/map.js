@@ -1,4 +1,4 @@
-import { wgs84ToGcj02 } from './geo.js?v=12';
+import { wgs84ToGcj02 } from './geo.js?v=14';
 
 function coordinates({ lat, lng }) {
   const point = wgs84ToGcj02(lat, lng);
@@ -15,7 +15,7 @@ function loadSdk(config) {
       clearTimeout(timeout);
       delete window.wifreeMapReady;
       if (ready && window.AMap?.Map) resolve(window.AMap);
-      else reject();
+      else reject(new Error('高德地图加载失败'));
     }
     window.wifreeMapReady = () => finish(true);
     script.onerror = () => finish(false);
@@ -118,20 +118,43 @@ function plugin(sdk, name) {
   return new Promise((resolve, reject) => sdk.plugin(name, () => resolve(), reject));
 }
 // WGS84 坐标 -> 地址+区县（高德需 GCJ-02）
+async function serverReverse(lat, lng) {
+  const r = await fetch('/api/geocode/reverse?lat=' + lat + '&lng=' + lng);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.address) throw new Error(d.error || '逆地理编码失败');
+  return d;
+}
+// WGS84 坐标 -> 地址+区县。高德 JS 受域名白名单影响失败时走服务端解析兜底。
 export async function reverseGeocode(lat, lng) {
-  const sdk = await loadAmap();
-  await plugin(sdk, 'AMap.Geocoder');
-  const point = wgs84ToGcj02(lat, lng);
-  return new Promise((resolve, reject) => {
-    new sdk.Geocoder({ city: '杭州' }).getAddress([point.lng, point.lat], (status, result) => {
-      const info = result?.regeocode;
-      if (status !== 'complete' || !info) return reject(new Error('逆地理编码失败'));
-      resolve({ address: info.formattedAddress || '', component: info.addressComponent || {} });
+  try {
+    const sdk = await loadAmap();
+    await plugin(sdk, 'AMap.Geocoder');
+    const point = wgs84ToGcj02(lat, lng);
+    return await new Promise((resolve, reject) => {
+      new sdk.Geocoder({ city: '杭州' }).getAddress([point.lng, point.lat], (status, result) => {
+        const info = result?.regeocode;
+        if (status !== 'complete' || !info) return reject(new Error('逆地理编码失败'));
+        resolve({ address: info.formattedAddress || '', component: info.addressComponent || {} });
+      });
     });
-  });
+  } catch { return serverReverse(lat, lng); }
+}
+// GCJ-02 地图选点坐标 -> 地址（服务端解析按 GCJ 近似，区县级足够；高德 Web key 时精确）
+export async function reverseGeocodeGcj(lat, lng) {
+  try { return await serverReverse(lat, lng); }
+  catch { return reverseGeocode(lat, lng); }
 }
 // 高德 POI 搜索（杭州范围内）
 export async function searchPoi(keyword) {
+  try { return await searchPoiSdk(keyword); }
+  catch {
+    const r = await fetch('/api/geocode/search?q=' + encodeURIComponent(keyword));
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || '地址搜索失败');
+    return d.pois || [];
+  }
+}
+async function searchPoiSdk(keyword) {
   const sdk = await loadAmap();
   await plugin(sdk, 'AMap.PlaceSearch');
   return new Promise((resolve, reject) => {

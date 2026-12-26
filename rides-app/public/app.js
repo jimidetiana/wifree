@@ -1,6 +1,6 @@
-import { distanceMeters } from './geo.js?v=12';
-import { createMapView } from './map.js?v=12';
-import { phoneIssue, watchLocation } from './location.js?v=12';
+import { distanceMeters } from './geo.js?v=14';
+import { createMapView } from './map.js?v=14';
+import { phoneIssue, watchLocation } from './location.js?v=14';
 
 const $ = id => document.getElementById(id);
 let map;
@@ -214,6 +214,9 @@ function start() {
     if (run !== tracking) return;
     const first = !run.point;
     run.point = point;
+    // 自身位置本地即时显示：不等对方授权/服务端回传，标记与对方区分（我=绿，对方=橙）。
+    updateTracks(point, undefined);
+    map?.show();
     render();
     if (!first) return upload();
     // 先取得本人定位，再申请本轮授权。只有 SSE 确认双方授权后才允许上传。

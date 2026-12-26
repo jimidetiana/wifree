@@ -90,7 +90,7 @@ function EntryRoleDialog({ open, onChoose }) {
       onCancel={(event) => { event.preventDefault(); onChoose('passenger'); }}>
       <div className="dialog-heading"><div>
         <h2 id="entry-role-title">你主要以什么身份出行？</h2>
-        <p>选好后出行页与导航会按这个角色呈现，之后在「设置 → 出行服务」随时能切换。</p>
+        <p>选好后作为默认身份，之后点「出行」直接进入该身份界面；要换身份在「设置 → 出行服务」里切换。</p>
       </div></div>
       <div className="dialog-body entry-role-body">
         <button type="button" className="entry-role-card" onClick={() => onChoose('passenger')}>
@@ -160,7 +160,11 @@ function WorkstationApp() {
   const [connection, setConnection] = useState('connecting');
   const [modal, setModal] = useState(null);
   const [rideRole, setRideRole] = useState(savedEntryRole);
-  const [entryOpen, setEntryOpen] = useState(() => !entryRoleChosen());
+  const [entryOpen, setEntryOpen] = useState(false);
+  // 第一次点击「出行」才选身份作为默认；选过之后直接进该角色界面，不再弹。
+  useEffect(() => {
+    if (route.section === 'rides' && !entryRoleChosen()) setEntryOpen(true);
+  }, [route.section]);
   function chooseEntryRole(role) {
     setRideRole(role);
     setEntryOpen(false);
@@ -168,6 +172,10 @@ function WorkstationApp() {
       localStorage.setItem(entryRoleKey, role);
       localStorage.setItem(entryChosenKey, '1');
     } catch { /* 隐私模式 */ }
+    // 在出行页选的身份直接落到该角色首页；设置里切换不跳页。
+    if (route.section === 'rides') {
+      window.location.hash = role === 'driver' ? '#rides/driver' : '#rides/search';
+    }
   }
   const [toast, setToast] = useState(null);
   const [desktop, setDesktop] = useState(() => 'Notification' in window

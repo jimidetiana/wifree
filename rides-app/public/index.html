@@ -9,9 +9,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css?v=12">
-  <link rel="stylesheet" href="/workstation.css?v=12">
-  <script type="module" src="/workstation.js?v=12"></script>
+  <link rel="stylesheet" href="/styles.css?v=14">
+  <link rel="stylesheet" href="/workstation.css?v=14">
+  <script type="module" src="/workstation.js?v=14"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -148,10 +148,6 @@
     <p id="offline" class="notice" hidden>网络已断开，实时位置不可用。请联网后重新开始共享。</p>
     <p id="notice" role="status" class="notice" hidden></p>
     <section class="card block" id="carpool">
-      <div class="roleSwitch" role="tablist" aria-label="出行角色">
-        <button type="button" id="rolePassenger" role="tab">我是乘客</button>
-        <button type="button" id="roleDriver" role="tab">我是司机</button>
-      </div>
       <div class="roleSwitch serviceSwitch" role="tablist" aria-label="出行服务">
         <button type="button" id="serviceCarpool" role="tab">顺风车</button>
         <button type="button" id="servicePro" role="tab">专业打车</button>
@@ -162,7 +158,7 @@
         <button type="button" class="plain" id="relocate">重新定位</button>
       </div>
       <p class="hint">出发/到达可选具体地址（搜索或地图选点）；发布到池子只显示区县，精确地址选定后交换。</p>
-      <div id="proPanel" hidden><section class="entry"><strong id="proTitle">专业打车</strong><p id="proText">需营运资质，暂未开放。</p></section></div>
+      <div id="proPanel" hidden><section class="entry"><strong id="proTitle">专业打车</strong><p id="proText">司机需网约车驾驶员证+车辆运输证并通过资质审核；平台运营资质未齐前暂未开放叫车。</p></section></div>
       <div id="passengerPanel">
         <div class="sectionHead"><h2><svg><use href="#car"/></svg>乘客 · 找车</h2><span class="badge demo" id="ridesMode">演示</span></div>
         <form id="rideSearch" class="rideForm"><label>出发地<select name="from"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>同行人数<input name="seats" type="number" min="1" max="6" value="1"></label><button class="secondary">搜索行程</button></form>
@@ -180,6 +176,28 @@
           <label>空余座位<input name="seats" type="number" min="1" max="6" value="1" required></label><label>分摊金额（元）<input name="amount" type="number" min="0" step="0.01" required></label><label>预计里程（公里）<input name="distanceKm" type="number" min="0.1" step="0.1" required></label>
           <p class="hint">杭州规则：每日合乘不超过 4 次；分摊不超过出租车运价 50%，仅计程约 ¥1.25/公里上限。</p><p id="ridePublishStatus" role="status"></p><button class="primary">提交行程</button>
         </form>
+        <details class="ridePublish" id="qualPanel"><summary>司机资质认证（驾驶证/行驶证/保险/车辆）</summary>
+          <p class="hint" id="qualStatus">链接工作站后读取资质状态。顺风车司机需驾驶证、行驶证、保险与车辆信息全部通过；专业打车另需双证。证件加密存工作站，不进共享池。</p>
+          <form id="qualForm" class="rideForm">
+            <label>车牌号<input name="plate" required placeholder="浙A·12345"></label>
+            <label>车型<input name="model" required placeholder="如 比亚迪秦PLUS"></label>
+            <label>颜色<input name="color" required></label>
+            <label>座位数<input name="seats" type="number" min="2" max="9" value="5" required></label>
+            <label>驾驶证号码<input name="driverLicense-number"></label>
+            <label>驾驶证有效期<input name="driverLicense-validUntil" type="date"></label>
+            <label>驾驶证图片<input name="driverLicense-image" type="file" accept="image/*"></label>
+            <label>行驶证号码<input name="vehicleLicense-number"></label>
+            <label>行驶证有效期<input name="vehicleLicense-validUntil" type="date"></label>
+            <label>行驶证图片<input name="vehicleLicense-image" type="file" accept="image/*"></label>
+            <label>保险公司<input name="insurance-issuer"></label>
+            <label>保险有效期<input name="insurance-validUntil" type="date"></label>
+            <label>保单图片<input name="insurance-image" type="file" accept="image/*"></label>
+            <label>身份证号码（可选）<input name="idCard-number"></label>
+            <label>网约车驾驶员证号（专业）<input name="professionalDriverCert-number"></label>
+            <label>车辆运输证号（专业）<input name="vehicleTransportCert-number"></label>
+            <button class="primary">提交资质审核</button>
+          </form>
+        </details>
         <details class="ridePublish" open><summary>接单：搜索乘客需求</summary>
           <form id="requestSearch" class="rideForm"><label>出发地<select name="from"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><button class="secondary">搜索乘客需求</button></form>
           <p id="requestStatus" role="status"></p><div id="requestResults"></div>
@@ -247,12 +265,8 @@
           <div><h2><span id="identityName">小禾</span><span class="badge demo" id="identityBadge">演示</span></h2><p id="identitySub">杭州 · 社区志愿者</p></div>
         </section>
         <section class="card block" id="roleCard">
-          <div class="sectionHead"><h2>出行角色</h2><span class="badge" id="roleBadge">乘客</span></div>
-          <p class="hint" id="roleCardHint">当前以乘客身份使用出行：找车、发布需求。</p>
-          <div class="roleSwitch" role="tablist" aria-label="切换出行角色">
-            <button type="button" id="mineRolePassenger" role="tab">我是乘客</button>
-            <button type="button" id="mineRoleDriver" role="tab">我是司机</button>
-          </div>
+          <div class="sectionHead"><h2>出行身份</h2><span class="badge" id="roleBadge">乘客</span></div>
+          <p class="hint"><span id="roleCardHint">当前以乘客身份使用出行：找车、发布需求。</span><button type="button" class="plain" id="mineRoleToggle">切换为司机</button></p>
         </section>
         <section class="card block" id="syncCard">
           <div class="sectionHead"><h2>数据同步</h2><button class="plain" id="syncNow" type="button"><svg><use href="#refresh"/></svg><span>立即同步</span></button></div>
@@ -331,7 +345,7 @@
   <dialog id="entryRole" aria-labelledby="entryRoleTitle">
     <div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>工作站</span></div>
     <h2 id="entryRoleTitle">你主要以什么身份出行？</h2>
-    <p>选好后出行页、首页提示会按这个角色呈现，之后在「我的」里随时能切换。</p>
+    <p>选好后作为默认身份，之后点「出行」直接进入该身份界面；要换身份在「我的 → 出行身份」里切换。</p>
     <div class="entryRoles">
       <button type="button" id="entryPassenger" class="entryRoleCard">
         <svg><use href="#user"/></svg><strong>我是乘客</strong><span>找顺风车、发布出行需求，等司机接单</span>

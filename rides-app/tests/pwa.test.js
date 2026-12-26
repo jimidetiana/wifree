@@ -18,7 +18,7 @@ test('Service Worker 只接管同源静态壳，不缓存 API、SSE、地图和�
   let installed;
   handlers.install({ waitUntil: promise => { installed = promise; } });
   await installed;
-  for (const asset of ['/', '/app.js?v=12', '/workstation.js?v=12', '/services.js?v=12', '/shop.js?v=12', '/features.js?v=12', '/nav.js?v=12', '/sync.js?v=12', '/origin.js?v=12', '/lake.svg', '/workstation.css?v=12']) {
+  for (const asset of ['/', '/app.js?v=14', '/workstation.js?v=14', '/services.js?v=14', '/shop.js?v=14', '/features.js?v=14', '/nav.js?v=14', '/sync.js?v=14', '/origin.js?v=14', '/lake.svg', '/workstation.css?v=14']) {
     assert.ok(shell.includes(asset), asset);
   }
   assert.ok(shell.every(path => path.startsWith('/') && !path.startsWith('/api/')));
@@ -138,6 +138,7 @@ test('刷新后先恢复房间连接，进入出行才读取地图配置，切�
   }
   const document = Object.assign(new EventTarget(), {
     getElementById: element, querySelectorAll: () => [element('phone'), element('simulation')],
+    createElement: () => ({ append() {}, className: '', textContent: '' }),
   });
   globals(t, {
     window: new EventTarget(), document, navigator: { onLine: true }, EventSource: RoomEvents,

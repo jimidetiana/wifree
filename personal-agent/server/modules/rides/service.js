@@ -1,6 +1,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { InputError, uuidPattern } from '@wifree/shared/validation.js';
 import { checkDailyLimit, hangzhouRules } from './rules.js';
+import { normalizeQualification, qualificationView, reviewQualification } from './qualification.js';
 import { areas, normalizeRequest, normalizeTrip, requestSummary, rideSummary, routeTitle, searchRequests, searchRides } from './publications.js';
 
 // 本地独立 kind，通用个人条目接口不接受它。对外只使用 v2 services。
@@ -90,6 +91,7 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
 
   async function publish(id, confirmation = {}) {
     requireEnabled();
+    if (get(id).details.role !== 'passenger') requireDriverQualified();
     let item = get(id);
     if (item.status === 'publishing') item = await recover(item);
     if (item.status === 'published') return view(item);
@@ -187,6 +189,7 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
 
   async function inviteRequest({ publicationId, poolId, seatCount, cursor, origin, destination, from, to }) {
     requireEnabled();
+    requireDriverQualified();
     if (poolId !== currentPoolId()) throw new InputError('当前池已切换，请重新搜索。', 409);
     const { plugin } = pool(poolId);
     const result = await searchRequests(plugin, { seatCount: seatCount ?? 6, cursor, origin, destination, from, to }, clock());
@@ -216,6 +219,24 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
     return view(update(item, item.status, { ...item.details, inviteId: selected.id,
       locationRoomId: locationRoomId ?? String(randomInt(100000, 1000000)), roomSource: locationRoomId ? 'bound' : 'local',
     }), true);
+  }
+
+  // 司机资质：加密存 app_settings，摘要永不进池。过期即下线（发布/接单拦截）。
+  function loadQualification() {
+    const raw = store.appSetting('rides.driverQualification');
+    if (!raw) return {};
+    try { return JSON.parse(store.decryptSecret(raw)); } catch { return {}; }
+  }
+  function saveQualification(data) {
+    store.saveAppSetting('rides.driverQualification', store.encryptSecret(JSON.stringify(data)));
+    return qualificationView(data, clock());
+  }
+  function requireDriverQualified() {
+    const view = qualificationView(loadQualification(), clock());
+    if (!view.carpoolReady) {
+      throw new InputError('司机资质未通过，不能发布行程或接单。缺：' + view.missing.join('、') + '。请在出行「司机资质」补齐并等待审核。', 403);
+    }
+    return view;
   }
 
   // 同一工作站串行化异步写操作，防止切换开关、取消和发布回执相互覆盖。
@@ -251,6 +272,15 @@ export function createRidesService({ store, clock = Date.now, env, currentPoolId
       const { daily, summary, details } = prepare(item);
       return { daily, summary, rules: details.rules, maxAmountCents: details.maxAmountCents ?? null,
         confirmation: { updatedAt: item.updatedAt, ruleVersion: details.ruleVersion, poolId: currentPoolId() } };
+    },
+    qualification() { requireEnabled(); return qualificationView(loadQualification(), clock()); },
+    saveQualification(input) {
+      requireEnabled();
+      return saveQualification(normalizeQualification(input, loadQualification(), clock()));
+    },
+    reviewQualification(input) {
+      requireEnabled();
+      return saveQualification(reviewQualification(loadQualification(), input, clock()));
     },
     publish: serial(publish), search, invite: serial(invite), searchRequests: searchPassengerRequests, inviteRequest: serial(inviteRequest), room: serial(room),
     transition: serial((id, status) => {

@@ -7,6 +7,7 @@ services:
     environment:
       WIFREE_AMAP_JS_KEY: "${WIFREE_AMAP_JS_KEY:-}"
       WIFREE_AMAP_JS_SECURITY_CODE: "${WIFREE_AMAP_JS_SECURITY_CODE:-}"
+      WIFREE_AMAP_WEB_KEY: "${WIFREE_AMAP_WEB_KEY:-}"
       RIDES_TLS_CERT: "${RIDES_TLS_CERT:-}"
       RIDES_TLS_KEY: "${RIDES_TLS_KEY:-}"
     volumes:

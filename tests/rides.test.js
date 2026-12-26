@@ -57,7 +57,22 @@ function fixture(t) {
       assert.equal(response.status, expected, method + ' ' + path + ' ' + response.status + ' ' + (data.error ?? ''));
       return data;
     }
-    const enable = (enabled = true) => call('rides/settings', 'PUT', { enabled });
+    const enable = async (enabled = true) => {
+      const result = await call('rides/settings', 'PUT', { enabled });
+      if (enabled) { // 既有行程测试默认司机资质已通过；资质门禁用例单独构造
+        const future = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+        await call('rides/qualification', 'PUT', {
+          vehicle: { plate: '浙A12345', model: '测试车', color: '白色', seats: 5 },
+          docs: { driverLicense: { number: 'D1', validUntil: future },
+            vehicleLicense: { number: 'V1', validUntil: future },
+            insurance: { issuer: '测试保险', validUntil: future } },
+        });
+        for (const docId of ['driverLicense', 'vehicleLicense', 'insurance']) {
+          await call('rides/qualification/review', 'POST', { docId, decision: 'approved' });
+        }
+      }
+      return result;
+    };
     const join = (host = 'pool.test') => call('pools', 'POST', { url: 'http://' + host, key }, 201);
     const draft = (input = plan()) => call('rides/trips', 'POST', input, 201);
     const publish = (id, status) => call('rides/trips/' + id + '/publish', 'POST', {}, status);
@@ -331,4 +346,37 @@ test('精确地址只存个人端，池摘要只到区县', () => {
   assert.equal(trip.origin.label, '西湖区');
   const summary = JSON.stringify(rideSummary({ ...trip, role: 'driver', amountCents: 0, travelRef: 'x' }, hangzhouRules({}), now));
   assert.ok(!summary.includes('西湖文化广场') && !summary.includes('星光大道'));
+});
+
+test('司机资质：提交待审、审核通过才可发布，过期下线，证件不进池摘要', async (t) => {
+  const { call, enable } = fixture(t).app();
+  await call('rides/settings', 'PUT', { enabled: true });
+  const empty = await call('rides/qualification');
+  assert.equal(empty.carpoolReady, false);
+  assert.ok(empty.missing.some((m) => m.includes('驾驶证')));
+  const future = new Date(Date.now() + 365 * 86400000).toISOString().slice(0, 10);
+  const submitted = await call('rides/qualification', 'PUT', {
+    vehicle: { plate: '浙a12345', model: '比亚迪秦PLUS', color: '白色', seats: 5 },
+    docs: {
+      driverLicense: { number: '330106199001011234', validUntil: future },
+      vehicleLicense: { number: '浙A12345', validUntil: future },
+      insurance: { issuer: '人保', validUntil: future },
+    },
+  });
+  assert.equal(submitted.vehicle.plate, '浙A12345');
+  assert.equal(submitted.docs.find((d) => d.id === 'driverLicense').state, 'pending');
+  assert.ok(!JSON.stringify(submitted).includes('330106199001011234'), '号码打码');
+  assert.equal(submitted.carpoolReady, false);
+  for (const docId of ['driverLicense', 'vehicleLicense', 'insurance']) {
+    await call('rides/qualification/review', 'POST', { docId, decision: 'approved' });
+  }
+  const ready = await call('rides/qualification');
+  assert.equal(ready.carpoolReady, true);
+  assert.equal(ready.proReady, false, '专业双证未齐');
+  // 改动已通过证件回到待审
+  const changed = await call('rides/qualification', 'PUT', {
+    docs: { insurance: { issuer: '平安', validUntil: future } },
+  });
+  assert.equal(changed.docs.find((d) => d.id === 'insurance').state, 'pending');
+  assert.equal(changed.carpoolReady, false);
 });
