@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { exchangeCommand } from '@wifree/shared/exchange.js';
 import { publicationIdPattern } from '@wifree/shared/personal.js';
 import { providerTimeout } from '../shared/providers.js';
-import { DEFAULT_ASSISTANT_PROMPT, runChat } from './modules/chat/index.js';
+import { DEFAULT_ASSISTANT_PROMPT, extractTurnMemories, runChat } from './modules/chat/index.js';
 import { createEmbeddedPoolPlugin, createPoolService, runExchangeCommand } from './modules/exchange/index.js';
 import { createPoolsService } from './modules/pools/index.js';
 import { normalizePersonalItem, requirePersonalModule, requirePublication } from '@wifree/shared/personal-item.js';
@@ -1070,6 +1070,21 @@ export class Desk {
     return requiredItem(this.store.run(id), '运行记录');
   }
 
+  // 对话历史：默认助手（或指定 agent）的手动对话轮次，供 App/网页重开恢复。
+  chatHistory(agentId) {
+    const agents = this.store.agents ? this.store.agents() : [];
+    const agent = (agentId && agents.find((a) => a.id === agentId))
+      || agents.find((a) => a.providerId) || agents[0];
+    if (!agent) return { agentId: null, turns: [] };
+    const turns = this.store.agentRuns(agent.id)
+      .filter((run) => run.source === 'manual')
+      .map((run) => ({
+        id: run.id, prompt: run.prompt, output: run.output ?? '', error: run.error ?? null,
+        status: run.status, createdAt: run.createdAt, finishedAt: run.finishedAt ?? null,
+      }));
+    return { agentId: agent.id, agentName: agent.name, turns };
+  }
+
   runAgent(id, input) {
     const agent = requiredItem(this.store.agent(id), 'Agent');
     const prompt = field(input.prompt, '运行指令', 40_000, { required: true });
@@ -1194,6 +1209,16 @@ export class Desk {
       result = { error: error instanceof InputError ? error.message : '执行失败，请检查本地连接配置。' };
     }
     await this.#finish(run, result);
+    // 每轮对话自动提炼记忆（异步，不挡回复；失败不影响对话）。
+    if (interactive && result?.output && !result.error) {
+      this.#track((async () => {
+        const provider = agent.providerId ? this.store.provider(agent.providerId) : null;
+        await extractTurnMemories({
+          prompt: run.prompt, output: result.output, memory: this.memory,
+          callModel: provider ? (ctx) => callProvider(provider, ctx, this.request) : null,
+        });
+      })());
+    }
   }
 
   async #modelResult(run, agent, interactive) {

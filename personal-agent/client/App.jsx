@@ -89,17 +89,17 @@ function EntryRoleDialog({ open, onChoose }) {
     <dialog ref={ref} className="dialog entry-role-dialog" aria-labelledby="entry-role-title"
       onCancel={(event) => { event.preventDefault(); onChoose('passenger'); }}>
       <div className="dialog-heading"><div>
-        <h2 id="entry-role-title">你主要以什么身份出行？</h2>
-        <p>选好后作为默认身份，之后点「出行」直接进入该身份界面；要换身份在「设置 → 出行服务」里切换。</p>
+        <h2 id="entry-role-title">这次出行，先做什么？</h2>
+        <p>只是选出行页先打开哪个视图，随时能在「设置 → 出行服务」改；这不定义你是谁。</p>
       </div></div>
       <div className="dialog-body entry-role-body">
         <button type="button" className="entry-role-card" onClick={() => onChoose('passenger')}>
-          <UserRound size={26} /><strong>我是乘客</strong><span>找顺风车、发布出行需求，等司机接单</span>
+          <UserRound size={26} /><strong>找车</strong><span>找顺风车、发布出行需求，等人接单</span>
         </button>
         <button type="button" className="entry-role-card" onClick={() => onChoose('driver')}>
-          <CarFront size={26} /><strong>我是司机</strong><span>发布顺路行程、搜索乘客需求接单</span>
+          <CarFront size={26} /><strong>发布行程</strong><span>发布顺路行程、搜索出行需求接单</span>
         </button>
-        <button type="button" className="entry-role-skip" onClick={() => onChoose('passenger')}>先跳过，默认乘客</button>
+        <button type="button" className="entry-role-skip" onClick={() => onChoose('passenger')}>先跳过，先看找车</button>
       </div>
     </dialog>
   );
@@ -117,7 +117,7 @@ function Sidebar({ section, tab, unread, ridesEnabled, rideRole }) {
           <div key={id} className="nav-entry">
             <a className={'nav-item' + (section === id ? ' active' : '')} href={'#' + id}
               aria-current={section === id ? 'page' : undefined}>
-              <Icon size={19} strokeWidth={1.8} /><span>{id === 'rides' ? label + ' · ' + (rideRole === 'driver' ? '司机' : '乘客') : label}</span>
+              <Icon size={19} strokeWidth={1.8} /><span>{label}</span>
               {id === 'pool' && <UnreadCount count={unread} />}
             </a>
             {sectionTabs[id] && id !== 'pool' && id !== 'settings' && section === id && (
@@ -161,7 +161,7 @@ function WorkstationApp() {
   const [modal, setModal] = useState(null);
   const [rideRole, setRideRole] = useState(savedEntryRole);
   const [entryOpen, setEntryOpen] = useState(false);
-  // 第一次点击「出行」才选身份作为默认；选过之后直接进该角色界面，不再弹。
+  // 第一次点击「出行」才选默认视图；角色只是出行场景的临时分工，不定义用户（见 docs/person-function-role.md）。
   useEffect(() => {
     if (route.section === 'rides' && !entryRoleChosen()) setEntryOpen(true);
   }, [route.section]);
@@ -172,7 +172,7 @@ function WorkstationApp() {
       localStorage.setItem(entryRoleKey, role);
       localStorage.setItem(entryChosenKey, '1');
     } catch { /* 隐私模式 */ }
-    // 在出行页选的身份直接落到该角色首页；设置里切换不跳页。
+    // 在出行页选的视图直接落到对应页面；设置里改视图不跳页。
     if (route.section === 'rides') {
       window.location.hash = role === 'driver' ? '#rides/driver' : '#rides/search';
     }

@@ -13,7 +13,7 @@ const draftIcons = { needs: ClipboardList, services: HandHelping, products: Pack
 export function ChatPage({ agents, providers, schedules, agent, edit, refresh, flash, navigate, openPublication, exchangeEnabled }) {
   return (
     <div className="chat-page">
-      <PageHeader title="你好，今天想办什么？" description="说一件事，我来办；办不了的，我帮你发进池子找人。">
+      <PageHeader title="今天想做点什么？" description="我是你的伙伴和助理。说一件事，我们一起办；办不了的，我帮你发进池子找人。">
         {agent && <>
           <select className="chat-agent-select" aria-label="选择对话 Agent" value={agent.id} onChange={(event) => navigate('chat/' + event.target.value)}>
             {agents.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}

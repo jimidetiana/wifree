@@ -9,9 +9,9 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/styles.css?v=17">
-  <link rel="stylesheet" href="/workstation.css?v=17">
-  <script type="module" src="/workstation.js?v=17"></script>
+  <link rel="stylesheet" href="/styles.css?v=23">
+  <link rel="stylesheet" href="/workstation.css?v=23">
+  <script type="module" src="/workstation.js?v=23"></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
@@ -60,7 +60,7 @@
           <div class="greeting">
             <img src="/lake.svg" alt="">
             <h1 id="greetingTitle">你好，<br>今天想聊点什么？</h1>
-            <p class="hint" id="roleHint"></p>
+            <p class="hint" id="roleHint">对话、池子、店铺、出行都在这里，交给我来办。</p>
           </div>
           <div class="sectionHead">
             <h2>试试这样问</h2>
@@ -160,7 +160,7 @@
       <p class="hint">出发/到达可选具体地址（搜索或地图选点）；发布到池子只显示区县，精确地址选定后交换。</p>
       <div id="proPanel" hidden><section class="entry"><strong id="proTitle">专业打车</strong><p id="proText">司机需网约车驾驶员证+车辆运输证并通过资质审核；平台运营资质未齐前暂未开放叫车。</p></section></div>
       <div id="passengerPanel">
-        <div class="sectionHead"><h2><svg><use href="#car"/></svg>乘客 · 找车</h2><span class="badge demo" id="ridesMode">演示</span></div>
+        <div class="sectionHead"><h2><svg><use href="#car"/></svg>找车</h2><span class="badge demo" id="ridesMode">演示</span></div>
         <form id="rideSearch" class="rideForm"><label>出发地<select name="from"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>到达地<select name="to"><option value="">杭州全市</option><option value="330102">上城区</option><option value="330105">拱墅区</option><option value="330106">西湖区</option><option value="330108">滨江区</option><option value="330109">萧山区</option><option value="330110">余杭区</option><option value="330111">富阳区</option><option value="330112">临安区</option><option value="330113">临平区</option><option value="330114">钱塘区</option><option value="330122">桐庐县</option><option value="330127">淳安县</option><option value="330182">建德市</option></select></label><label>同行人数<input name="seats" type="number" min="1" max="6" value="1"></label><button class="secondary">搜索行程</button></form>
         <p id="ridesStatus" role="status"></p><button class="secondary" id="retryRides" hidden>重试</button><div id="rideResults"></div>
         <details class="ridePublish"><summary>发布需求，等司机接单</summary><form id="rideRequestForm" class="rideForm">
@@ -170,7 +170,7 @@
         </form></details>
       </div>
       <div id="driverPanel" hidden>
-        <div class="sectionHead"><h2><svg><use href="#car"/></svg>司机 · 发布行程</h2></div>
+        <div class="sectionHead"><h2><svg><use href="#car"/></svg>发布行程</h2></div>
         <section class="entry"><strong>司机信息</strong><p id="driverQualHint">发布/接单前需车辆、驾驶证、行驶证、保险全部通过。</p>
         <button type="button" class="primary" id="driverQualEntry">录入 / 查看司机资质</button></section>
         <form id="ridePublishForm" class="rideForm">
@@ -362,8 +362,8 @@
           <div><h2><span id="identityName">小禾</span><span class="badge demo" id="identityBadge">演示</span></h2><p id="identitySub">杭州 · 社区志愿者</p></div>
         </section>
         <section class="card block" id="roleCard">
-          <div class="sectionHead"><h2>出行身份</h2><span class="badge" id="roleBadge">乘客</span></div>
-          <p class="hint"><span id="roleCardHint">当前以乘客身份使用出行：找车、发布需求。</span><button type="button" class="plain" id="mineRoleToggle">切换为司机</button></p>
+          <div class="sectionHead"><h2>出行默认视图</h2><span class="badge" id="roleBadge">找车</span></div>
+          <p class="hint"><span id="roleCardHint">打开出行先看找车。</span><button type="button" class="plain" id="mineRoleToggle">改看发布行程</button></p>
           <button type="button" class="primary" id="mineQualEntry">司机信息录入（车辆 / 驾驶证 / 行驶证 / 保险）</button>
           <p class="hint" id="mineQualStatus">顺风车司机发布/接单前需资质通过；专业打车另需双证+平台资质。</p>
         </section>
@@ -443,23 +443,23 @@
   </template>
   <dialog id="entryRole" aria-labelledby="entryRoleTitle">
     <div class="brand"><img src="/icon-192.png" width="38" height="38" alt="">WiFree <span>工作站</span></div>
-    <h2 id="entryRoleTitle">你主要以什么身份出行？</h2>
-    <p>选好后作为默认身份，之后点「出行」直接进入该身份界面；要换身份在「我的 → 出行身份」里切换。</p>
+    <h2 id="entryRoleTitle">这次出行，先做什么？</h2>
+    <p>只是选出行页先打开哪个视图，随时能在「我的 → 出行默认视图」改；这不定义你是谁。</p>
     <div class="entryRoles">
       <button type="button" id="entryPassenger" class="entryRoleCard">
-        <svg><use href="#user"/></svg><strong>我是乘客</strong><span>找顺风车、发布出行需求，等司机接单</span>
+        <svg><use href="#user"/></svg><strong>找车</strong><span>找顺风车、发布出行需求，等人接单</span>
       </button>
       <button type="button" id="entryDriver" class="entryRoleCard">
-        <svg><use href="#car"/></svg><strong>我是司机</strong><span>发布顺路行程、搜索乘客需求接单</span>
+        <svg><use href="#car"/></svg><strong>发布行程</strong><span>发布顺路行程、搜索出行需求接单</span>
       </button>
     </div>
-    <button type="button" class="plain entrySkip" id="entrySkip">先跳过，默认乘客</button>
+    <button type="button" class="plain entrySkip" id="entrySkip">先跳过，先看找车</button>
   </dialog>
   <dialog id="rideFormCard" class="sheet" aria-labelledby="rideFormTitle">
     <h2 id="rideFormTitle">核对顺风车单</h2>
     <p>助手已代填，改好后一键发布到池子。精确地址只存个人端，池里只显示区县。</p>
     <form id="rideForm">
-      <label>身份<select name="role"><option value="driver">司机发布行程</option><option value="passenger">乘客发布需求</option></select></label>
+      <label>这次要做什么<select name="role"><option value="driver">发布行程</option><option value="passenger">发布需求</option></select></label>
       <label>出发区域<select name="originCode"></select></label>
       <label>出发具体地址<input name="originText" autocomplete="off"></label>
       <label>到达区域<select name="destinationCode"></select></label>

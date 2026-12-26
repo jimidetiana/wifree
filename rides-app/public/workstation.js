@@ -1,12 +1,13 @@
-import { setRidesVisible } from './app.js?v=17';
-import { defaultDirectory, loadPools, parsePairingPayload, parseReply, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=17';
-import { createShop } from './shop.js?v=17';
-import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=17';
-import { createNav } from './nav.js?v=17';
-import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=17';
-import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=17';
-import { loadAmap, reverseGeocode, reverseGeocodeGcj, searchPoi } from './map.js?v=17';
-import { wgs84ToGcj02 } from './geo.js?v=17';
+import { setRidesVisible } from './app.js?v=23';
+import { defaultDirectory, loadPools, parsePairingPayload, parseReply, redeemPairing, sendChat, settingsFor, stationConnected, stationRequest } from './services.js?v=23';
+import { createShop } from './shop.js?v=23';
+import { demoPublicHome, demoRides, demoVideos, normalizePublicHome, normalizeRides, normalizeVideos, platformConnection, validateHangzhouRide } from './features.js?v=23';
+import { createNav } from './nav.js?v=23';
+import { cachedData, formatSyncTime, loadSyncCache, syncAll, syncSummary } from './sync.js?v=23';
+import { districtByCode, districtFromComponent, hangzhouDistricts, nearestDistrict, originLabel } from './origin.js?v=23';
+import { loadAmap, reverseGeocode, reverseGeocodeGcj, searchPoi } from './map.js?v=23';
+import { wgs84ToGcj02 } from './geo.js?v=23';
+import { backAction, createHistoryTrap } from './backstack.js?v=23';
 
 const $ = id => document.getElementById(id);
 const row = id => $(id).content.firstElementChild.cloneNode(true);
@@ -32,6 +33,36 @@ const shop = createShop(toast);
 let current = 'chat';
 let activeNavId = 'chat';
 let nav;
+let detailOpen = false;
+// 返回栈：手势/返回键先关弹窗 → 停扫码 → 回上一级 → 回首页对话 → 才退出 App。
+const backTrap = createHistoryTrap({
+  push: () => history.pushState({ wifreeBackTrap: true }, ''),
+  back: () => history.back(),
+  onPop: handler => window.addEventListener('popstate', handler),
+  getDepth: () => (document.querySelector('dialog[open]') ? 1 : 0)
+    + (!$('scanBox')?.hidden ? 1 : 0) + (detailOpen ? 1 : 0) + (current !== 'chat' ? 1 : 0),
+  handleBack: () => {
+    const action = backAction({
+      dialogOpen: Boolean(document.querySelector('dialog[open]')),
+      scanOpen: !$('scanBox')?.hidden,
+      detailOpen,
+      page: current,
+    });
+    if (action === 'close-dialog') [...document.querySelectorAll('dialog[open]')].pop()?.close();
+    else if (action === 'stop-scan') stopScan();
+    else if (action === 'close-detail') back();
+    else if (action === 'go-home') showPage('chat');
+  },
+});
+const syncBackTrap = () => backTrap.sync();
+// 弹窗打开/关闭（含 form method=dialog、Esc）都同步陷阱深度。
+const nativeShowModal = HTMLDialogElement.prototype.showModal;
+HTMLDialogElement.prototype.showModal = function (...args) {
+  const result = nativeShowModal.apply(this, args);
+  syncBackTrap();
+  return result;
+};
+document.addEventListener('close', syncBackTrap, true);
 function syncNav() {
   $('navChat').toggleAttribute('aria-current', activeNavId === 'chat');
   if (activeNavId === 'chat') $('navChat').setAttribute('aria-current', 'page');
@@ -41,7 +72,7 @@ function syncNav() {
 }
 function showPage(id) {
   activeNavId = id;
-  if (id === current) { syncNav(); return; }
+  if (id === current) { syncNav(); syncBackTrap(); return; }
   if (current === 'rides') setRidesVisible(false);
   $(current).hidden = true;
   current = id;
@@ -57,6 +88,7 @@ function showPage(id) {
   if (id === 'pools' && !directoryRequest) refreshDirectory();
   if (id === 'shop') shop.open(settings, shopCache());
   if (id === 'chat' && unread) scrollMessages();
+  syncBackTrap();
 }
 nav = createNav({
   viewport: $('navViewport'), track: $('navTrack'),
@@ -86,11 +118,17 @@ chatMode();
 
 // 全量同步：链接后自动拉全部数据到本地缓存，离线可看；逐源增量刷新。
 let syncCache = loadSyncCache(localStorage, settings.station);
+// 首页问候：工作站是持有者的伙伴和助理，不称呼姓名、不定义身份。
+function renderGreeting() {
+  $('greetingTitle').textContent = '';
+  $('greetingTitle').append('今天想做点什么？', document.createElement('br'), '交给我一起办。');
+}
 let syncing = false;
 function renderSync() {
   const connected = stationConnected(settings);
   const summary = syncSummary(syncCache);
   const profile = cachedData(syncCache, 'profile');
+  renderGreeting();
   if (connected && profile) {
     $('identityName').textContent = profile.displayName || profile.name || '我的工作站';
     $('identityBadge').textContent = '工作站'; $('identityBadge').classList.remove('demo');
@@ -117,7 +155,7 @@ async function runSync(keys) {
     syncCache = cache;
     if (ok) toast(failed ? `同步完成 ${ok} 类，${failed} 类失败保留旧缓存` : `同步完成，${changed} 类有更新`);
     else toast('同步失败，离线可看已有缓存');
-    refreshMyPools();
+    refreshMyPools(); restoreChatHistory();
     if (current === 'shop') { shop.reset(); shop.open(settings, shopCache()); }
   } catch (error) {
     toast('同步失败：' + error.message);
@@ -262,6 +300,51 @@ function attachFormCard(box, card) {
   box.append(button);
   openRideForm(card);
 }
+// 对话记录恢复：链接工作站时从同步缓存渲染历史轮次（按工作站隔离，换站清屏重渲染）；
+// 演示模式存本机。已渲染轮次去重，同步到新轮次只追加。
+const renderedTurns = new Set();
+let renderedStation = null;
+function restoreChatHistory() {
+  const station = stationConnected(settings) ? settings.station : '';
+  if (renderedStation !== station) {
+    renderedStation = station; renderedTurns.clear();
+    $('messages').replaceChildren(); $('welcome').hidden = false;
+  }
+  let turns = [];
+  if (station) {
+    turns = cachedData(syncCache, 'chatHistory')?.turns || [];
+  } else {
+    try { turns = JSON.parse(localStorage.getItem('wifree.chat.demo')) || []; } catch { turns = []; }
+  }
+  let added = false;
+  for (const turn of turns) {
+    const id = turn.id || (turn.createdAt + ':' + turn.prompt);
+    if (renderedTurns.has(id)) continue;
+    renderedTurns.add(id); added = true;
+    bubble('我', turn.prompt, 'outgoing');
+    if (turn.output) {
+      const { text, formCard } = parseReply(turn.output);
+      const box = bubble(station ? '工作站 · ' + new URL(station).host : '演示回复 · 本机', text, station ? 'remote' : 'local');
+      if (formCard?.type === 'ride-form') {
+        const button = document.createElement('button');
+        button.className = 'formCardButton';
+        button.textContent = '顺风车表单，点开核对发布';
+        button.onclick = () => openRideForm(formCard);
+        box.append(button);
+      }
+    } else if (turn.error) bubble('工作站请求失败', turn.error, 'failed');
+    else if (turn.status === 'running') bubble('工作站', '正在回复…', 'remote');
+  }
+  if (added) { $('welcome').hidden = true; scrollMessages(); }
+}
+function saveDemoTurn(prompt, reply) {
+  try {
+    const turns = JSON.parse(localStorage.getItem('wifree.chat.demo')) || [];
+    turns.push({ id: 'demo-' + Date.now(), prompt, output: reply, createdAt: Date.now() });
+    localStorage.setItem('wifree.chat.demo', JSON.stringify(turns.slice(-100)));
+  } catch { /* 隐私模式 */ }
+}
+restoreChatHistory(); // 先用本地缓存恢复，同步完成后 runSync 再追加新轮次
 $('message').oninput = resizeMessage;
 $('message').onkeydown = event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
@@ -289,6 +372,12 @@ $('composer').onsubmit = async event => {
     const { text, formCard } = parseReply(reply);
     const box = bubble(demo ? '演示回复 · 本机' : '工作站 · ' + new URL(station).host, text, demo ? 'local' : 'remote');
     if (formCard?.type === 'ride-form') attachFormCard(box, formCard);
+    if (demo) saveDemoTurn(message, reply);
+    else {
+      // 本轮已存工作站：同步对话记录+记忆；记忆提炼异步，10 秒后再拉一次。
+      runSync(['chatHistory', 'memories']);
+      setTimeout(() => runSync(['memories']), 10_000);
+    }
   } catch (error) {
     bubble('工作站请求失败', error.message, 'failed');
   } finally {
@@ -395,16 +484,20 @@ refreshMyPools();
 
 let returnPage = 'mine';
 function showProfile() {
+  detailOpen = false;
   $('profile').hidden = false;
   $('detail').hidden = true;
+  syncBackTrap();
 }
 function openDetail(title, field, navId) {
   if (!(navId && current === 'mine')) returnPage = current;
   showPage('mine');
   activeNavId = navId || 'mine';
   syncNav();
+  detailOpen = true;
   $('profile').hidden = true;
   $('detail').hidden = false;
+  syncBackTrap();
   $('detailTitle').textContent = title;
   $('preferences').hidden = title !== '设置';
   const feature = ['视频', '对外主页', '记忆', '我的需求', '我的能力', '店铺管理', '展示页', '开发'].includes(title);
@@ -436,7 +529,8 @@ function back() {
 }
 $('back').onclick = back;
 async function stationJson(path, options = {}) {
-  return stationRequest(settings, options.method || 'GET', path, options.body ? JSON.parse(options.body) : undefined);
+  return stationRequest(settings, options.method || 'GET', path,
+    options.body ? JSON.parse(options.body) : undefined, options.timeoutMs);
 }
 function featureLine(label, value) {
   const p = document.createElement('p'); p.textContent = `${label}：${value}`; return p;
@@ -529,8 +623,9 @@ function renderCachedDetail(title, demo) {
 }
 $('retryFeature').onclick = () => loadFeature($('detailTitle').textContent);
 
-// 出行双角色：第一次点击出行时选身份作为默认（可跳过默认乘客），之后直接进该角色界面；
-// 出行页内不放角色切换，换身份只在「我的 → 出行身份」小入口。
+// 出行场景角色：人是主体、功能多面，乘客/司机只是出行场景里的临时角色。
+// 这里存的只是出行页默认视图偏好（先看找车还是发布行程），不定义用户身份/模式，
+// 不进首页问候、导航与称呼。第一次点出行时选视图，改视图在「我的 → 出行默认视图」。
 let rideRole = 'passenger';
 let rideService = 'carpool';
 let entryRoleChosen = false;
@@ -545,20 +640,18 @@ function applyRideRole() {
   $('proPanel').hidden = rideService !== 'pro';
   $('passengerPanel').hidden = rideService !== 'carpool' || rideRole !== 'passenger';
   $('driverPanel').hidden = rideService !== 'carpool' || rideRole !== 'driver';
-  $('proTitle').textContent = rideRole === 'driver' ? '专业打车 · 司机端' : '专业打车 · 乘客端';
+  $('proTitle').textContent = '专业打车';
   $('proText').textContent = rideRole === 'driver'
     ? '专业打车另需网约车驾驶员证+车辆运输证，且平台需经营资质（企业法人）；先在「我的→司机信息」录入证件。'
     : '需平台营运资质运营，暂未开放叫车。';
-  // 首页/我的文案随角色适配
+  // 乘客/司机只是出行功能内的身份，不定义用户本人：首页问候保持中性（见 renderGreeting）。
   const driver = rideRole === 'driver';
-  $('greetingTitle').innerHTML = driver ? '你好，司机师傅，<br>今天顺路去哪？' : '你好，<br>今天想去哪？';
-  $('roleHint').textContent = driver ? '司机模式：到「出行」发布行程或接单。' : '乘客模式：到「出行」找顺风车或发布需求。';
-  $('roleBadge').textContent = driver ? '司机' : '乘客';
+  $('roleBadge').textContent = driver ? '发布行程' : '找车';
   $('roleCardHint').textContent = driver
-    ? '当前以司机身份使用出行：发布行程、接单。' : '当前以乘客身份使用出行：找车、发布需求。';
-  $('mineRoleToggle').textContent = driver ? '切换为乘客' : '切换为司机';
+    ? '打开出行先看发布行程、接单。' : '打开出行先看找车、发布需求。';
+  $('mineRoleToggle').textContent = driver ? '改看找车' : '改看发布行程';
   const ridesNav = document.querySelector('[data-nav-id="rides"]');
-  if (ridesNav) ridesNav.setAttribute('aria-label', driver ? '出行（司机）' : '出行（乘客）');
+  if (ridesNav) ridesNav.setAttribute('aria-label', '出行');
   try {
     localStorage.setItem('wifree.rides.role', rideRole);
     localStorage.setItem('wifree.rides.service', rideService);
@@ -570,7 +663,7 @@ function chooseEntryRole(role) {
   try { localStorage.setItem('wifree.entry.roleChosen', '1'); } catch { /* 隐私模式 */ }
   applyRideRole();
   if ($('entryRole').open) $('entryRole').close();
-  toast(rideRole === 'driver' ? '已切换到司机模式' : '已切换到乘客模式');
+  toast(rideRole === 'driver' ? '出行默认视图：发布行程' : '出行默认视图：找车');
 }
 $('mineRoleToggle').onclick = () => chooseEntryRole(rideRole === 'driver' ? 'passenger' : 'driver');
 $('entryPassenger').onclick = () => chooseEntryRole('passenger');
@@ -841,6 +934,7 @@ function stopScan() {
   scanStream?.getTracks().forEach((track) => track.stop());
   scanStream = null;
   $('scanBox').hidden = true;
+  syncBackTrap();
 }
 async function applyPairing(station, code) {
   pairStatus('正在配对…', true);
@@ -892,6 +986,7 @@ $('scanPair').onclick = async () => {
   try {
     scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
     $('scanBox').hidden = false;
+    syncBackTrap();
     const video = $('scanVideo');
     video.srcObject = scanStream;
     await video.play();
@@ -940,7 +1035,7 @@ $('preferences').onsubmit = event => {
 };
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('/sw.js?v=17', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
+  navigator.serviceWorker.register('/sw.js?v=23', { updateViaCache: 'none' }).catch(() => toast('离线页面不可用，联网时仍可使用。'));
 }
 
 // 司机信息：拍照上传自动识别填充（工作站视觉模型优先、本地 OCR 兜底），核对后保存。
@@ -979,12 +1074,14 @@ function compressQualImage(file) {
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
-      const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+      const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(img.width * scale);
       canvas.height = Math.round(img.height * scale);
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL('image/jpeg', 0.85));
+      let dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+      if (dataUrl.length > 900_000) dataUrl = canvas.toDataURL('image/jpeg', 0.6);
+      resolve(dataUrl);
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败，请换一张。')); };
     img.src = url;
@@ -1009,7 +1106,7 @@ async function recognizeQualDoc(docId, file) {
     busy.hidden = false;
     note.hidden = false; note.textContent = '正在识别…';
     const result = await stationJson('/api/rides/qualification/recognize', {
-      method: 'POST', body: JSON.stringify({ docId, image }) });
+      method: 'POST', timeoutMs: 60_000, body: JSON.stringify({ docId, image }) });
     const f = result.fields ?? {};
     for (const key of ['name', 'number', 'issuer', 'validUntil']) {
       if (f[key]) form.elements[docId + '-' + key].value = f[key];
