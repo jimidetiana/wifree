@@ -263,6 +263,15 @@ const schema = `
     createdAt INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS public_messages_by_conversation ON public_messages(conversationId, createdAt);
+  -- App 配对：一次性配对码与长期访问令牌只存哈希；令牌可逐台撤销。
+  CREATE TABLE IF NOT EXISTS pairing_codes (
+    id TEXT PRIMARY KEY, codeHash TEXT NOT NULL UNIQUE, stationUrl TEXT NOT NULL,
+    expiresAt INTEGER NOT NULL, usedAt INTEGER, createdAt INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS app_tokens (
+    id TEXT PRIMARY KEY, tokenHash TEXT NOT NULL UNIQUE, label TEXT NOT NULL DEFAULT '',
+    createdAt INTEGER NOT NULL, lastUsedAt INTEGER, revokedAt INTEGER
+  );
 `;
 
 function privateStorage(key) {
@@ -1141,6 +1150,33 @@ export function createStore(filename, key) {
       return db.prepare(
         'SELECT * FROM public_messages WHERE conversationId = ? ORDER BY createdAt, rowid',
       ).all(conversationId);
+    },
+    insertPairingCode(r) {
+      db.prepare('INSERT INTO pairing_codes (id, codeHash, stationUrl, expiresAt, usedAt, createdAt) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(r.id, r.codeHash, r.stationUrl, r.expiresAt, r.usedAt, r.createdAt);
+    },
+    pairingCodeByHash(codeHash) {
+      return db.prepare('SELECT * FROM pairing_codes WHERE codeHash = ?').get(codeHash) ?? null;
+    },
+    markPairingCodeUsed(id, now) {
+      return db.prepare('UPDATE pairing_codes SET usedAt = ? WHERE id = ? AND usedAt IS NULL').run(now, id).changes > 0;
+    },
+    insertAppToken(r) {
+      db.prepare('INSERT INTO app_tokens (id, tokenHash, label, createdAt, lastUsedAt, revokedAt) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(r.id, r.tokenHash, r.label, r.createdAt, r.lastUsedAt, r.revokedAt);
+    },
+    appTokenByHash(tokenHash) {
+      return db.prepare('SELECT * FROM app_tokens WHERE tokenHash = ?').get(tokenHash) ?? null;
+    },
+    touchAppToken(id, now) {
+      db.prepare('UPDATE app_tokens SET lastUsedAt = ? WHERE id = ? AND (lastUsedAt IS NULL OR lastUsedAt < ?)')
+        .run(now, id, now - 60_000);
+    },
+    appTokens() {
+      return db.prepare('SELECT * FROM app_tokens ORDER BY createdAt DESC').all();
+    },
+    revokeAppToken(id, now) {
+      return db.prepare('UPDATE app_tokens SET revokedAt = ? WHERE id = ? AND revokedAt IS NULL').run(now, id).changes > 0;
     },
     appSetting(key) {
       return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;

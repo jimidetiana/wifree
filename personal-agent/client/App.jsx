@@ -14,6 +14,7 @@ import { Button, SectionTabs, UnreadCount } from './modules/core/index.js';
 import { ChatPage, RunDialog } from './modules/workspace/index.js';
 import { ShopStorefront } from './modules/shop/index.js';
 import { VideosPage } from './modules/videos/index.js';
+import { PairingPage } from './modules/pairing/index.js';
 
 const sections = [
   { id: 'chat', label: '对话', icon: MessageCircle },
@@ -29,6 +30,7 @@ const settingsTabs = [
   { id: 'schedules', label: '定时任务' },
   { id: 'agent', label: '智能体收件箱' },
   { id: 'map', label: '地图服务' },
+  { id: 'pairing', label: 'App 配对' },
 ];
 const sectionTabs = { personal: personalTabs, shop: shopTabs, pool: poolTabs, settings: settingsTabs };
 const legacyRoutes = {
@@ -273,6 +275,7 @@ function WorkstationApp() {
             {tab === 'schedules' && <SchedulesPage state={state} {...common} />}
             {tab === 'agent' && <AgentInboxPage {...common} />}
             {tab === 'map' && <GeocodeSettingsPage {...common} />}
+            {tab === 'pairing' && <PairingPage flash={flash} />}
           </>}
         </main>
       </div>
