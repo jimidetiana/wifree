@@ -198,6 +198,11 @@ export function createHttpServer(desk, {
         if (agentEnabled()) return new URL(request.url, 'http://agent.local');
         throw new InputError('接口不存在。', 404);
       }
+      // 对外层：/public/* 无需主人登录（公开主页 + 访客对话），
+      // 只暴露脱敏 DTO 与访客令牌接口；/api/* 管理层鉴权不变。
+      if (pathname === '/public' || pathname.startsWith('/public/')) {
+        return new URL(request.url, 'http://public.local');
+      }
       if (previewKey) {
         const url = new URL(request.url, 'http://preview.local');
         if (pathname === '/preview-login' || previewAuthed(request, previewKey)) return url;
@@ -208,6 +213,25 @@ export function createHttpServer(desk, {
     },
     page: (request, response, pathname) => {
       if (pathname === '/agent') return Promise.reject(new InputError('接口不存在。', 404));
+      // 对外主页服务端原生渲染（/public/<slug>），不经工作站 SPA、不带管理导航。
+      const publicPage = /^\/public\/([a-z0-9-]+)\/?$/.exec(pathname);
+      if (publicPage) {
+        try {
+          const html = desk.publicPageHtml(publicPage[1]);
+          response.writeHead(200, {
+            ...securityHeaders,
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Security-Policy': "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
+          });
+          return response.end(html);
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      }
+      if (pathname === '/public' || pathname.startsWith('/public/')) {
+        return Promise.reject(new InputError('对外主页不存在。', 404));
+      }
       if (previewKey && pathname === '/preview-login') {
         const params = new URL(request.url, 'http://preview.local').searchParams;
         const key = params.get('key') ?? '';

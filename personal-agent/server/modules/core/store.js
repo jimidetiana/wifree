@@ -228,6 +228,41 @@ const schema = `
   CREATE INDEX IF NOT EXISTS video_publications_by_video ON video_publications(videoId, updatedAt DESC);
   CREATE UNIQUE INDEX IF NOT EXISTS video_publications_platform_id
     ON video_publications(platform, platformVideoId) WHERE platformVideoId IS NOT NULL;
+  -- 对外主页沟通：消息本体只存个人端；池信号仅预留 poolSignal 字段，本期不写池。
+  -- 访客令牌只存哈希，可过期、可撤销；agent 预算计数落库，重启不清零。
+  CREATE TABLE IF NOT EXISTS public_conversations (
+    id TEXT PRIMARY KEY,
+    slug TEXT NOT NULL,
+    visitorName TEXT NOT NULL,
+    visitorTokenHash TEXT NOT NULL,
+    tokenExpiresAt INTEGER NOT NULL,
+    tokenRevoked INTEGER NOT NULL DEFAULT 0,
+    visitorIp TEXT NOT NULL DEFAULT '',
+    itemId TEXT,
+    itemKind TEXT,
+    itemTitle TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    mode TEXT NOT NULL DEFAULT 'semi',
+    ownerTakeover INTEGER NOT NULL DEFAULT 0,
+    agentStatus TEXT NOT NULL DEFAULT 'idle',
+    agentNotice TEXT NOT NULL DEFAULT '',
+    agentRounds INTEGER NOT NULL DEFAULT 0,
+    agentCharsUsed INTEGER NOT NULL DEFAULT 0,
+    draft TEXT NOT NULL DEFAULT '',
+    poolSignal TEXT,
+    createdAt INTEGER NOT NULL,
+    updatedAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS public_conversations_by_updated ON public_conversations(updatedAt DESC);
+  CREATE TABLE IF NOT EXISTS public_messages (
+    id TEXT PRIMARY KEY,
+    conversationId TEXT NOT NULL REFERENCES public_conversations(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT 'info',
+    content TEXT NOT NULL,
+    createdAt INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS public_messages_by_conversation ON public_messages(conversationId, createdAt);
 `;
 
 function privateStorage(key) {
@@ -285,6 +320,15 @@ function asPersonalItem(row, publications = []) {
     ...(publicationTaskId ? { publicationTaskId } : {}),
     ...(latestId ? { lastPublicationId: latestId } : {}),
     ...(publications.length ? { publications } : {}),
+  };
+}
+
+function asPublicConversation(row) {
+  return {
+    ...row,
+    tokenRevoked: Boolean(row.tokenRevoked),
+    ownerTakeover: Boolean(row.ownerTakeover),
+    poolSignal: row.poolSignal ? JSON.parse(row.poolSignal) : null,
   };
 }
 
@@ -1044,6 +1088,59 @@ export function createStore(filename, key) {
       `).get(publication.platformVideoId ?? null, publication.status, publication.titleOverride ?? '',
         publication.tagsOverride == null ? null : JSON.stringify(publication.tagsOverride),
         publication.publishedAt ?? null, publication.lastError ?? '', publication.updatedAt, id));
+    },
+    // 对外沟通存储：行对象原样进出，业务规则在 public-page 模块。
+    insertPublicConversation(row) {
+      db.prepare(`
+        INSERT INTO public_conversations (
+          id, slug, visitorName, visitorTokenHash, tokenExpiresAt, tokenRevoked, visitorIp,
+          itemId, itemKind, itemTitle, status, mode, ownerTakeover, agentStatus, agentNotice,
+          agentRounds, agentCharsUsed, draft, poolSignal, createdAt, updatedAt
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        row.id, row.slug, row.visitorName, row.visitorTokenHash, row.tokenExpiresAt,
+        row.tokenRevoked ? 1 : 0, row.visitorIp ?? '', row.itemId ?? null, row.itemKind ?? null,
+        row.itemTitle ?? '', row.status, row.mode, row.ownerTakeover ? 1 : 0, row.agentStatus,
+        row.agentNotice ?? '', row.agentRounds ?? 0, row.agentCharsUsed ?? 0, row.draft ?? '',
+        row.poolSignal == null ? null : JSON.stringify(row.poolSignal), row.createdAt, row.updatedAt,
+      );
+      return this.publicConversation(row.id);
+    },
+    publicConversation(id) {
+      const row = db.prepare('SELECT * FROM public_conversations WHERE id = ?').get(id);
+      return row && asPublicConversation(row);
+    },
+    publicConversations() {
+      return db.prepare('SELECT * FROM public_conversations ORDER BY updatedAt DESC, rowid DESC')
+        .all().map(asPublicConversation);
+    },
+    updatePublicConversation(id, patch) {
+      const columns = [
+        'visitorTokenHash', 'tokenExpiresAt', 'tokenRevoked', 'status', 'mode', 'ownerTakeover',
+        'agentStatus', 'agentNotice', 'agentRounds', 'agentCharsUsed', 'draft', 'poolSignal', 'updatedAt',
+      ].filter((name) => Object.hasOwn(patch, name));
+      if (!columns.length) return this.publicConversation(id);
+      const values = columns.map((name) => {
+        const value = patch[name];
+        if (name === 'poolSignal') return value == null ? null : JSON.stringify(value);
+        if (typeof value === 'boolean') return value ? 1 : 0;
+        return value;
+      });
+      db.prepare(`UPDATE public_conversations SET ${columns.map((name) => name + ' = ?').join(', ')} WHERE id = ?`)
+        .run(...values, id);
+      return this.publicConversation(id);
+    },
+    insertPublicMessage(row) {
+      db.prepare(`
+        INSERT INTO public_messages (id, conversationId, role, purpose, content, createdAt)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(row.id, row.conversationId, row.role, row.purpose, row.content, row.createdAt);
+      return row;
+    },
+    publicMessages(conversationId) {
+      return db.prepare(
+        'SELECT * FROM public_messages WHERE conversationId = ? ORDER BY createdAt, rowid',
+      ).all(conversationId);
     },
     appSetting(key) {
       return db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null;
